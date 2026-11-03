@@ -9,7 +9,8 @@ use tokio::sync::{Mutex, Semaphore};
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, api_router, create_company, create_user, grant_membership, lazy_pool,
+    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
+    grant_membership, lazy_pool,
 };
 
 static GATE: Mutex<()> = Mutex::const_new(());
@@ -50,6 +51,7 @@ async fn manual_ledger_posting_reversal_and_safeguards() {
         "ledger.user.admin",
         "Test Ledger Company",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -58,6 +60,7 @@ async fn manual_ledger_posting_reversal_and_safeguards() {
         "ledger.user.accountant",
         "Test Ledger Company",
         "accountant",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -66,6 +69,7 @@ async fn manual_ledger_posting_reversal_and_safeguards() {
         "ledger.user.viewer",
         "Test Ledger Company",
         "viewer",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -492,6 +496,7 @@ async fn posting_is_atomic_and_numbers_are_unique_under_concurrency() {
         "ledger.user.admin",
         "Test Ledger Company",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -687,6 +692,7 @@ async fn large_line_amounts_post_exactly_and_a_one_fil_gap_does_not() {
         "ledger.user.range",
         "Test Ledger Range",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -872,6 +878,7 @@ async fn posted_reports_ignore_drafts_and_use_each_journal_date() {
         "ledger.user.admin",
         "Test Ledger Books",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -880,6 +887,7 @@ async fn posted_reports_ignore_drafts_and_use_each_journal_date() {
         "ledger.user.viewer",
         "Test Ledger Books",
         "viewer",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();

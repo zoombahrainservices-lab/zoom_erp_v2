@@ -21,6 +21,10 @@ pub struct CompanyAccess {
     pub id: Uuid,
     pub name: String,
     pub role: String,
+    pub all_verticals: bool,
+    pub vertical_count: i64,
+    pub business_group_id: Option<Uuid>,
+    pub business_group_name: Option<String>,
 }
 
 pub struct LoginSuccess {
@@ -106,6 +110,13 @@ pub async fn login(
     .execute(&mut *transaction)
     .await
     .map_err(unavailable)?;
+    if user.is_platform_admin {
+        sqlx::query("SELECT ensure_platform_admin_access($1)")
+            .bind(user.id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+    }
     transaction.commit().await.map_err(unavailable)?;
     Ok(LoginSuccess {
         token,
@@ -185,17 +196,12 @@ pub async fn logout(pool: &PgPool, token: &str) -> Result<(), SessionError> {
 }
 
 pub async fn companies(pool: &PgPool, user_id: Uuid) -> Result<Vec<CompanyAccess>, SessionError> {
-    let rows = sqlx::query_as::<_, CompanyRow>(
-        "SELECT companies.id, companies.name, company_memberships.role
-         FROM company_memberships
-         JOIN companies ON companies.id = company_memberships.company_id
-         WHERE company_memberships.user_id = $1
-         ORDER BY lower(companies.name), companies.id",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await
-    .map_err(unavailable)?;
+    let rows = sqlx::query_as::<_, CompanyRow>(COMPANY_ACCESS)
+        .bind(user_id)
+        .bind(None::<Uuid>)
+        .fetch_all(pool)
+        .await
+        .map_err(unavailable)?;
     Ok(rows.into_iter().map(CompanyRow::into_access).collect())
 }
 
@@ -204,18 +210,12 @@ pub async fn company(
     user_id: Uuid,
     company_id: Uuid,
 ) -> Result<CompanyAccess, SessionError> {
-    let row = sqlx::query_as::<_, CompanyRow>(
-        "SELECT companies.id, companies.name, company_memberships.role
-         FROM company_memberships
-         JOIN companies ON companies.id = company_memberships.company_id
-         WHERE company_memberships.user_id = $1
-           AND companies.id = $2",
-    )
-    .bind(user_id)
-    .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(unavailable)?;
+    let row = sqlx::query_as::<_, CompanyRow>(COMPANY_ACCESS)
+        .bind(user_id)
+        .bind(company_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(unavailable)?;
     row.map(CompanyRow::into_access)
         .ok_or(SessionError::NotFound)
 }
@@ -302,6 +302,10 @@ struct CompanyRow {
     id: Uuid,
     name: String,
     role: String,
+    all_verticals: bool,
+    vertical_count: i64,
+    business_group_id: Option<Uuid>,
+    business_group_name: Option<String>,
 }
 
 impl CompanyRow {
@@ -310,9 +314,28 @@ impl CompanyRow {
             id: self.id,
             name: self.name,
             role: self.role,
+            all_verticals: self.all_verticals,
+            vertical_count: self.vertical_count,
+            business_group_id: self.business_group_id,
+            business_group_name: self.business_group_name,
         }
     }
 }
+
+const COMPANY_ACCESS: &str = "SELECT companies.id, companies.name, company_memberships.role,
+        company_memberships.all_verticals,
+        (SELECT COUNT(*) FROM membership_verticals grants
+         JOIN business_verticals verticals ON verticals.id = grants.vertical_id
+         WHERE grants.user_id = company_memberships.user_id
+           AND grants.company_id = company_memberships.company_id
+           AND verticals.active)::bigint AS vertical_count,
+        companies.business_group_id, business_groups.name AS business_group_name
+     FROM company_memberships
+     JOIN companies ON companies.id = company_memberships.company_id
+     LEFT JOIN business_groups ON business_groups.id = companies.business_group_id
+     WHERE company_memberships.user_id = $1
+       AND ($2::uuid IS NULL OR companies.id = $2)
+     ORDER BY lower(companies.name), companies.id";
 
 fn unavailable(_error: sqlx::Error) -> SessionError {
     tracing::warn!("database request failed");

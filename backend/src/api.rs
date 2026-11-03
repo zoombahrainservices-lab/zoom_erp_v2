@@ -18,6 +18,7 @@ pub fn router(state: ApiState) -> Router {
     let ledger =
         crate::ledger_http::routes().layer(axum::extract::DefaultBodyLimit::max(64 * 1024));
     let sales = crate::sales_http::routes().layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
+    let admin = crate::admin_http::routes().layer(axum::extract::DefaultBodyLimit::max(16 * 1024));
     Router::new()
         .route("/health", get(health))
         .route("/db-health", get(db_health))
@@ -28,6 +29,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(session_routes)
         .merge(ledger)
         .merge(sales)
+        .merge(admin)
         .with_state(state)
 }
 
@@ -148,6 +150,10 @@ struct CompanyBody {
     id: Uuid,
     name: String,
     role: String,
+    all_verticals: bool,
+    vertical_count: i64,
+    business_group_id: Option<Uuid>,
+    business_group_name: Option<String>,
 }
 
 impl From<CompanyAccess> for CompanyBody {
@@ -156,6 +162,10 @@ impl From<CompanyAccess> for CompanyBody {
             id: company.id,
             name: company.name,
             role: company.role,
+            all_verticals: company.all_verticals,
+            vertical_count: company.vertical_count,
+            business_group_id: company.business_group_id,
+            business_group_name: company.business_group_name,
         }
     }
 }

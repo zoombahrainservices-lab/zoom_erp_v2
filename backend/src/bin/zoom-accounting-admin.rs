@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use zoom_accounting_backend::{
-    Config, ProvisionError, create_company, create_user, disable_user, grant_membership, migrate,
-    revoke_membership,
+    Config, ProvisionError, VerticalGrant, create_company, create_group, create_user,
+    create_vertical, disable_user, grant_membership, link_company, migrate, revoke_membership,
 };
 
 #[tokio::main]
@@ -29,6 +29,9 @@ async fn main() -> ExitCode {
         Some("create-admin") => create_account(&args[1..], true).await,
         Some("create-user") => create_account(&args[1..], false).await,
         Some("create-company") => company_command(&args[1..]).await,
+        Some("create-group") => group_command(&args[1..]).await,
+        Some("link-company") => link_command(&args[1..]).await,
+        Some("create-vertical") => vertical_command(&args[1..]).await,
         Some("grant-membership") => membership_command(&args[1..]).await,
         Some("revoke-membership") => revoke_command(&args[1..]).await,
         Some("disable-user") => disable_command(&args[1..]).await,
@@ -39,11 +42,17 @@ async fn main() -> ExitCode {
   zoom-accounting-admin create-admin --username NAME
   zoom-accounting-admin create-user --username NAME
   zoom-accounting-admin create-company --name NAME
+  zoom-accounting-admin create-group --name NAME
+  zoom-accounting-admin link-company --company NAME --group NAME
+  zoom-accounting-admin create-vertical --company NAME --code CODE --name NAME
   zoom-accounting-admin grant-membership --username NAME --company NAME --role ROLE
+      (--all-verticals | --vertical CODE [--vertical CODE ...])
   zoom-accounting-admin revoke-membership --username NAME --company NAME
   zoom-accounting-admin disable-user --username NAME
 
 Roles: company_administrator, accountant, viewer
+--all-verticals includes unassigned company-level records and complete company books.
+A company already linked to a group is never moved.
 The password is read from a hidden prompt and is never accepted as an argument."
             );
             return ExitCode::from(2);
@@ -100,11 +109,66 @@ async fn membership_command(args: &[String]) -> Result<(), String> {
     let username = required(args, "--username")?;
     let company = required(args, "--company")?;
     let role = required(args, "--role")?;
+    let codes = repeated(args, "--vertical")?;
+    let all = args.iter().any(|arg| arg == "--all-verticals");
+    let verticals = match (all, codes.is_empty()) {
+        (true, true) => VerticalGrant::All,
+        (false, false) => VerticalGrant::Selected(codes),
+        _ => {
+            return Err("Choose either --all-verticals or one or more --vertical CODE.".to_owned());
+        }
+    };
     let pool = pool().await?;
-    grant_membership(&pool, &username, &company, &role)
+    grant_membership(&pool, &username, &company, &role, &verticals)
         .await
         .map(|_| println!("Granted company membership."))
         .map_err(provision_message)
+}
+
+async fn group_command(args: &[String]) -> Result<(), String> {
+    let name = required(args, "--name")?;
+    let pool = pool().await?;
+    create_group(&pool, &name)
+        .await
+        .map(|_| println!("Created business group."))
+        .map_err(provision_message)
+}
+
+async fn link_command(args: &[String]) -> Result<(), String> {
+    let company = required(args, "--company")?;
+    let group = required(args, "--group")?;
+    let pool = pool().await?;
+    link_company(&pool, &company, &group)
+        .await
+        .map(|_| println!("Linked company to business group."))
+        .map_err(provision_message)
+}
+
+async fn vertical_command(args: &[String]) -> Result<(), String> {
+    let company = required(args, "--company")?;
+    let code = required(args, "--code")?;
+    let name = required(args, "--name")?;
+    let pool = pool().await?;
+    create_vertical(&pool, &company, &code, &name)
+        .await
+        .map(|_| println!("Created business vertical. No member was given access to it."))
+        .map_err(provision_message)
+}
+
+fn repeated(args: &[String], name: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut values = args.iter();
+    while let Some(arg) = values.next() {
+        if arg == name {
+            match values.next() {
+                Some(value) if !value.starts_with("--") && !value.trim().is_empty() => {
+                    found.push(value.clone());
+                }
+                _ => return Err(format!("{name} requires a value.")),
+            }
+        }
+    }
+    Ok(found)
 }
 
 async fn revoke_command(args: &[String]) -> Result<(), String> {
@@ -190,8 +254,15 @@ fn provision_message(error: ProvisionError) -> String {
         ProvisionError::InvalidRole => {
             "Role must be company_administrator, accountant, or viewer.".to_owned()
         }
-        ProvisionError::NotFound => "That user or company was not found.".to_owned(),
+        ProvisionError::InvalidVertical => {
+            "Vertical codes are 1-12 letters, digits, or hyphens, must name an active vertical of that company, and vertical names are 1-120 characters."
+                .to_owned()
+        }
+        ProvisionError::NotFound => "That user, company, or group was not found.".to_owned(),
         ProvisionError::AlreadyExists => "That record already exists.".to_owned(),
+        ProvisionError::AlreadyLinked => {
+            "That company already belongs to a business group and was not moved.".to_owned()
+        }
         ProvisionError::Database => "The database request failed.".to_owned(),
     }
 }

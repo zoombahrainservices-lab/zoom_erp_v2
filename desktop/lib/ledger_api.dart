@@ -136,16 +136,39 @@ class JournalPage {
   final String? nextCursor;
 }
 
+/// The business vertical requests are limited to. Reads send [query];
+/// new records are saved to [verticalId]. The service checks both against
+/// the member's current grants on every request.
+class ApiScope {
+  const ApiScope({this.query, this.verticalId});
+
+  final String? query;
+  final String? verticalId;
+}
+
+Uri scopedUri(Uri baseUri, String method, String path, ApiScope scope) {
+  final uri = baseUri.resolve(path);
+  final query = scope.query;
+  if (method != 'GET' || query == null || !path.startsWith('companies/')) {
+    return uri;
+  }
+  return uri.replace(
+    queryParameters: {...uri.queryParameters, 'vertical': query},
+  );
+}
+
 class LedgerApi {
   LedgerApi({
     required this.client,
     required this.baseUri,
     this.timeout = const Duration(seconds: 10),
+    this.scope = const ApiScope(),
   });
 
   final http.Client client;
   final Uri baseUri;
   final Duration timeout;
+  final ApiScope scope;
 
   Future<AccountingSettings> settings(String token, String companyId) async {
     final response = await _send(
@@ -412,6 +435,7 @@ class LedgerApi {
         'debit': debit,
         'credit': credit,
         'idempotency_key': idempotencyKey,
+        'vertical_id': scope.verticalId,
       }),
       write: true,
     );
@@ -493,6 +517,7 @@ class LedgerApi {
       'reference': reference,
       'lines': lines,
       'version': ?version,
+      if (journalId == null) 'vertical_id': scope.verticalId,
     };
     final response = await _send(
       journalId == null ? 'POST' : 'PUT',
@@ -643,7 +668,10 @@ class LedgerApi {
     String? body,
     bool write = false,
   }) async {
-    final request = http.Request(method, baseUri.resolve(path));
+    final request = http.Request(
+      method,
+      scopedUri(baseUri, method, path, scope),
+    );
     request.headers['content-type'] = 'application/json';
     request.headers['authorization'] = 'Bearer $token';
     if (body != null) {

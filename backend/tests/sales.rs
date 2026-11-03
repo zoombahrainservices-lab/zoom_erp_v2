@@ -9,7 +9,8 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, api_router, create_company, create_user, grant_membership, lazy_pool,
+    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
+    grant_membership, lazy_pool,
 };
 
 const ADMIN_PASSWORD: &str = "Test-Sales-Admin-1";
@@ -48,6 +49,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         "sales.user.admin",
         "Test Sales Primary",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -56,6 +58,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         "sales.user.accountant",
         "Test Sales Primary",
         "accountant",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -64,6 +67,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         "sales.user.viewer",
         "Test Sales Primary",
         "viewer",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
@@ -72,6 +76,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         "sales.user.admin",
         "Test Sales Other",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();

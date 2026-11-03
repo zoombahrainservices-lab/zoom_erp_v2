@@ -336,6 +336,7 @@ pub struct OpeningDraft<'a> {
     pub debit: &'a str,
     pub credit: &'a str,
     pub idempotency_key: &'a str,
+    pub vertical_id: Option<Uuid>,
 }
 
 pub async fn post_opening_balance(
@@ -358,7 +359,7 @@ pub async fn post_opening_balance(
         ));
     }
     sqlx::query_scalar(
-        "SELECT journal_id FROM post_opening_balance($1, $2, $3, $4::date, $5::numeric, $6::numeric, $7)",
+        "SELECT journal_id FROM post_opening_balance_in_vertical($1, $2, $3, $4::date, $5::numeric, $6::numeric, $7, $8)",
     )
     .bind(company_id)
     .bind(actor)
@@ -367,6 +368,7 @@ pub async fn post_opening_balance(
     .bind(debit)
     .bind(credit)
     .bind(draft.idempotency_key)
+    .bind(draft.vertical_id)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)

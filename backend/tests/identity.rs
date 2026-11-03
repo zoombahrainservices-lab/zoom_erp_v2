@@ -9,8 +9,8 @@ use sqlx::PgPool;
 use tokio::sync::{Mutex, Semaphore};
 use tower::ServiceExt;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, api_router, create_company, create_user, grant_membership,
-    lazy_pool, revoke_membership,
+    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
+    grant_membership, lazy_pool, revoke_membership,
 };
 
 static GATE: Mutex<()> = Mutex::const_new(());
@@ -46,12 +46,24 @@ async fn identity_sessions_and_company_authorization() {
     create_company(&migrator, "Test Company B")
         .await
         .expect("company b");
-    grant_membership(&migrator, "test.user.a", "Test Company A", "accountant")
-        .await
-        .expect("grant a");
-    grant_membership(&migrator, "test.user.b", "Test Company B", "viewer")
-        .await
-        .expect("grant b");
+    grant_membership(
+        &migrator,
+        "test.user.a",
+        "Test Company A",
+        "accountant",
+        &VerticalGrant::All,
+    )
+    .await
+    .expect("grant a");
+    grant_membership(
+        &migrator,
+        "test.user.b",
+        "Test Company B",
+        "viewer",
+        &VerticalGrant::All,
+    )
+    .await
+    .expect("grant b");
 
     let company_a = company_id(&migrator, "Test Company A").await;
     let company_b = company_id(&migrator, "Test Company B").await;
@@ -147,9 +159,15 @@ async fn identity_sessions_and_company_authorization() {
     assert_eq!(after_revoke.0, StatusCode::NOT_FOUND);
     let listed_after = authorized(&app, "GET", "/companies", &token, None).await;
     assert_eq!(listed_after.1, r#"{"companies":[]}"#);
-    grant_membership(&migrator, "test.user.a", "Test Company A", "accountant")
-        .await
-        .expect("restore membership");
+    grant_membership(
+        &migrator,
+        "test.user.a",
+        "Test Company A",
+        "accountant",
+        &VerticalGrant::All,
+    )
+    .await
+    .expect("restore membership");
 
     let logout = authorized(&app, "POST", "/logout", &token, None).await;
     assert_eq!(logout.0, StatusCode::NO_CONTENT);
@@ -215,7 +233,18 @@ async fn identity_sessions_and_company_authorization() {
     assert_eq!(admin["user"]["platform_administrator"], true);
     let admin_token = admin["token"].as_str().unwrap();
     let admin_companies = authorized(&app, "GET", "/companies", admin_token, None).await;
-    assert_eq!(admin_companies.1, r#"{"companies":[]}"#);
+    assert_eq!(admin_companies.0, StatusCode::OK);
+    let admin_list: Value = serde_json::from_str(&admin_companies.1).unwrap();
+    let rows = admin_list["companies"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|company| {
+        company["role"] == "company_administrator" && company["all_verticals"] == true
+    }));
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|company| company["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Test Company A", "Test Company B"]);
     let admin_company = authorized(
         &app,
         "GET",
@@ -224,7 +253,7 @@ async fn identity_sessions_and_company_authorization() {
         None,
     )
     .await;
-    assert_eq!(admin_company.0, StatusCode::NOT_FOUND);
+    assert_eq!(admin_company.0, StatusCode::OK);
 
     for _ in 0..3 {
         let failed = login(&app, "test.throttle", "not-a-real-password").await;
@@ -274,9 +303,15 @@ async fn runtime_role_cannot_change_schema_or_memberships() {
         .await
         .unwrap();
     create_company(&migrator, "Test Company A").await.unwrap();
-    grant_membership(&migrator, "test.user.a", "Test Company A", "viewer")
-        .await
-        .unwrap();
+    grant_membership(
+        &migrator,
+        "test.user.a",
+        "Test Company A",
+        "viewer",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
 
     let can_create: bool =
         sqlx::query_scalar("SELECT has_schema_privilege(current_user, 'public', 'CREATE')")

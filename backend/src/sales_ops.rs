@@ -181,9 +181,11 @@ pub(super) async fn insert_quotation(
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO sales_quotations (
             company_id, organization_id, contact_id, quotation_date, valid_until, reference,
-            description, operation_reference, subtotal, discount_total, tax_total, total, created_by
+            description, operation_reference, subtotal, discount_total, tax_total, total, created_by,
+            vertical_id
          ) VALUES (
-            $1, $2, $3, $4::date, $5::date, $6, $7, $8, $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13
+            $1, $2, $3, $4::date, $5::date, $6, $7, $8, $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13,
+            $14
          ) RETURNING id",
     )
     .bind(company_id)
@@ -199,6 +201,7 @@ pub(super) async fn insert_quotation(
     .bind(format_money(totals.tax))
     .bind(format_money(totals.total))
     .bind(actor)
+    .bind(input.vertical_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
@@ -225,9 +228,11 @@ pub(super) async fn insert_invoice(
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO sales_invoices (
             company_id, organization_id, contact_id, source_quotation_id, invoice_date, due_date,
-            reference, description, operation_reference, subtotal, discount_total, tax_total, total, created_by
+            reference, description, operation_reference, subtotal, discount_total, tax_total, total, created_by,
+            vertical_id
          ) VALUES (
-            $1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14
+            $1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14,
+            $15
          ) RETURNING id",
     )
     .bind(company_id)
@@ -244,6 +249,7 @@ pub(super) async fn insert_invoice(
     .bind(format_money(totals.tax))
     .bind(format_money(totals.total))
     .bind(actor)
+    .bind(input.vertical_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
@@ -1274,7 +1280,7 @@ impl LineRow {
 }
 
 const QUOTATION_HEADER: &str = "
-SELECT q.id, q.organization_id, q.contact_id, q.state, q.version,
+SELECT q.id, q.vertical_id, v.code AS vertical_code, v.name AS vertical_name, q.organization_id, q.contact_id, q.state, q.version,
        q.quotation_date::text AS quotation_date, q.valid_until::text AS valid_until,
        q.reference, q.description, q.operation_reference, q.document_number,
        q.subtotal::text AS subtotal, q.discount_total::text AS discount_total,
@@ -1294,11 +1300,15 @@ FROM sales_quotations q
 INNER JOIN organizations o ON o.id = q.organization_id
 LEFT JOIN organization_contacts c ON c.id = q.contact_id
 LEFT JOIN accounting_settings s ON s.company_id = q.company_id
+LEFT JOIN business_verticals v ON v.id = q.vertical_id
 WHERE q.id = $1 AND q.company_id = $2";
 
 #[derive(sqlx::FromRow)]
 struct QuotationHeader {
     id: Uuid,
+    vertical_id: Option<Uuid>,
+    vertical_code: Option<String>,
+    vertical_name: Option<String>,
     organization_id: Uuid,
     contact_id: Option<Uuid>,
     state: String,
@@ -1339,6 +1349,9 @@ impl QuotationHeader {
         let frozen = self.state != "draft";
         Quotation {
             id: self.id,
+            vertical_id: self.vertical_id,
+            vertical_code: self.vertical_code,
+            vertical_name: self.vertical_name,
             organization_id: self.organization_id,
             contact_id: self.contact_id,
             state: self.state.clone(),
@@ -1386,7 +1399,7 @@ impl QuotationHeader {
 }
 
 const INVOICE_HEADER: &str = "
-SELECT i.id, i.organization_id, i.contact_id, i.source_quotation_id,
+SELECT i.id, i.vertical_id, v.code AS vertical_code, v.name AS vertical_name, i.organization_id, i.contact_id, i.source_quotation_id,
        q.document_number AS source_quotation_number, i.state, i.version,
        i.invoice_date::text AS invoice_date, i.due_date::text AS due_date, i.reference,
        i.description, i.operation_reference, i.document_number,
@@ -1410,6 +1423,7 @@ LEFT JOIN sales_quotations q ON q.id = i.source_quotation_id
 LEFT JOIN organization_contacts c ON c.id = i.contact_id
 LEFT JOIN accounting_settings s ON s.company_id = i.company_id
 LEFT JOIN journals j ON j.id = i.journal_id
+LEFT JOIN business_verticals v ON v.id = i.vertical_id
 WHERE i.id = $1 AND i.company_id = $2";
 
 const INVOICE_LINES: &str = "
@@ -1432,6 +1446,9 @@ ORDER BY l.line_number";
 #[derive(sqlx::FromRow)]
 struct InvoiceHeader {
     id: Uuid,
+    vertical_id: Option<Uuid>,
+    vertical_code: Option<String>,
+    vertical_name: Option<String>,
     organization_id: Uuid,
     contact_id: Option<Uuid>,
     source_quotation_id: Option<Uuid>,
@@ -1478,6 +1495,9 @@ impl InvoiceHeader {
             settlement(&self.state, &total, &outstanding, &self.due_date, today);
         Invoice {
             id: self.id,
+            vertical_id: self.vertical_id,
+            vertical_code: self.vertical_code,
+            vertical_name: self.vertical_name,
             organization_id: self.organization_id,
             contact_id: self.contact_id,
             source_quotation_id: self.source_quotation_id,
@@ -1531,7 +1551,7 @@ impl InvoiceHeader {
 }
 
 const RECEIPT_HEADER: &str = "
-SELECT r.id, r.organization_id, r.receipt_date::text AS receipt_date, r.document_number, r.state,
+SELECT r.id, r.vertical_id, v.code AS vertical_code, v.name AS vertical_name, r.organization_id, r.receipt_date::text AS receipt_date, r.document_number, r.state,
        r.amount::text AS amount, r.reference, r.description, r.cash_account_id,
        a.code AS cash_account_code, a.name AS cash_account_name, r.customer_name, r.customer_address,
        r.customer_tax_identifier, r.company_legal_name, r.company_address, r.company_tax_identifier,
@@ -1540,11 +1560,15 @@ SELECT r.id, r.organization_id, r.receipt_date::text AS receipt_date, r.document
 FROM customer_receipts r
 INNER JOIN accounting_accounts a ON a.id = r.cash_account_id
 INNER JOIN journals j ON j.id = r.journal_id
+LEFT JOIN business_verticals v ON v.id = r.vertical_id
 WHERE r.id = $1 AND r.company_id = $2";
 
 #[derive(sqlx::FromRow)]
 struct ReceiptHeader {
     id: Uuid,
+    vertical_id: Option<Uuid>,
+    vertical_code: Option<String>,
+    vertical_name: Option<String>,
     organization_id: Uuid,
     receipt_date: String,
     document_number: String,
@@ -1604,6 +1628,9 @@ impl ReceiptHeader {
         let amount_decimal = Decimal::from_str(&amount).unwrap_or(Decimal::ZERO);
         Receipt {
             id: self.id,
+            vertical_id: self.vertical_id,
+            vertical_code: self.vertical_code,
+            vertical_name: self.vertical_name,
             organization_id: self.organization_id,
             receipt_date: self.receipt_date,
             document_number: self.document_number,

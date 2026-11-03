@@ -110,8 +110,21 @@ Create a company, a normal user, and a membership with one of these roles: `comp
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-company --name "YOUR COMPANY"
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-user --username YOUR_USER
-powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_USER --company "YOUR COMPANY" --role accountant
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_USER --company "YOUR COMPANY" --role accountant --all-verticals
 ```
+
+Each membership needs exactly one of `--all-verticals` or one or more `--vertical CODE`. Running `grant-membership` again replaces the role and verticals. Without a vertical grant, the member cannot open the company's books.
+
+Business groups and verticals:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-group --name "YOUR GROUP"
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 link-company --company "YOUR COMPANY" --group "YOUR GROUP"
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-vertical --company "YOUR COMPANY" --code TRADING --name "Trading"
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_USER --company "YOUR COMPANY" --role accountant --vertical TRADING
+```
+
+`link-company` works only for a company that has no group yet. A new vertical is not granted to anyone automatically.
 
 Other local commands:
 
@@ -129,10 +142,34 @@ Do not put a password after these commands. `--password` is rejected.
 3. Create the administrator and grant a company membership. Without a membership, sign-in succeeds and the company list is empty.
 4. Start the Rust backend with `.\scripts\Start-Backend.ps1`.
 5. Start the Windows app with `flutter run -d windows` from the `desktop` folder, or open a previously built `zoom_accounting.exe` after rebuilding it.
-6. Enter the username and password. Choose the company. Its name and your role come from the API.
-7. **Sign out** revokes that session. Closing the app also drops the in-memory token.
+6. Enter the username and password. Choose the company. If you have only one company, it opens directly. Its name, your role, and your verticals come from the API.
+7. Choose the scope in the top bar. **Whole company** appears only with every vertical granted. A vertical scope is labelled as not complete company books.
+8. **Sign out** revokes that session and clears the company, scope, and loaded records. Closing the app also drops the in-memory token. The last company and scope are kept in `%APPDATA%\ZoomAccounting\last-context.json` as a preference and are checked against your access at the next sign-in.
 
 Sessions expire after 30 minutes without a request, and after 12 hours even if they stay active. A disabled user cannot continue with an old token.
+
+## Companies, verticals, and access
+
+- A business group contains legal companies. A company contains business verticals. Customers and suppliers are separate.
+- Roles are per company: `company_administrator`, `accountant`, `viewer`.
+- Being in a group gives no access to its companies' books. Platform and group administrators get no financial access without an explicit membership.
+- Company administrators manage members only in their own company. Nobody can change their own membership.
+- The server checks every list, detail, create, edit, post, allocation, reversal, statement, report, PDF, and search. A hidden record returns 404.
+- Quotations, invoices, receipts, opening balances, and manual journals carry a vertical. The journal gets it when posted, and a posted vertical cannot change. A receipt is allocated only to invoices in the same vertical.
+- Records from before verticals are **Unassigned**. Only members with every vertical can see them.
+- The trial balance, day book, and general ledger for the whole company need every vertical. A vertical report is marked as not complete.
+- **Group overview** shows each company separately, in its own currency. It is not consolidated, does not add currencies, and does not eliminate intercompany balances. A company's figures appear only for members with every vertical.
+- **Administration** in the app manages members, roles, verticals, users, companies, and groups within your authority.
+
+### Upgrading an existing database
+
+Migration `0008` keeps existing memberships but grants no verticals. After migrating, each existing member must be granted again, for example:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_USER --company "YOUR COMPANY" --role company_administrator --all-verticals
+```
+
+Existing companies are not linked to a group. Link them with `link-company` when the owner is known.
 
 ## Run the checks again
 
@@ -220,7 +257,7 @@ Use a disposable company. Do not post this example into `zoomrealestate`.
 ```powershell
 cd C:\Users\DELL\Desktop\zoom-erp-v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-company --name "Ledger Test"
-powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_NAME --company "Ledger Test" --role company_administrator
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_NAME --company "Ledger Test" --role company_administrator --all-verticals
 ```
 
 Restart is not required if the API is already running. Open the Windows app, sign in, and choose Ledger Test.

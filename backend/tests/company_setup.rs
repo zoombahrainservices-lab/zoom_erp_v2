@@ -9,7 +9,8 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, api_router, create_company, create_user, grant_membership, lazy_pool,
+    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
+    grant_membership, lazy_pool,
 };
 
 const ADMIN_PASSWORD: &str = "Test-Setup-Admin-1";
@@ -34,12 +35,19 @@ async fn opening_balances_parties_and_sequences_stay_company_scoped() {
         "setup.user.admin",
         "Test Setup Books",
         "company_administrator",
+        &VerticalGrant::All,
     )
     .await
     .unwrap();
-    grant_membership(&migrator, "setup.user.viewer", "Test Setup Books", "viewer")
-        .await
-        .unwrap();
+    grant_membership(
+        &migrator,
+        "setup.user.viewer",
+        "Test Setup Books",
+        "viewer",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
     let company = company_id(&migrator, "Test Setup Books").await;
     let other = company_id(&migrator, "Test Setup Other").await;
     let app = app(runtime_config.clone());

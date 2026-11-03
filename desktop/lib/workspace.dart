@@ -14,6 +14,7 @@ import 'parties_screen.dart';
 import 'records_screen.dart';
 import 'sales_api.dart';
 import 'sales_screen.dart';
+import 'work_context.dart';
 
 class AccountingWorkspace extends StatefulWidget {
   const AccountingWorkspace({
@@ -24,6 +25,11 @@ class AccountingWorkspace extends StatefulWidget {
     required this.onCompanies,
     required this.onSignOut,
     required this.onConnection,
+    this.access,
+    this.scope,
+    this.onScope,
+    this.onOverview,
+    this.onAdministration,
     super.key,
   });
 
@@ -34,6 +40,11 @@ class AccountingWorkspace extends StatefulWidget {
   final VoidCallback onCompanies;
   final VoidCallback onSignOut;
   final VoidCallback onConnection;
+  final VerticalAccess? access;
+  final WorkScope? scope;
+  final ValueChanged<WorkScope>? onScope;
+  final VoidCallback? onOverview;
+  final VoidCallback? onAdministration;
 
   @override
   State<AccountingWorkspace> createState() => _AccountingWorkspaceState();
@@ -55,8 +66,11 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
     'Setup',
   ];
 
-  SalesApi get _sales =>
-      SalesApi(client: widget.api.client, baseUri: widget.api.baseUri);
+  SalesApi get _sales => SalesApi(
+    client: widget.api.client,
+    baseUri: widget.api.baseUri,
+    scope: widget.scope?.api ?? const ApiScope(),
+  );
 
   @override
   Widget build(BuildContext context) {

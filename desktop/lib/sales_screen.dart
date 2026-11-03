@@ -2,15 +2,21 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'connection_screen.dart';
 import 'date_fields.dart';
+import 'invoice_stamps.dart';
 import 'invoice_word.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'logo_png.dart';
 import 'money.dart';
+import 'quotation_pdf.dart';
 import 'sales_api.dart';
 import 'sales_math.dart';
+import 'tax_invoice_docx.dart';
+import 'tax_invoice_pdf.dart';
 import 'verticals.dart';
 
 const _vatOptions = <(String, String)>[
@@ -114,6 +120,7 @@ class _SalesScreenState extends State<SalesScreen> {
   bool _launchHandled = false;
   int _paymentDays = 30;
   String _verticalId = 'group';
+  String _stampId = 'template';
 
   bool get _canWrite =>
       widget.role == 'company_administrator' || widget.role == 'accountant';
@@ -1044,6 +1051,8 @@ class _SalesScreenState extends State<SalesScreen> {
                 },
         ),
         const SizedBox(height: 8),
+        _stampPicker(),
+        const SizedBox(height: 8),
         const Text(
           'Enter the lines, save the draft, then issue it. Issue is the step that posts the invoice.',
         ),
@@ -1185,6 +1194,48 @@ class _SalesScreenState extends State<SalesScreen> {
         const SizedBox(height: 8),
         const Text(
           'Word and PDF use the saved invoice and are written to Downloads. They are not emailed.',
+        ),
+      ],
+    );
+  }
+
+  Widget _stampPicker() {
+    final stamp = stampById(_stampId);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButtonFormField<String>(
+          key: ValueKey('stamp-$_stampId'),
+          initialValue: _stampId,
+          isExpanded: true,
+          decoration: _fieldDecoration('Stamp and signature'),
+          items: [
+            for (final choice in invoiceStamps)
+              DropdownMenuItem(value: choice.id, child: Text(choice.label)),
+          ],
+          onChanged: _busy
+              ? null
+              : (value) {
+                  if (value == null) {
+                    return;
+                  }
+                  setState(() => _stampId = value);
+                },
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Image.asset(stamp.asset, height: 72),
+            const SizedBox(width: 16),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Signature'),
+                Image.asset(invoiceSignatureAsset, height: 36),
+              ],
+            ),
+          ],
         ),
       ],
     );
@@ -1428,6 +1479,162 @@ class _SalesScreenState extends State<SalesScreen> {
     }, 'issue|$id|$version');
   }
 
+  Future<void> _downloadEditorQuotation() async {
+    if (_open == null) {
+      final saved = await _saveDraft(closeEditor: false);
+      if (!saved || !mounted) {
+        return;
+      }
+    }
+    await _writeQuotation(_editorQuotation());
+  }
+
+  Future<void> _writeQuotation(QuotationPrint quotation) async {
+    try {
+      final logo = await verticalLogoPng(verticalById(_verticalId).logoAsset);
+      final bytes = await buildQuotationPdf(quotation, logoPng: logo);
+      await _writeDownload('${quotation.number}.pdf', bytes);
+    } on FormatException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  QuotationPrint _editorQuotation() {
+    final customer = _selectedCustomer();
+    final company = verticalById(_verticalId);
+    final lines = <QuotationPrintLine>[];
+    var quoted = BigInt.zero;
+    for (final line in _lines) {
+      final amount = _quotedLineAmount(line);
+      try {
+        quoted += parseBhd(amount);
+      } on MoneyException {
+        quoted += BigInt.zero;
+      }
+      lines.add(
+        QuotationPrintLine(
+          description: line.description.text.trim().isEmpty
+              ? 'Item'
+              : line.description.text.trim(),
+          quantity: line.quantity.text.trim().isEmpty
+              ? '1'
+              : line.quantity.text.trim(),
+          rate: _moneyText(line.price.text),
+          amount: amount,
+        ),
+      );
+    }
+    return QuotationPrint(
+      number: invoiceDisplayNumber(
+        _open?['document_number'] as String?,
+        company.code,
+      ),
+      date: writtenDate(_date.text.trim()),
+      validUntil: _secondary.text.trim().isEmpty
+          ? '-'
+          : writtenDate(_secondary.text.trim()),
+      accountId: 'ZGC-${company.code}',
+      clientName: customer?['name'] as String? ?? '',
+      address: customer?['billing_address'] as String? ?? '',
+      contact: _selectedContactName(),
+      reference: _reference.text.trim(),
+      scope: _description.text.trim(),
+      lines: lines,
+      total: formatBhd(quoted),
+    );
+  }
+
+  QuotationPrint _savedQuotation(Map<String, dynamic> document) {
+    final company = verticalById(_verticalId);
+    final rows = _rows(document['lines']);
+    final lines = <QuotationPrintLine>[];
+    var quoted = BigInt.zero;
+    for (final line in rows) {
+      final amount = _quotedAmount(line);
+      try {
+        quoted += parseBhd(amount);
+      } on MoneyException {
+        quoted += BigInt.zero;
+      }
+      lines.add(
+        QuotationPrintLine(
+          description: line['description'] as String? ?? '',
+          quantity: line['quantity'] as String? ?? '',
+          rate: _moneyText(line['unit_price'] as String? ?? ''),
+          amount: amount,
+        ),
+      );
+    }
+    final validUntil = document['valid_until'] as String? ?? '';
+    return QuotationPrint(
+      number: invoiceDisplayNumber(
+        document['document_number'] as String?,
+        company.code,
+      ),
+      date: writtenDate((document['quotation_date'] ?? '') as String),
+      validUntil: validUntil.trim().isEmpty ? '-' : writtenDate(validUntil),
+      accountId: 'ZGC-${company.code}',
+      clientName: document['customer_name'] as String? ?? '',
+      address: document['customer_address'] as String? ?? '',
+      contact: document['contact_name'] as String? ?? '',
+      reference: document['reference'] as String? ?? '',
+      scope: document['description'] as String? ?? '',
+      lines: lines,
+      total: formatBhd(quoted),
+    );
+  }
+
+  String _quotedLineAmount(_LineDraft line) {
+    try {
+      final priced = priceSalesLine(
+        quantity: parseQuantity(
+          line.quantity.text.trim().isEmpty ? '1' : line.quantity.text,
+        ),
+        unitPrice: parseBhd(
+          line.price.text.trim().isEmpty ? '0.000' : line.price.text,
+        ),
+        discountKind: line.discountKind,
+        discountValue: line.discountKind == 'percent'
+            ? parsePercent(
+                line.discount.text.trim().isEmpty ? '0' : line.discount.text,
+              )
+            : parseBhd(
+                line.discount.text.trim().isEmpty ? '0' : line.discount.text,
+              ),
+        taxRate: parseTaxRate(_vatRate(line.vat)),
+      );
+      return formatBhd(priced.net);
+    } on MoneyException {
+      return '0.000';
+    }
+  }
+
+  String _quotedAmount(Map<String, dynamic> line) {
+    final net = line['net_amount'] as String?;
+    if (net != null && net.trim().isNotEmpty) {
+      return net;
+    }
+    return line['line_total'] as String? ?? '0.000';
+  }
+
+  String _moneyText(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      return '0.000';
+    }
+    try {
+      return formatBhd(parseBhd(trimmed));
+    } on MoneyException {
+      return trimmed;
+    }
+  }
+
   Future<void> _downloadEditorPdf() async {
     if (_open == null) {
       final saved = await _saveDraft(closeEditor: false);
@@ -1435,12 +1642,7 @@ class _SalesScreenState extends State<SalesScreen> {
         return;
       }
     }
-    final id = _open?['id'] as String?;
-    if (id == null) {
-      return;
-    }
-    final number = _open?['document_number'] as String? ?? 'draft-invoice';
-    await _savePdf('invoices', id, '$number.pdf');
+    await _writeTaxInvoice(_editorInvoice(), pdf: true);
   }
 
   Future<void> _downloadEditorWord() async {
@@ -1450,18 +1652,26 @@ class _SalesScreenState extends State<SalesScreen> {
         return;
       }
     }
+    await _writeTaxInvoice(_editorInvoice(), pdf: false);
+  }
+
+  TaxInvoicePrint _editorInvoice() {
     final totals = _invoiceTotals();
     final customer = _selectedCustomer();
-    final number = _open?['document_number'] as String? ?? 'Draft';
-    final html = invoiceWordDocument(
-      sellerName: verticalById(_verticalId).name,
-      number: number,
-      issueDate: _date.text.trim(),
-      customer: customer?['name'] as String? ?? '',
+    final company = verticalById(_verticalId);
+    return TaxInvoicePrint(
+      number: invoiceDisplayNumber(
+        _open?['document_number'] as String?,
+        company.code,
+      ),
+      date: writtenDate(_date.text.trim()),
+      accountId: 'ZGC-${company.code}',
+      sellerName: company.name,
+      clientName: customer?['name'] as String? ?? '',
       address: customer?['billing_address'] as String? ?? '',
       contact: _selectedContactName(),
-      customerVat: customer?['tax_identifier'] as String? ?? '',
       reference: _description.text.trim(),
+      customerVat: customer?['tax_identifier'] as String? ?? '',
       description: _description.text.trim(),
       lines: [
         for (final line in _lines)
@@ -1481,7 +1691,39 @@ class _SalesScreenState extends State<SalesScreen> {
       vat: totals.$2,
       total: totals.$3,
     );
-    await _writeDownload('$number.doc', html.codeUnits);
+  }
+
+  Future<void> _writeTaxInvoice(
+    TaxInvoicePrint invoice, {
+    required bool pdf,
+  }) async {
+    try {
+      final logo = await verticalLogoPng(verticalById(_verticalId).logoAsset);
+      final stamp = (await rootBundle.load(stampById(_stampId).asset)).buffer
+          .asUint8List();
+      final signature = (await rootBundle.load(invoiceSignatureAsset)).buffer
+          .asUint8List();
+      final bytes = pdf
+          ? await buildTaxInvoicePdf(
+              invoice,
+              logoPng: logo,
+              stampPng: stamp,
+              signaturePng: signature,
+            )
+          : await buildTaxInvoiceDocx(invoice, logoPng: logo, stampPng: stamp);
+      await _writeDownload(
+        pdf ? '${invoice.number}.pdf' : '${invoice.number}.docx',
+        bytes,
+      );
+    } on FormatException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
   }
 
   Future<void> _writeDownload(String filename, List<int> bytes) async {
@@ -1598,6 +1840,11 @@ class _SalesScreenState extends State<SalesScreen> {
           style: ledgerButtonStyle(),
           child: Text(_area == 'receipts' ? 'Post receipt' : 'Save draft'),
         ),
+        if (_area == 'quotations')
+          OutlinedButton(
+            onPressed: _busy ? null : _downloadEditorQuotation,
+            child: const Text('Download PDF'),
+          ),
         TextButton(
           onPressed: _busy ? null : () => setState(() => _editing = false),
           child: const Text('Back'),
@@ -1688,14 +1935,31 @@ class _SalesScreenState extends State<SalesScreen> {
           Text(
             'Journal ${document['journal_number'] ?? document['journal_id']}',
           ),
+        if (_area == 'invoices') ...[
+          const SizedBox(height: 12),
+          _stampPicker(),
+          const SizedBox(height: 12),
+        ],
         FilledButton(
-          onPressed: _busy ? null : () => _savePdf(_area, id, '$number.pdf'),
+          onPressed: _busy
+              ? null
+              : () {
+                  if (_area == 'invoices') {
+                    _writeTaxInvoice(_savedInvoice(document), pdf: true);
+                  } else if (_area == 'quotations') {
+                    _writeQuotation(_savedQuotation(document));
+                  } else {
+                    _savePdf(_area, id, '$number.pdf');
+                  }
+                },
           style: ledgerButtonStyle(),
           child: const Text('Download PDF'),
         ),
         if (_area == 'invoices')
           OutlinedButton(
-            onPressed: _busy ? null : () => _downloadSavedWord(document),
+            onPressed: _busy
+                ? null
+                : () => _writeTaxInvoice(_savedInvoice(document), pdf: false),
             child: const Text('Download Word'),
           ),
         if (_canWrite &&
@@ -1959,19 +2223,24 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
-  Future<void> _downloadSavedWord(Map<String, dynamic> document) async {
+  TaxInvoicePrint _savedInvoice(Map<String, dynamic> document) {
+    final company = verticalById(_verticalId);
     final lines = _rows(document['lines']);
-    final html = invoiceWordDocument(
-      sellerName: verticalById(_verticalId).name,
-      number: document['document_number'] as String? ?? 'Draft',
-      issueDate:
-          (document['invoice_date'] ?? document['document_date'] ?? '')
-              as String,
-      customer: document['customer_name'] as String? ?? '',
+    return TaxInvoicePrint(
+      number: invoiceDisplayNumber(
+        document['document_number'] as String?,
+        company.code,
+      ),
+      date: writtenDate(
+        (document['invoice_date'] ?? document['document_date'] ?? '') as String,
+      ),
+      accountId: 'ZGC-${company.code}',
+      sellerName: company.name,
+      clientName: document['customer_name'] as String? ?? '',
       address: document['customer_address'] as String? ?? '',
       contact: document['contact_name'] as String? ?? '',
-      customerVat: document['customer_tax_identifier'] as String? ?? '',
       reference: document['reference'] as String? ?? '',
+      customerVat: document['customer_tax_identifier'] as String? ?? '',
       description: document['description'] as String? ?? '',
       lines: [
         for (final line in lines)
@@ -1987,8 +2256,6 @@ class _SalesScreenState extends State<SalesScreen> {
       vat: document['tax_total'] as String? ?? '0.000',
       total: document['total'] as String? ?? '0.000',
     );
-    final number = document['document_number'] as String? ?? 'draft-invoice';
-    await _writeDownload('$number.doc', html.codeUnits);
   }
 
   Widget _customerMenu() {

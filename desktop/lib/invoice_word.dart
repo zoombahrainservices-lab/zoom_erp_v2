@@ -104,6 +104,18 @@ SWIFT Code: $_swift</p>
 ''';
 }
 
+String invoiceDisplayNumber(String? documentNumber, String companyCode) {
+  final value = documentNumber?.trim() ?? '';
+  if (value.isNotEmpty && value.toLowerCase() != 'draft') {
+    return value;
+  }
+  final now = DateTime.now();
+  final year = (now.year % 100).toString().padLeft(2, '0');
+  final month = now.month.toString().padLeft(2, '0');
+  final day = now.day.toString().padLeft(2, '0');
+  return 'ZGC-$companyCode-$year$month$day';
+}
+
 String writtenDate(String value) {
   final parts = value.trim().split('-');
   if (parts.length != 3) {

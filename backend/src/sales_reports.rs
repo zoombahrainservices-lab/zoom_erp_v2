@@ -4,6 +4,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::access::RowFilter;
 use crate::ledger::{self, LedgerError};
 use crate::money::format_bhd;
 use crate::sales::{
@@ -22,6 +23,7 @@ struct Activity {
     journal_id: Option<Uuid>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn statement(
     pool: &PgPool,
     company_id: Uuid,
@@ -30,11 +32,12 @@ pub async fn statement(
     to: &str,
     cursor: Option<&str>,
     limit: i64,
+    filter: &RowFilter,
 ) -> Result<Statement, LedgerError> {
     let (from, to) = required_range(from, to)?;
     let customer_name = customer_name(pool, company_id, organization_id).await?;
     let (opening, activity, outstanding) =
-        load_activity(pool, company_id, Some(organization_id), &from, &to).await?;
+        load_activity(pool, company_id, Some(organization_id), &from, &to, filter).await?;
     let built = build_lines(opening, &activity);
     let start = statement_start(&built, cursor)?;
     let limit = limit.clamp(1, 100);
@@ -69,6 +72,7 @@ pub async fn statement(
                 outstanding: format_bhd(amount),
             })
             .collect(),
+        scope: None,
     })
 }
 
@@ -78,10 +82,11 @@ pub async fn statement_csv(
     organization_id: Uuid,
     from: &str,
     to: &str,
+    filter: &RowFilter,
 ) -> Result<String, LedgerError> {
     let (from, to) = required_range(from, to)?;
     let (opening, activity, outstanding) =
-        load_activity(pool, company_id, Some(organization_id), &from, &to).await?;
+        load_activity(pool, company_id, Some(organization_id), &from, &to, filter).await?;
     if activity.len() > 10_000 {
         return Err(LedgerError::Validation(
             "export_too_large",
@@ -139,9 +144,10 @@ pub async fn aging_report(
     as_of: &str,
     cursor: Option<&str>,
     limit: i64,
+    filter: &RowFilter,
 ) -> Result<AgingReport, LedgerError> {
     let as_of = ledger::parse_date(as_of)?;
-    let rows = aging_rows(pool, company_id, organization_id, &as_of).await?;
+    let rows = aging_rows(pool, company_id, organization_id, &as_of, filter).await?;
     let totals = bucket_totals(&rows);
     let start = aging_start(&rows, cursor)?;
     let limit = limit.clamp(1, 100);
@@ -158,11 +164,12 @@ pub async fn aging_report(
         days_over_90: format_bhd(totals.4),
         outstanding_total: format_bhd(totals.5),
         unallocated_receipts: format_bhd(
-            unallocated(pool, company_id, organization_id, &as_of).await?,
+            unallocated(pool, company_id, organization_id, &as_of, filter).await?,
         ),
         opening_subledger_note: OPENING_NOTE.to_owned(),
         next_cursor,
         rows: rows[start..end].to_vec(),
+        scope: None,
     })
 }
 
@@ -171,9 +178,10 @@ pub async fn aging_csv(
     company_id: Uuid,
     organization_id: Option<Uuid>,
     as_of: &str,
+    filter: &RowFilter,
 ) -> Result<String, LedgerError> {
     let as_of = ledger::parse_date(as_of)?;
-    let rows = aging_rows(pool, company_id, organization_id, &as_of).await?;
+    let rows = aging_rows(pool, company_id, organization_id, &as_of, filter).await?;
     if rows.len() > 10_000 {
         return Err(LedgerError::Validation(
             "export_too_large",
@@ -207,7 +215,7 @@ pub async fn aging_csv(
     ));
     csv.push_str(&format!(
         "unallocated_receipts,{}\n",
-        format_bhd(unallocated(pool, company_id, organization_id, &as_of).await?)
+        format_bhd(unallocated(pool, company_id, organization_id, &as_of, filter).await?)
     ));
     Ok(csv)
 }
@@ -216,6 +224,7 @@ pub async fn reconciliation(
     pool: &PgPool,
     company_id: Uuid,
     as_of: &str,
+    filter: &RowFilter,
 ) -> Result<Reconciliation, LedgerError> {
     let as_of = ledger::parse_date(as_of)?;
     let control = sqlx::query_scalar::<_, Uuid>(
@@ -234,29 +243,36 @@ pub async fn reconciliation(
          FROM journal_lines l
          INNER JOIN journals j ON j.id = l.journal_id
          WHERE j.company_id = $1 AND j.state = 'posted' AND j.accounting_date <= $2::date
-           AND l.account_id = $3",
+           AND l.account_id = $3
+           AND ($4::uuid[] IS NULL OR j.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND j.vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(&as_of)
     .bind(control)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
     let invoices = money_query(
         pool,
         "SELECT COALESCE(SUM(total), 0)::text FROM sales_invoices
-         WHERE company_id = $1 AND state = 'issued' AND invoice_date <= $2::date",
+         WHERE company_id = $1 AND state = 'issued' AND invoice_date <= $2::date
+           AND ($3::uuid[] IS NULL OR vertical_id = ANY($3::uuid[]) OR ($4::boolean AND vertical_id IS NULL))",
         company_id,
         &as_of,
+        filter,
     )
     .await?;
     let receipts = money_query(
         pool,
         "SELECT COALESCE(SUM(amount), 0)::text FROM customer_receipts
          WHERE company_id = $1 AND receipt_date <= $2::date
-           AND (reversal_date IS NULL OR reversal_date > $2::date)",
+           AND (reversal_date IS NULL OR reversal_date > $2::date)
+           AND ($3::uuid[] IS NULL OR vertical_id = ANY($3::uuid[]) OR ($4::boolean AND vertical_id IS NULL))",
         company_id,
         &as_of,
+        filter,
     )
     .await?;
     let control_amount = parse_money(&control_balance);
@@ -268,6 +284,7 @@ pub async fn reconciliation(
         customer_subledger_total: format_bhd(subledger),
         unassigned_balance: format_bhd(control_amount - subledger),
         note: "The unassigned difference is receivables activity that is not a customer invoice or customer receipt. Opening balances are posted to the control account without a customer, so they stay in this difference and are not added to a customer statement.".to_owned(),
+        scope: None,
     })
 }
 
@@ -277,6 +294,7 @@ async fn load_activity(
     organization_id: Option<Uuid>,
     from: &str,
     to: &str,
+    filter: &RowFilter,
 ) -> Result<
     (
         Decimal,
@@ -290,9 +308,11 @@ async fn load_activity(
         company_id,
         organization_id,
         from,
+        filter,
         "SELECT COALESCE(SUM(total), 0)::text FROM sales_invoices
          WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
-           AND state = 'issued' AND invoice_date < $2::date",
+           AND state = 'issued' AND invoice_date < $2::date
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
     )
     .await?;
     let opening_receipts = filtered_sum(
@@ -300,10 +320,12 @@ async fn load_activity(
         company_id,
         organization_id,
         from,
+        filter,
         "SELECT COALESCE(SUM(amount), 0)::text FROM customer_receipts
          WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
            AND receipt_date < $2::date
-           AND (reversal_date IS NULL OR reversal_date >= $2::date)",
+           AND (reversal_date IS NULL OR reversal_date >= $2::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
     )
     .await?;
     let mut activity = Vec::new();
@@ -311,12 +333,15 @@ async fn load_activity(
         "SELECT id, COALESCE(document_number, ''), invoice_date::text, total::text, journal_id
          FROM sales_invoices
          WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
-           AND state = 'issued' AND invoice_date BETWEEN $2::date AND $3::date",
+           AND state = 'issued' AND invoice_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(from)
     .bind(to)
     .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -336,12 +361,15 @@ async fn load_activity(
         "SELECT id, document_number, receipt_date::text, amount::text, journal_id
          FROM customer_receipts
          WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
-           AND receipt_date BETWEEN $2::date AND $3::date",
+           AND receipt_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(from)
     .bind(to)
     .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -361,12 +389,15 @@ async fn load_activity(
         "SELECT id, document_number, reversal_date::text, amount::text, reversal_journal_id
          FROM customer_receipts
          WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
-           AND reversal_date BETWEEN $2::date AND $3::date",
+           AND reversal_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(from)
     .bind(to)
     .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -394,7 +425,7 @@ async fn load_activity(
                 right.document_id,
             ))
     });
-    let outstanding = outstanding_rows(pool, company_id, organization_id, to).await?;
+    let outstanding = outstanding_rows(pool, company_id, organization_id, to, filter).await?;
     Ok((opening_invoices - opening_receipts, activity, outstanding))
 }
 
@@ -403,6 +434,7 @@ async fn outstanding_rows(
     company_id: Uuid,
     organization_id: Option<Uuid>,
     as_of: &str,
+    filter: &RowFilter,
 ) -> Result<Vec<((Uuid, String, String, String, String), Decimal)>, LedgerError> {
     let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
         "SELECT i.id, COALESCE(i.document_number, ''), i.invoice_date::text, i.due_date::text, i.total::text,
@@ -414,11 +446,14 @@ async fn outstanding_rows(
          FROM sales_invoices i
          WHERE i.company_id = $1 AND ($3::uuid IS NULL OR i.organization_id = $3)
            AND i.state = 'issued' AND i.invoice_date <= $2::date
+           AND ($4::uuid[] IS NULL OR i.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND i.vertical_id IS NULL))
          ORDER BY i.due_date, i.id",
     )
     .bind(company_id)
     .bind(as_of)
     .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -440,6 +475,7 @@ async fn aging_rows(
     company_id: Uuid,
     organization_id: Option<Uuid>,
     as_of: &str,
+    filter: &RowFilter,
 ) -> Result<Vec<AgingRow>, LedgerError> {
     let rows = sqlx::query_as::<_, (Uuid, String, Uuid, String, String, String, String, String)>(
         "SELECT i.organization_id,
@@ -454,11 +490,14 @@ async fn aging_rows(
          INNER JOIN organizations o ON o.id = i.organization_id
          WHERE i.company_id = $1 AND ($3::uuid IS NULL OR i.organization_id = $3)
            AND i.state = 'issued' AND i.invoice_date <= $2::date
+           AND ($4::uuid[] IS NULL OR i.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND i.vertical_id IS NULL))
          ORDER BY i.due_date, i.id",
     )
     .bind(company_id)
     .bind(as_of)
     .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -500,6 +539,7 @@ async fn unallocated(
     company_id: Uuid,
     organization_id: Option<Uuid>,
     as_of: &str,
+    filter: &RowFilter,
 ) -> Result<Decimal, LedgerError> {
     let value = sqlx::query_scalar::<_, String>(
         "SELECT COALESCE(SUM(r.amount - COALESCE((
@@ -510,11 +550,14 @@ async fn unallocated(
          FROM customer_receipts r
          WHERE r.company_id = $1 AND ($3::uuid IS NULL OR r.organization_id = $3)
            AND r.receipt_date <= $2::date
-           AND (r.reversal_date IS NULL OR r.reversal_date > $2::date)",
+           AND (r.reversal_date IS NULL OR r.reversal_date > $2::date)
+           AND ($4::uuid[] IS NULL OR r.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND r.vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(as_of)
     .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -549,12 +592,15 @@ async fn filtered_sum(
     company_id: Uuid,
     organization_id: Option<Uuid>,
     date: &str,
+    filter: &RowFilter,
     sql: &'static str,
 ) -> Result<Decimal, LedgerError> {
     let value = sqlx::query_scalar::<_, String>(sql)
         .bind(company_id)
         .bind(date)
         .bind(organization_id)
+        .bind(filter.ids.clone())
+        .bind(filter.unassigned)
         .fetch_one(pool)
         .await
         .map_err(ledger::database)?;
@@ -566,10 +612,13 @@ async fn money_query(
     sql: &'static str,
     company_id: Uuid,
     date: &str,
+    filter: &RowFilter,
 ) -> Result<Decimal, LedgerError> {
     let value = sqlx::query_scalar::<_, String>(sql)
         .bind(company_id)
         .bind(date)
+        .bind(filter.ids.clone())
+        .bind(filter.unassigned)
         .fetch_one(pool)
         .await
         .map_err(ledger::database)?;

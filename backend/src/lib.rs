@@ -1,3 +1,5 @@
+mod access;
+mod admin_http;
 mod api;
 mod company_setup;
 mod config;
@@ -27,8 +29,8 @@ pub use api::router as api_router;
 pub use config::{Config, ConfigError, DatabaseConfig};
 pub use db::{DatabaseProbe, DatabaseStatus, PgProbe, lazy_pool};
 pub use provision::{
-    ProvisionError, create_company, create_user, disable_user, grant_membership, migrate,
-    revoke_membership,
+    ProvisionError, VerticalGrant, create_company, create_group, create_user, create_vertical,
+    disable_user, grant_membership, link_company, migrate, revoke_membership,
 };
 pub use routes::router;
 pub use state::ApiState;

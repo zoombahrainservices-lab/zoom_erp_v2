@@ -6,6 +6,7 @@ import 'auth_api.dart';
 import 'connection_api.dart';
 import 'connection_screen.dart';
 import 'home_screen.dart';
+import 'work_context.dart';
 
 void main() {
   final client = http.Client();
@@ -19,6 +20,7 @@ void main() {
     ZoomAccountingApp(
       connectionApi: ConnectionApi(client: client, baseUri: baseUri),
       authApi: AuthApi(client: client, baseUri: baseUri),
+      preferences: FileContextPreferences.forCurrentUser(),
     ),
   );
 }
@@ -27,11 +29,13 @@ class ZoomAccountingApp extends StatelessWidget {
   const ZoomAccountingApp({
     required this.connectionApi,
     required this.authApi,
+    this.preferences,
     super.key,
   });
 
   final ConnectionApi connectionApi;
   final AuthApi authApi;
+  final ContextPreferences? preferences;
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +54,11 @@ class ZoomAccountingApp extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFFF4F8FA),
         colorScheme: ColorScheme.fromSeed(seedColor: zoomDarkBlue),
       ),
-      home: HomeScreen(connectionApi: connectionApi, authApi: authApi),
+      home: HomeScreen(
+        connectionApi: connectionApi,
+        authApi: authApi,
+        preferences: preferences,
+      ),
     );
   }
 }

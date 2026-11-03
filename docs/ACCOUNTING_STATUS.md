@@ -6,7 +6,17 @@ This checklist records what the desktop application can do now. It is not a clai
 
 | Requirement | Implementation | Acceptance |
 | --- | --- | --- |
-| Separate company books and user access | Login, membership, company-scoped API | Existing identity tests |
+| Separate company books and user access | One personal login. Membership and role per company. Company-scoped API | Existing identity tests |
+| Business groups and verticals | Group, legal company, and vertical are separate from customers and suppliers. Linking a company to a group is an explicit administrator action | `backend/tests/access.rs`: link and relink conflict |
+| Vertical access | Every vertical, or selected verticals, per membership. Deny by default. Existing memberships got no vertical. A new vertical is not granted automatically. Changes take effect on the next request | Legacy membership has no vertical; revocation is immediate |
+| Vertical scope on records | Quotations, invoices, receipts, opening balances, and manual journals. Copied to the journal at posting. A posted vertical cannot change. A vertical belongs to one company | Posted relabel rejected; cross-company vertical rejected |
+| Server-side scope checks | Lists, details, create, edit, post, allocate, reverse, statements, aging, reports, PDFs, and searches. A hidden record returns 404 | Restricted user cannot list, open, post, or download another vertical's records |
+| Unassigned history | Records from before verticals stay Unassigned. Visible only with every vertical | Restricted user gets 403 for the unassigned scope |
+| Receipt allocation across verticals | Rejected: a receipt is allocated only to invoices in the same vertical | `allocation_vertical` returns 422 |
+| Complete books | Whole-company trial balance, day book, and general ledger need every vertical. A vertical report is labelled as not complete | Restricted user gets `company_wide_required` |
+| Group overview | One row per company, in its own currency. Not consolidated, no currency totals, no intercompany elimination. Figures only with every vertical | Group administrator without membership sees no figures |
+| Access administration | Members, roles, vertical grants, effective permissions, users, companies, groups. No self-change. No grant outside the administrator's companies. Audit without passwords | Outside-scope and self-change rejected; audit has no password |
+| Desktop context | Single sign-in, company and vertical selectors, context banner, unsaved-work warning, cleared on sign-out, last choice rechecked at sign-in. Home no longer posts sample data | `desktop/test/home_screen_test.dart` |
 | BHD and three decimal places | Settings and exact decimal/BigInt money | Existing money tests |
 | Financial years and open/closed periods | Fiscal periods, no silent dates, no overlap | Existing ledger tests |
 | Chart of accounts | Types and reporting categories | Existing ledger tests |
@@ -37,6 +47,10 @@ Opening balances are one journal per account and have no customer. Customer stat
 Customer invoice PDF uses the frozen customer and company details. The on-screen VAT heading is فاتورة ضريبية when a line is not out of scope. The downloaded PDF uses Helvetica and the English heading "Tax Invoice" or "Invoice".
 
 ## Not implemented
+
+Consolidated group statements, intercompany transactions and elimination, and transfers between companies or verticals.
+
+Customers, suppliers, the chart of accounts, tax codes, and settings are shared by the whole company. They are not restricted by vertical.
 
 Supplier bills, expenses, supplier payments, credit notes, debit notes, refunds, banking, reconciliation, payroll, VAT returns, input VAT, reverse charge, profit-margin and capital-assets schemes, foreign currency, profit and loss, balance sheet, dashboard charts, and a tested backup/restore procedure.
 

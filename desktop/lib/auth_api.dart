@@ -36,11 +36,24 @@ class CompanyAccess {
     required this.id,
     required this.name,
     required this.role,
+    this.allVerticals = false,
+    this.verticalCount = 0,
+    this.businessGroupName,
   });
 
   final String id;
   final String name;
   final String role;
+  final bool allVerticals;
+  final int verticalCount;
+  final String? businessGroupName;
+
+  String get accessLabel {
+    if (allVerticals) {
+      return 'All verticals';
+    }
+    return verticalCount == 1 ? '1 vertical' : '$verticalCount verticals';
+  }
 
   String get roleLabel {
     switch (role) {
@@ -54,6 +67,35 @@ class CompanyAccess {
         return 'Unknown role';
     }
   }
+}
+
+class BusinessVertical {
+  const BusinessVertical({
+    required this.id,
+    required this.code,
+    required this.name,
+    this.active = true,
+  });
+
+  final String id;
+  final String code;
+  final String name;
+  final bool active;
+}
+
+/// The verticals the member may work in, as granted by the service.
+class VerticalAccess {
+  const VerticalAccess({
+    required this.allVerticals,
+    required this.verticals,
+    this.unassignedPolicy = '',
+    this.allocationPolicy = '',
+  });
+
+  final bool allVerticals;
+  final List<BusinessVertical> verticals;
+  final String unassignedPolicy;
+  final String allocationPolicy;
 }
 
 class AuthApi {
@@ -139,6 +181,49 @@ class AuthApi {
     return _company(_json(response.body));
   }
 
+  Future<VerticalAccess> verticals(String token, String companyId) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/verticals',
+      token: token,
+    );
+    if (response.statusCode == 404) {
+      throw const AuthException(
+        AuthFailure.notFound,
+        'That company is not assigned to this account.',
+      );
+    }
+    if (response.statusCode != 200) {
+      throw _status(response.statusCode);
+    }
+    final json = _json(response.body);
+    final rows = json['verticals'];
+    if (rows is! List<dynamic> || json['all_verticals'] is! bool) {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'The vertical list was incomplete.',
+      );
+    }
+    return VerticalAccess(
+      allVerticals: json['all_verticals'] as bool,
+      verticals: [
+        for (final row in rows)
+          if (row is Map<String, dynamic> &&
+              row['id'] is String &&
+              row['code'] is String &&
+              row['name'] is String)
+            BusinessVertical(
+              id: row['id'] as String,
+              code: row['code'] as String,
+              name: row['name'] as String,
+              active: row['active'] != false,
+            ),
+      ],
+      unassignedPolicy: json['unassigned_policy'] as String? ?? '',
+      allocationPolicy: json['allocation_policy'] as String? ?? '',
+    );
+  }
+
   Future<void> logout(String token) async {
     final response = await _send('POST', 'logout', token: token);
     if (response.statusCode != 204 && response.statusCode != 401) {
@@ -197,7 +282,14 @@ class AuthApi {
         'The company response was incomplete.',
       );
     }
-    return CompanyAccess(id: id, name: name, role: role);
+    return CompanyAccess(
+      id: id,
+      name: name,
+      role: role,
+      allVerticals: json['all_verticals'] == true,
+      verticalCount: (json['vertical_count'] as num?)?.toInt() ?? 0,
+      businessGroupName: json['business_group_name'] as String?,
+    );
   }
 
   AuthException _status(int status) {

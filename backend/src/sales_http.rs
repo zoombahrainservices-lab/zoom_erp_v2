@@ -6,11 +6,12 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::access::{self, AccessError, RowFilter, Scope, View};
 use crate::extract::CurrentAccount;
 use crate::ledger::LedgerError;
-use crate::password::allows;
-use crate::sales::{self, AllocationInput, DocumentInput, LineInput, PageFilter, ReceiptInput};
-use crate::session::{self, SessionError};
+use crate::sales::{
+    self, AllocationInput, DocumentInput, DocumentKind, LineInput, PageFilter, ReceiptInput,
+};
 use crate::state::ApiState;
 
 pub fn routes() -> Router<ApiState> {
@@ -179,9 +180,10 @@ async fn list_quotations(
     Path(company_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<sales::QuotationPage>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = query.into_filter(&scope)?;
     Ok(Json(
-        sales::list_quotations(&state.pool, company_id, query.into_filter()?).await?,
+        sales::list_quotations(&state.pool, company_id, filter).await?,
     ))
 }
 
@@ -191,8 +193,11 @@ async fn create_quotation(
     Path(company_id): Path<Uuid>,
     body: Result<Json<DocumentBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Quotation>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    scope
+        .require_writable(&state.pool, body.vertical_id)
+        .await?;
     Ok(Json(
         sales::create_quotation(&state.pool, company_id, account.id, body.into_input()?).await?,
     ))
@@ -203,10 +208,10 @@ async fn get_quotation(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<sales::Quotation>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(
-        sales::quotation(&state.pool, company_id, quotation_id).await?,
-    ))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let document = sales::quotation(&state.pool, company_id, quotation_id).await?;
+    scope.require_visible(document.vertical_id)?;
+    Ok(Json(document))
 }
 
 async fn update_quotation(
@@ -215,8 +220,13 @@ async fn update_quotation(
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<DocumentUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Quotation>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
-    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(mut body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let current = visible(&state, &scope, DocumentKind::Quotation, quotation_id).await?;
+    body.document.vertical_id = body.document.vertical_id.or(current);
+    scope
+        .require_writable(&state.pool, body.document.vertical_id)
+        .await?;
     Ok(Json(
         sales::update_quotation(
             &state.pool,
@@ -235,8 +245,9 @@ async fn issue_quotation(
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<IssueBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Quotation>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    writable(&state, &scope, DocumentKind::Quotation, quotation_id).await?;
     Ok(Json(
         sales::issue_quotation(
             &state.pool,
@@ -255,7 +266,8 @@ async fn accept_quotation(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<sales::Quotation>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    visible(&state, &scope, DocumentKind::Quotation, quotation_id).await?;
     Ok(Json(
         sales::accept_quotation(&state.pool, company_id, account.id, quotation_id).await?,
     ))
@@ -267,8 +279,9 @@ async fn cancel_quotation(
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<VersionBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Quotation>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    visible(&state, &scope, DocumentKind::Quotation, quotation_id).await?;
     Ok(Json(
         sales::cancel_quotation(
             &state.pool,
@@ -287,8 +300,9 @@ async fn convert_quotation(
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<ConvertBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Invoice>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    writable(&state, &scope, DocumentKind::Quotation, quotation_id).await?;
     Ok(Json(
         sales::convert_quotation(
             &state.pool,
@@ -309,8 +323,9 @@ async fn quotation_pdf(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, quotation_id)): Path<(Uuid, Uuid)>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
     let document = sales::quotation(&state.pool, company_id, quotation_id).await?;
+    scope.require_visible(document.vertical_id)?;
     Ok(pdf_response(
         sales::quotation_pdf(&document),
         "quotation.pdf",
@@ -323,15 +338,12 @@ async fn quotations_csv(
     Path(company_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    let mut filter = query.into_filter()?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let mut filter = query.into_filter(&scope)?;
     filter.limit = 10_000;
     let page = sales::list_quotations(&state.pool, company_id, filter).await?;
     if page.next_cursor.is_some() {
-        return Err(HttpError::from(LedgerError::Validation(
-            "export_too_large",
-            "Narrow the filters before exporting more than 10000 rows.",
-        )));
+        return Err(export_too_large());
     }
     Ok(csv_response(sales::quotations_csv(&page), "quotations.csv"))
 }
@@ -342,9 +354,10 @@ async fn list_invoices(
     Path(company_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<sales::InvoicePage>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = query.into_filter(&scope)?;
     Ok(Json(
-        sales::list_invoices(&state.pool, company_id, query.into_filter()?).await?,
+        sales::list_invoices(&state.pool, company_id, filter).await?,
     ))
 }
 
@@ -354,8 +367,11 @@ async fn create_invoice(
     Path(company_id): Path<Uuid>,
     body: Result<Json<DocumentBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Invoice>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    scope
+        .require_writable(&state.pool, body.vertical_id)
+        .await?;
     Ok(Json(
         sales::create_invoice(&state.pool, company_id, account.id, body.into_input()?).await?,
     ))
@@ -366,10 +382,10 @@ async fn get_invoice(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, invoice_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<sales::Invoice>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(
-        sales::invoice(&state.pool, company_id, invoice_id).await?,
-    ))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let document = sales::invoice(&state.pool, company_id, invoice_id).await?;
+    scope.require_visible(document.vertical_id)?;
+    Ok(Json(document))
 }
 
 async fn update_invoice(
@@ -378,8 +394,13 @@ async fn update_invoice(
     Path((company_id, invoice_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<DocumentUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Invoice>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
-    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(mut body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let current = visible(&state, &scope, DocumentKind::Invoice, invoice_id).await?;
+    body.document.vertical_id = body.document.vertical_id.or(current);
+    scope
+        .require_writable(&state.pool, body.document.vertical_id)
+        .await?;
     Ok(Json(
         sales::update_invoice(
             &state.pool,
@@ -398,8 +419,9 @@ async fn issue_invoice(
     Path((company_id, invoice_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<IssueBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Invoice>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    writable(&state, &scope, DocumentKind::Invoice, invoice_id).await?;
     Ok(Json(
         sales::issue_invoice(
             &state.pool,
@@ -419,8 +441,9 @@ async fn cancel_invoice(
     Path((company_id, invoice_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<VersionBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Invoice>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    visible(&state, &scope, DocumentKind::Invoice, invoice_id).await?;
     Ok(Json(
         sales::cancel_invoice(
             &state.pool,
@@ -438,8 +461,9 @@ async fn invoice_pdf(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, invoice_id)): Path<(Uuid, Uuid)>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
     let document = sales::invoice(&state.pool, company_id, invoice_id).await?;
+    scope.require_visible(document.vertical_id)?;
     Ok(pdf_response(sales::invoice_pdf(&document), "invoice.pdf"))
 }
 
@@ -449,8 +473,8 @@ async fn invoices_csv(
     Path(company_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    let mut filter = query.into_filter()?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let mut filter = query.into_filter(&scope)?;
     filter.limit = 10_000;
     let page = sales::list_invoices(&state.pool, company_id, filter).await?;
     if page.next_cursor.is_some() {
@@ -465,9 +489,10 @@ async fn list_receipts(
     Path(company_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<sales::ReceiptPage>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = query.into_filter(&scope)?;
     Ok(Json(
-        sales::list_receipts(&state.pool, company_id, query.into_filter()?).await?,
+        sales::list_receipts(&state.pool, company_id, filter).await?,
     ))
 }
 
@@ -477,8 +502,11 @@ async fn post_receipt(
     Path(company_id): Path<Uuid>,
     body: Result<Json<ReceiptBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Receipt>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    scope
+        .require_writable(&state.pool, body.vertical_id)
+        .await?;
     let key = body.idempotency_key.clone();
     Ok(Json(
         sales::post_receipt(&state.pool, company_id, account.id, &key, body.into_input()).await?,
@@ -490,10 +518,10 @@ async fn get_receipt(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, receipt_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<sales::Receipt>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(
-        sales::receipt(&state.pool, company_id, receipt_id).await?,
-    ))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let document = sales::receipt(&state.pool, company_id, receipt_id).await?;
+    scope.require_visible(document.vertical_id)?;
+    Ok(Json(document))
 }
 
 async fn allocate_receipt(
@@ -502,8 +530,9 @@ async fn allocate_receipt(
     Path((company_id, receipt_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<AllocateBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Receipt>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    writable(&state, &scope, DocumentKind::Receipt, receipt_id).await?;
     Ok(Json(
         sales::allocate_receipt(
             &state.pool,
@@ -527,8 +556,9 @@ async fn reverse_receipt(
     Path((company_id, receipt_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<ReverseBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<sales::Receipt>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    visible(&state, &scope, DocumentKind::Receipt, receipt_id).await?;
     Ok(Json(
         sales::reverse_receipt(
             &state.pool,
@@ -548,8 +578,9 @@ async fn receipt_pdf(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, receipt_id)): Path<(Uuid, Uuid)>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
     let document = sales::receipt(&state.pool, company_id, receipt_id).await?;
+    scope.require_visible(document.vertical_id)?;
     Ok(pdf_response(sales::receipt_pdf(&document), "receipt.pdf"))
 }
 
@@ -559,8 +590,8 @@ async fn receipts_csv(
     Path(company_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    let mut filter = query.into_filter()?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let mut filter = query.into_filter(&scope)?;
     filter.limit = 10_000;
     let page = sales::list_receipts(&state.pool, company_id, filter).await?;
     if page.next_cursor.is_some() {
@@ -575,20 +606,22 @@ async fn statement(
     Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<RangeQuery>,
 ) -> Result<Json<sales::Statement>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
     let (from, to) = query.required_range()?;
-    Ok(Json(
-        sales::statement(
-            &state.pool,
-            company_id,
-            organization_id,
-            &from,
-            &to,
-            query.cursor.as_deref(),
-            query.limit.unwrap_or(25),
-        )
-        .await?,
-    ))
+    let mut report = sales::statement(
+        &state.pool,
+        company_id,
+        organization_id,
+        &from,
+        &to,
+        query.cursor.as_deref(),
+        query.limit.unwrap_or(25),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
 }
 
 async fn statement_csv(
@@ -597,10 +630,19 @@ async fn statement_csv(
     Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<RangeQuery>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
     let (from, to) = query.required_range()?;
-    let csv = sales::statement_csv(&state.pool, company_id, organization_id, &from, &to).await?;
-    Ok(csv_response(csv, "statement.csv"))
+    let csv = sales::statement_csv(
+        &state.pool,
+        company_id,
+        organization_id,
+        &from,
+        &to,
+        &filter,
+    )
+    .await?;
+    Ok(csv_response(scoped_csv(&label, csv), "statement.csv"))
 }
 
 async fn aging(
@@ -609,19 +651,21 @@ async fn aging(
     Path(company_id): Path<Uuid>,
     Query(query): Query<AsOfQuery>,
 ) -> Result<Json<sales::AgingReport>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
     let as_of = query.as_of.as_deref().unwrap_or("");
-    Ok(Json(
-        sales::aging_report(
-            &state.pool,
-            company_id,
-            query.organization_id,
-            as_of,
-            query.cursor.as_deref(),
-            query.limit.unwrap_or(25),
-        )
-        .await?,
-    ))
+    let mut report = sales::aging_report(
+        &state.pool,
+        company_id,
+        query.organization_id,
+        as_of,
+        query.cursor.as_deref(),
+        query.limit.unwrap_or(25),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
 }
 
 async fn aging_csv(
@@ -630,10 +674,21 @@ async fn aging_csv(
     Path(company_id): Path<Uuid>,
     Query(query): Query<AsOfQuery>,
 ) -> Result<axum::response::Response, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
     let as_of = query.as_of.as_deref().unwrap_or("");
-    let csv = sales::aging_csv(&state.pool, company_id, query.organization_id, as_of).await?;
-    Ok(csv_response(csv, "receivables-aging.csv"))
+    let csv = sales::aging_csv(
+        &state.pool,
+        company_id,
+        query.organization_id,
+        as_of,
+        &filter,
+    )
+    .await?;
+    Ok(csv_response(
+        scoped_csv(&label, csv),
+        "receivables-aging.csv",
+    ))
 }
 
 async fn reconciliation(
@@ -642,11 +697,12 @@ async fn reconciliation(
     Path(company_id): Path<Uuid>,
     Query(query): Query<AsOfQuery>,
 ) -> Result<Json<sales::Reconciliation>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
     let as_of = query.as_of.as_deref().unwrap_or("");
-    Ok(Json(
-        sales::reconciliation(&state.pool, company_id, as_of).await?,
-    ))
+    let mut report = sales::reconciliation(&state.pool, company_id, as_of, &filter).await?;
+    report.scope = Some(label);
+    Ok(Json(report))
 }
 
 async fn authorize(
@@ -654,25 +710,36 @@ async fn authorize(
     account: &crate::session::Account,
     company_id: Uuid,
     permission: &str,
-) -> Result<(), HttpError> {
-    let company = session::company(&state.pool, account.id, company_id)
-        .await
-        .map_err(session_error)?;
-    if allows(&company.role, permission) {
-        Ok(())
-    } else {
-        Err(HttpError::Forbidden)
-    }
+) -> Result<Scope, HttpError> {
+    Ok(access::scope(&state.pool, account.id, company_id, permission).await?)
 }
 
-fn session_error(error: SessionError) -> HttpError {
-    match error {
-        SessionError::NotFound => HttpError::NotFound,
-        SessionError::Unavailable => HttpError::Unavailable,
-        SessionError::Unauthenticated | SessionError::InvalidCredentials => {
-            HttpError::AuthenticationRequired
-        }
-    }
+async fn visible(
+    state: &ApiState,
+    scope: &Scope,
+    kind: DocumentKind,
+    document_id: Uuid,
+) -> Result<Option<Uuid>, HttpError> {
+    let vertical =
+        sales::document_vertical(&state.pool, scope.company_id, kind, document_id).await?;
+    scope.require_visible(vertical)?;
+    Ok(vertical)
+}
+
+async fn writable(
+    state: &ApiState,
+    scope: &Scope,
+    kind: DocumentKind,
+    document_id: Uuid,
+) -> Result<(), HttpError> {
+    let vertical =
+        sales::document_vertical(&state.pool, scope.company_id, kind, document_id).await?;
+    scope.require_visible(vertical)?;
+    Ok(scope.require_writable(&state.pool, vertical).await?)
+}
+
+fn scoped_csv(label: &access::ReportScope, csv: String) -> String {
+    format!("scope,{},complete,{}\n{}", label.kind, label.complete, csv)
 }
 
 fn export_too_large() -> HttpError {
@@ -732,10 +799,12 @@ struct ListQuery {
     to: Option<String>,
     cursor: Option<String>,
     limit: Option<i64>,
+    vertical: Option<String>,
 }
 
 impl ListQuery {
-    fn into_filter(self) -> Result<PageFilter<'static>, HttpError> {
+    fn into_filter(self, scope: &Scope) -> Result<PageFilter<'static>, HttpError> {
+        let vertical: RowFilter = scope.list_filter(View::parse(self.vertical.as_deref())?)?;
         Ok(PageFilter {
             state: self.state.map(|value| value.leak() as &str),
             organization_id: self.organization_id,
@@ -743,12 +812,14 @@ impl ListQuery {
             to: self.to.map(|value| value.leak() as &str),
             cursor: self.cursor.map(|value| value.leak() as &str),
             limit: self.limit.unwrap_or(25),
+            vertical,
         })
     }
 }
 
 #[derive(Deserialize)]
 struct DocumentBody {
+    vertical_id: Option<Uuid>,
     organization_id: Uuid,
     contact_id: Option<Uuid>,
     document_date: String,
@@ -780,6 +851,7 @@ struct LineBody {
 impl DocumentBody {
     fn into_input(self) -> Result<DocumentInput, HttpError> {
         Ok(DocumentInput {
+            vertical_id: self.vertical_id,
             organization_id: self.organization_id,
             contact_id: self.contact_id,
             document_date: self.document_date,
@@ -826,6 +898,7 @@ struct ConvertBody {
 #[derive(Deserialize)]
 struct ReceiptBody {
     idempotency_key: String,
+    vertical_id: Option<Uuid>,
     organization_id: Uuid,
     receipt_date: String,
     cash_account_id: Uuid,
@@ -861,6 +934,7 @@ struct RangeQuery {
     to: Option<String>,
     cursor: Option<String>,
     limit: Option<i64>,
+    vertical: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -869,6 +943,7 @@ struct AsOfQuery {
     organization_id: Option<Uuid>,
     cursor: Option<String>,
     limit: Option<i64>,
+    vertical: Option<String>,
 }
 
 impl RangeQuery {
@@ -886,6 +961,7 @@ impl RangeQuery {
 impl ReceiptBody {
     fn into_input(self) -> ReceiptInput {
         ReceiptInput {
+            vertical_id: self.vertical_id,
             organization_id: self.organization_id,
             receipt_date: self.receipt_date,
             cash_account_id: self.cash_account_id,
@@ -913,8 +989,6 @@ impl AllocationBody {
 
 enum HttpError {
     InvalidRequest,
-    AuthenticationRequired,
-    Forbidden,
     NotFound,
     Unavailable,
     Validation {
@@ -922,6 +996,10 @@ enum HttpError {
         message: &'static str,
     },
     Conflict {
+        code: &'static str,
+        message: &'static str,
+    },
+    Denied {
         code: &'static str,
         message: &'static str,
     },
@@ -938,20 +1016,29 @@ impl From<LedgerError> for HttpError {
     }
 }
 
+impl From<AccessError> for HttpError {
+    fn from(error: AccessError) -> Self {
+        match error {
+            AccessError::NotFound => Self::NotFound,
+            AccessError::Unavailable => Self::Unavailable,
+            AccessError::InvalidView => Self::Validation {
+                code: error.code(),
+                message: error.message(),
+            },
+            _ => Self::Denied {
+                code: error.code(),
+                message: error.message(),
+            },
+        }
+    }
+}
+
 impl IntoResponse for HttpError {
     fn into_response(self) -> axum::response::Response {
         let (status, body) = match self {
             Self::InvalidRequest => (
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({"error": "invalid_request"}),
-            ),
-            Self::AuthenticationRequired => (
-                StatusCode::UNAUTHORIZED,
-                serde_json::json!({"error": "authentication_required"}),
-            ),
-            Self::Forbidden => (
-                StatusCode::FORBIDDEN,
-                serde_json::json!({"error": "forbidden"}),
             ),
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
@@ -967,6 +1054,10 @@ impl IntoResponse for HttpError {
             ),
             Self::Conflict { code, message } => (
                 StatusCode::CONFLICT,
+                serde_json::json!({"error": code, "message": message}),
+            ),
+            Self::Denied { code, message } => (
+                StatusCode::FORBIDDEN,
                 serde_json::json!({"error": code, "message": message}),
             ),
         };

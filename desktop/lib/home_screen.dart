@@ -1,20 +1,25 @@
 import 'package:flutter/material.dart';
 
+import 'admin_api.dart';
+import 'admin_screen.dart';
 import 'auth_api.dart';
 import 'connection_api.dart';
 import 'connection_screen.dart';
 import 'ledger_api.dart';
+import 'work_context.dart';
 import 'workspace.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     required this.connectionApi,
     required this.authApi,
+    this.preferences,
     super.key,
   });
 
   final ConnectionApi connectionApi;
   final AuthApi authApi;
+  final ContextPreferences? preferences;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -23,12 +28,22 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _username = TextEditingController();
   final _password = TextEditingController();
+  late final ContextPreferences _preferences =
+      widget.preferences ?? MemoryContextPreferences();
   String? _token;
   String? _usernameValue;
   List<CompanyAccess> _companies = const [];
   CompanyAccess? _selected;
+  VerticalAccess? _access;
+  WorkScope? _scope;
+  ContextChoice? _remembered;
+  bool _administers = false;
   bool _busy = false;
   String? _error;
+
+  /// Increases whenever the session or company changes, so a response that
+  /// arrives for an earlier context is dropped.
+  int _generation = 0;
 
   @override
   void dispose() {
@@ -37,13 +52,21 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  AdminApi get _adminApi =>
+      AdminApi(client: widget.authApi.client, baseUri: widget.authApi.baseUri);
+
   void _clearSession(String? message) {
     _password.clear();
     setState(() {
+      _generation += 1;
       _token = null;
       _usernameValue = null;
       _companies = const [];
       _selected = null;
+      _access = null;
+      _scope = null;
+      _remembered = null;
+      _administers = false;
       _busy = false;
       _error = message;
     });
@@ -53,6 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_busy) {
       return;
     }
+    final generation = ++_generation;
     setState(() {
       _busy = true;
       _error = null;
@@ -64,18 +88,25 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       _password.clear();
       final companies = await widget.authApi.companies(user.token);
-      if (!mounted) {
+      final remembered = await _preferences.read(user.username);
+      final administers = await _canAdminister(user.token);
+      if (!mounted || generation != _generation) {
         return;
       }
       setState(() {
         _token = user.token;
         _usernameValue = user.username;
         _companies = companies;
+        _remembered = remembered;
+        _administers = user.platformAdministrator || administers;
         _selected = null;
         _busy = false;
       });
+      if (companies.length == 1) {
+        await _openCompany(companies.single);
+      }
     } on AuthException catch (error) {
-      if (!mounted) {
+      if (!mounted || generation != _generation) {
         return;
       }
       if (error.failure == AuthFailure.unauthenticated) {
@@ -89,26 +120,56 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<bool> _canAdminister(String token) async {
+    try {
+      final context = await _adminApi.context(token);
+      return context['platform_administrator'] == true ||
+          (context['groups'] as List<dynamic>? ?? const []).isNotEmpty ||
+          (context['companies'] as List<dynamic>? ?? const []).isNotEmpty;
+    } on LedgerException {
+      return false;
+    }
+  }
+
   Future<void> _openCompany(CompanyAccess company) async {
     final token = _token;
     if (_busy || token == null) {
       return;
     }
+    final generation = ++_generation;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final confirmed = await widget.authApi.company(token, company.id);
-      if (!mounted) {
+      final access = await widget.authApi.verticals(token, company.id);
+      if (!mounted || generation != _generation) {
+        return;
+      }
+      final remembered = _remembered;
+      final scope = pickScope(
+        scopeOptions(access),
+        remembered?.companyId == company.id ? remembered!.scopeKey : null,
+      );
+      if (scope == null) {
+        setState(() {
+          _busy = false;
+          _error =
+              'No business vertical in ${confirmed.name} is assigned to you. '
+              'Ask a company administrator to grant one.';
+        });
         return;
       }
       setState(() {
         _selected = confirmed;
+        _access = access;
+        _scope = scope;
         _busy = false;
       });
+      _remember(company.id, scope);
     } on AuthException catch (error) {
-      if (!mounted) {
+      if (!mounted || generation != _generation) {
         return;
       }
       if (error.failure == AuthFailure.unauthenticated) {
@@ -120,6 +181,37 @@ class _HomeScreenState extends State<HomeScreen> {
         _error = error.message;
       });
     }
+  }
+
+  void _changeScope(WorkScope scope) {
+    final company = _selected;
+    if (company == null) {
+      return;
+    }
+    setState(() {
+      _generation += 1;
+      _scope = scope;
+    });
+    _remember(company.id, scope);
+  }
+
+  void _remember(String companyId, WorkScope scope) {
+    final username = _usernameValue;
+    if (username == null) {
+      return;
+    }
+    final choice = ContextChoice(companyId: companyId, scopeKey: scope.key);
+    _remembered = choice;
+    _preferences.write(username, choice);
+  }
+
+  void _backToCompanies() {
+    setState(() {
+      _generation += 1;
+      _selected = null;
+      _access = null;
+      _scope = null;
+    });
   }
 
   Future<void> _signOut() async {
@@ -141,6 +233,40 @@ class _HomeScreenState extends State<HomeScreen> {
     _clearSession(null);
   }
 
+  void _expired() {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _clearSession('Sign in again.');
+  }
+
+  void _openOverview() {
+    final token = _token;
+    if (token == null) {
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => GroupOverviewScreen(
+          api: _adminApi,
+          token: token,
+          onSignedOut: _expired,
+        ),
+      ),
+    );
+  }
+
+  void _openAdministration() {
+    final token = _token;
+    if (token == null) {
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            AdminScreen(api: _adminApi, token: token, onSignedOut: _expired),
+      ),
+    );
+  }
+
   LedgerApi _ledgerApi() {
     return LedgerApi(
       client: widget.authApi.client,
@@ -159,27 +285,37 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final selected = _selected;
+    final access = _access;
+    final scope = _scope;
     final token = _token;
     final Widget page;
-    if (selected != null && token != null) {
+    if (selected != null && access != null && scope != null && token != null) {
       page = AccountingWorkspace(
         company: selected,
         username: _usernameValue ?? '',
         api: _ledgerApi(),
         token: token,
-        onCompanies: () => setState(() => _selected = null),
+        access: access,
+        scope: scope,
+        onScope: _changeScope,
+        onCompanies: _backToCompanies,
         onSignOut: _signOut,
         onConnection: _connectionStatus,
+        onOverview: _companies.length > 1 ? _openOverview : null,
+        onAdministration: _administers ? _openAdministration : null,
       );
     } else if (token != null) {
       page = _CompanyListPage(
         username: _usernameValue ?? '',
         companies: _companies,
+        lastCompanyId: _remembered?.companyId,
         busy: _busy,
         error: _error,
         onOpen: _openCompany,
         onSignOut: _signOut,
         onConnection: _connectionStatus,
+        onOverview: _companies.isEmpty ? null : _openOverview,
+        onAdministration: _administers ? _openAdministration : null,
       );
     } else {
       page = _LoginPage(
@@ -270,20 +406,26 @@ class _CompanyListPage extends StatelessWidget {
   const _CompanyListPage({
     required this.username,
     required this.companies,
+    required this.lastCompanyId,
     required this.busy,
     required this.error,
     required this.onOpen,
     required this.onSignOut,
     required this.onConnection,
+    required this.onOverview,
+    required this.onAdministration,
   });
 
   final String username;
   final List<CompanyAccess> companies;
+  final String? lastCompanyId;
   final bool busy;
   final String? error;
   final ValueChanged<CompanyAccess> onOpen;
   final VoidCallback onSignOut;
   final VoidCallback onConnection;
+  final VoidCallback? onOverview;
+  final VoidCallback? onAdministration;
 
   @override
   Widget build(BuildContext context) {
@@ -304,16 +446,61 @@ class _CompanyListPage extends StatelessWidget {
             OutlinedButton(
               key: Key('company-${company.id}'),
               onPressed: busy ? null : () => onOpen(company),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(company.name),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        company.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        [
+                          ?company.businessGroupName,
+                          company.roleLabel,
+                          company.accessLabel,
+                          if (company.id == lastCompanyId) 'Last used',
+                        ].join(' · '),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 8),
           ],
         if (error != null) ...[
           const SizedBox(height: 12),
-          Text(error!, style: const TextStyle(color: Color(0xFF8A2B2B))),
+          Text(
+            error!,
+            key: const Key('company-error'),
+            style: const TextStyle(color: Color(0xFF8A2B2B)),
+          ),
+        ],
+        if (onOverview != null || onAdministration != null) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            children: [
+              if (onOverview != null)
+                TextButton(
+                  key: const Key('group-overview'),
+                  onPressed: busy ? null : onOverview,
+                  child: const Text('Group overview'),
+                ),
+              if (onAdministration != null)
+                TextButton(
+                  key: const Key('administration'),
+                  onPressed: busy ? null : onAdministration,
+                  child: const Text('Administration'),
+                ),
+            ],
+          ),
         ],
         const SizedBox(height: 16),
         FilledButton(

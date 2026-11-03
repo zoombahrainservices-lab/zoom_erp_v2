@@ -9,11 +9,13 @@ class SalesApi {
     required this.client,
     required this.baseUri,
     this.timeout = const Duration(seconds: 10),
+    this.scope = const ApiScope(),
   });
 
   final http.Client client;
   final Uri baseUri;
   final Duration timeout;
+  final ApiScope scope;
 
   Future<List<Map<String, dynamic>>> taxCodes(
     String token,
@@ -67,6 +69,7 @@ class SalesApi {
       payload['version'] = version;
     }
     if (id == null) {
+      payload['vertical_id'] = scope.verticalId;
       return _json(
         'POST',
         'companies/$companyId/$collection',
@@ -94,7 +97,9 @@ class SalesApi {
       'POST',
       'companies/$companyId/$path',
       token,
-      body: body,
+      body: path == 'receipts'
+          ? {...body, 'vertical_id': scope.verticalId}
+          : body,
       write: true,
     );
   }
@@ -172,7 +177,10 @@ class SalesApi {
     String token, {
     Map<String, Object?>? body,
   }) {
-    final request = http.Request(method, baseUri.resolve(path));
+    final request = http.Request(
+      method,
+      scopedUri(baseUri, method, path, scope),
+    );
     request.headers['authorization'] = 'Bearer $token';
     if (body != null) {
       request.headers['content-type'] = 'application/json';

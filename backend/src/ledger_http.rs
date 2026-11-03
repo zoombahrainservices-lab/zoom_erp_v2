@@ -5,12 +5,11 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::access::{self, AccessError, ReportScope, Scope, View};
 use crate::company_setup::{self, OrganizationInput};
 use crate::extract::CurrentAccount;
 use crate::ledger::{self, LedgerError};
-use crate::password::allows;
 use crate::reports;
-use crate::session::{self, SessionError};
 use crate::state::ApiState;
 
 pub fn routes() -> Router<ApiState> {
@@ -237,7 +236,8 @@ async fn list_journals(
     Path(company_id): Path<Uuid>,
     Query(query): Query<JournalQuery>,
 ) -> Result<Json<JournalPage>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
     let (journals, next_cursor) = ledger::list_journals(
         &state.pool,
         company_id,
@@ -246,6 +246,7 @@ async fn list_journals(
         query.to.as_deref(),
         query.cursor.as_deref(),
         query.limit.unwrap_or(25),
+        &filter,
     )
     .await?;
     Ok(Json(JournalPage {
@@ -260,16 +261,17 @@ async fn day_book(
     Path(company_id): Path<Uuid>,
     Query(query): Query<RangeQuery>,
 ) -> Result<Json<DayBookBody>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(DayBookBody::from(
-        reports::day_book(
-            &state.pool,
-            company_id,
-            query.from.as_deref().unwrap_or(""),
-            query.to.as_deref().unwrap_or(""),
-        )
-        .await?,
-    )))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let report = reports::day_book(
+        &state.pool,
+        company_id,
+        query.from.as_deref().unwrap_or(""),
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    Ok(Json(DayBookBody::new(report, label)))
 }
 
 async fn general_ledger(
@@ -278,17 +280,18 @@ async fn general_ledger(
     Path(company_id): Path<Uuid>,
     Query(query): Query<RangeQuery>,
 ) -> Result<Json<GeneralLedgerBody>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(GeneralLedgerBody::from(
-        reports::general_ledger(
-            &state.pool,
-            company_id,
-            query.from.as_deref().unwrap_or(""),
-            query.to.as_deref().unwrap_or(""),
-            query.account_id,
-        )
-        .await?,
-    )))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let report = reports::general_ledger(
+        &state.pool,
+        company_id,
+        query.from.as_deref().unwrap_or(""),
+        query.to.as_deref().unwrap_or(""),
+        query.account_id,
+        &filter,
+    )
+    .await?;
+    Ok(Json(GeneralLedgerBody::new(report, label)))
 }
 
 async fn trial_balance(
@@ -297,10 +300,16 @@ async fn trial_balance(
     Path(company_id): Path<Uuid>,
     Query(query): Query<AsOfQuery>,
 ) -> Result<Json<TrialBalanceBody>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(TrialBalanceBody::from(
-        reports::trial_balance(&state.pool, company_id, query.to.as_deref().unwrap_or("")).await?,
-    )))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let report = reports::trial_balance(
+        &state.pool,
+        company_id,
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    Ok(Json(TrialBalanceBody::new(report, label)))
 }
 
 async fn get_profile(
@@ -416,8 +425,11 @@ async fn post_opening_balance(
     Path(company_id): Path<Uuid>,
     body: Result<Json<OpeningInput>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let scope = authorize(&state, &account, company_id, "manage_accounting").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    scope
+        .require_writable(&state.pool, body.vertical_id)
+        .await?;
     let journal_id = company_setup::post_opening_balance(
         &state.pool,
         company_id,
@@ -428,6 +440,7 @@ async fn post_opening_balance(
             debit: &body.debit,
             credit: &body.credit,
             idempotency_key: &body.idempotency_key,
+            vertical_id: body.vertical_id,
         },
     )
     .await?;
@@ -532,8 +545,11 @@ async fn create_journal(
     Path(company_id): Path<Uuid>,
     body: Result<Json<JournalInput>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    scope
+        .require_writable(&state.pool, body.vertical_id)
+        .await?;
     Ok(Json(JournalBody::from(
         ledger::create_journal(&state.pool, company_id, account.id, &body.into_draft()?).await?,
     )))
@@ -545,8 +561,13 @@ async fn update_journal(
     Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<JournalUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
-    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(mut body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let current = visible_journal(&state, &scope, journal_id).await?;
+    body.vertical_id = body.vertical_id.or(current);
+    scope
+        .require_writable(&state.pool, body.vertical_id)
+        .await?;
     let version = body.version;
     Ok(Json(JournalBody::from(
         ledger::update_journal(
@@ -566,10 +587,10 @@ async fn get_journal(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "read_ledger").await?;
-    Ok(Json(JournalBody::from(
-        ledger::journal(&state.pool, company_id, journal_id).await?,
-    )))
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let journal = ledger::journal(&state.pool, company_id, journal_id).await?;
+    scope.require_visible(journal.vertical_id)?;
+    Ok(Json(JournalBody::from(journal)))
 }
 
 async fn cancel_journal(
@@ -578,8 +599,9 @@ async fn cancel_journal(
     Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<VersionBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    visible_journal(&state, &scope, journal_id).await?;
     Ok(Json(JournalBody::from(
         ledger::cancel_journal(
             &state.pool,
@@ -598,8 +620,10 @@ async fn post_journal(
     Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<PostBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let vertical = visible_journal(&state, &scope, journal_id).await?;
+    scope.require_writable(&state.pool, vertical).await?;
     Ok(Json(JournalBody::from(
         ledger::post_journal(
             &state.pool,
@@ -619,8 +643,9 @@ async fn reverse_journal(
     Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<ReverseBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<JournalBody>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    visible_journal(&state, &scope, journal_id).await?;
     Ok(Json(JournalBody::from(
         ledger::reverse_journal(
             &state.pool,
@@ -640,23 +665,33 @@ async fn authorize(
     account: &crate::session::Account,
     company_id: Uuid,
     permission: &str,
-) -> Result<(), HttpError> {
-    let company = session::company(&state.pool, account.id, company_id)
-        .await
-        .map_err(session_error)?;
-    if allows(&company.role, permission) {
-        Ok(())
-    } else {
-        Err(HttpError::Forbidden)
-    }
+) -> Result<Scope, HttpError> {
+    Ok(access::scope(&state.pool, account.id, company_id, permission).await?)
 }
 
-fn session_error(error: SessionError) -> HttpError {
-    match error {
-        SessionError::NotFound => HttpError::NotFound,
-        SessionError::Unavailable => HttpError::Unavailable,
-        SessionError::Unauthenticated | SessionError::InvalidCredentials => {
-            HttpError::AuthenticationRequired
+async fn visible_journal(
+    state: &ApiState,
+    scope: &Scope,
+    journal_id: Uuid,
+) -> Result<Option<Uuid>, HttpError> {
+    let vertical = ledger::journal_vertical(&state.pool, scope.company_id, journal_id).await?;
+    scope.require_visible(vertical)?;
+    Ok(vertical)
+}
+
+impl From<AccessError> for HttpError {
+    fn from(error: AccessError) -> Self {
+        match error {
+            AccessError::NotFound => Self::NotFound,
+            AccessError::Unavailable => Self::Unavailable,
+            AccessError::InvalidView => Self::Validation {
+                code: error.code(),
+                message: error.message(),
+            },
+            _ => Self::Denied {
+                code: error.code(),
+                message: error.message(),
+            },
         }
     }
 }
@@ -674,8 +709,6 @@ impl From<LedgerError> for HttpError {
 
 enum HttpError {
     InvalidRequest,
-    AuthenticationRequired,
-    Forbidden,
     NotFound,
     Unavailable,
     Validation {
@@ -683,6 +716,10 @@ enum HttpError {
         message: &'static str,
     },
     Conflict {
+        code: &'static str,
+        message: &'static str,
+    },
+    Denied {
         code: &'static str,
         message: &'static str,
     },
@@ -694,14 +731,6 @@ impl axum::response::IntoResponse for HttpError {
             Self::InvalidRequest => (
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({"error": "invalid_request"}),
-            ),
-            Self::AuthenticationRequired => (
-                StatusCode::UNAUTHORIZED,
-                serde_json::json!({"error": "authentication_required"}),
-            ),
-            Self::Forbidden => (
-                StatusCode::FORBIDDEN,
-                serde_json::json!({"error": "forbidden"}),
             ),
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
@@ -717,6 +746,10 @@ impl axum::response::IntoResponse for HttpError {
             ),
             Self::Conflict { code, message } => (
                 StatusCode::CONFLICT,
+                serde_json::json!({"error": code, "message": message}),
+            ),
+            Self::Denied { code, message } => (
+                StatusCode::FORBIDDEN,
                 serde_json::json!({"error": code, "message": message}),
             ),
         };
@@ -821,15 +854,34 @@ struct RangeQuery {
     from: Option<String>,
     to: Option<String>,
     account_id: Option<Uuid>,
+    vertical: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct AsOfQuery {
     to: Option<String>,
+    vertical: Option<String>,
 }
+
+macro_rules! scoped_report {
+    ($body:ty, $report:ty) => {
+        impl $body {
+            fn new(report: $report, scope: ReportScope) -> Self {
+                let mut body = Self::from(report);
+                body.scope = Some(scope);
+                body
+            }
+        }
+    };
+}
+
+scoped_report!(DayBookBody, reports::DayBook);
+scoped_report!(GeneralLedgerBody, reports::GeneralLedger);
+scoped_report!(TrialBalanceBody, reports::TrialBalance);
 
 #[derive(Serialize)]
 struct DayBookBody {
+    scope: Option<ReportScope>,
     from: String,
     to: String,
     basis: String,
@@ -861,6 +913,7 @@ struct DayBookLineBody {
 impl From<reports::DayBook> for DayBookBody {
     fn from(report: reports::DayBook) -> Self {
         Self {
+            scope: None,
             from: report.from,
             to: report.to,
             basis: report.basis.to_owned(),
@@ -895,6 +948,7 @@ impl From<reports::DayBook> for DayBookBody {
 
 #[derive(Serialize)]
 struct GeneralLedgerBody {
+    scope: Option<ReportScope>,
     from: String,
     to: String,
     basis: String,
@@ -933,6 +987,7 @@ struct LedgerLineBody {
 impl From<reports::GeneralLedger> for GeneralLedgerBody {
     fn from(report: reports::GeneralLedger) -> Self {
         Self {
+            scope: None,
             from: report.from,
             to: report.to,
             basis: report.basis.to_owned(),
@@ -974,6 +1029,7 @@ impl From<reports::GeneralLedger> for GeneralLedgerBody {
 
 #[derive(Serialize)]
 struct TrialBalanceBody {
+    scope: Option<ReportScope>,
     to: String,
     basis: String,
     debit_total: String,
@@ -994,6 +1050,7 @@ struct TrialBalanceRowBody {
 impl From<reports::TrialBalance> for TrialBalanceBody {
     fn from(report: reports::TrialBalance) -> Self {
         Self {
+            scope: None,
             to: report.to,
             basis: report.basis.to_owned(),
             debit_total: report.debit_total,
@@ -1021,6 +1078,7 @@ struct JournalQuery {
     to: Option<String>,
     cursor: Option<String>,
     limit: Option<i64>,
+    vertical: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1032,6 +1090,7 @@ struct JournalPage {
 #[derive(Serialize)]
 struct JournalSummaryBody {
     id: Uuid,
+    vertical_id: Option<Uuid>,
     accounting_date: Option<String>,
     description: String,
     state: String,
@@ -1042,6 +1101,7 @@ impl From<ledger::JournalSummary> for JournalSummaryBody {
     fn from(journal: ledger::JournalSummary) -> Self {
         Self {
             id: journal.id,
+            vertical_id: journal.vertical_id,
             accounting_date: journal.accounting_date,
             description: journal.description,
             state: journal.state,
@@ -1052,6 +1112,7 @@ impl From<ledger::JournalSummary> for JournalSummaryBody {
 
 #[derive(Deserialize)]
 struct JournalInput {
+    vertical_id: Option<Uuid>,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1061,6 +1122,7 @@ struct JournalInput {
 #[derive(Deserialize)]
 struct JournalUpdate {
     version: i64,
+    vertical_id: Option<Uuid>,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1078,6 +1140,7 @@ struct LineInput {
 impl JournalInput {
     fn into_draft(self) -> Result<ledger::JournalDraft, HttpError> {
         draft(
+            self.vertical_id,
             self.accounting_date,
             self.description,
             self.reference,
@@ -1089,6 +1152,7 @@ impl JournalInput {
 impl JournalUpdate {
     fn into_draft(self) -> Result<ledger::JournalDraft, HttpError> {
         draft(
+            self.vertical_id,
             self.accounting_date,
             self.description,
             self.reference,
@@ -1098,12 +1162,14 @@ impl JournalUpdate {
 }
 
 fn draft(
+    vertical_id: Option<Uuid>,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
     lines: Vec<LineInput>,
 ) -> Result<ledger::JournalDraft, HttpError> {
     Ok(ledger::JournalDraft {
+        vertical_id,
         accounting_date,
         description,
         reference,
@@ -1122,6 +1188,9 @@ fn draft(
 #[derive(Serialize)]
 struct JournalBody {
     id: Uuid,
+    vertical_id: Option<Uuid>,
+    vertical_code: Option<String>,
+    vertical_name: Option<String>,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1152,6 +1221,9 @@ impl From<ledger::Journal> for JournalBody {
     fn from(journal: ledger::Journal) -> Self {
         Self {
             id: journal.id,
+            vertical_id: journal.vertical_id,
+            vertical_code: journal.vertical_code,
+            vertical_name: journal.vertical_name,
             accounting_date: journal.accounting_date,
             description: journal.description,
             reference: journal.reference,
@@ -1290,6 +1362,7 @@ struct SequenceInput {
 
 #[derive(Deserialize)]
 struct OpeningInput {
+    vertical_id: Option<Uuid>,
     account_id: Uuid,
     accounting_date: String,
     debit: String,

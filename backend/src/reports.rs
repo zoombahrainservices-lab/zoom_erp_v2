@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::access::RowFilter;
 use crate::ledger::{self, LedgerError};
 use crate::money::format_bhd;
 
@@ -103,6 +104,7 @@ pub async fn day_book(
     company_id: Uuid,
     from: &str,
     to: &str,
+    filter: &RowFilter,
 ) -> Result<DayBook, LedgerError> {
     let (from, to) = range(from, to)?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
@@ -135,11 +137,14 @@ pub async fn day_book(
            AND j.state = 'posted'
            AND j.accounting_date >= $2::date
            AND j.accounting_date <= $3::date
+           AND ($4::uuid[] IS NULL OR j.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND j.vertical_id IS NULL))
          ORDER BY j.accounting_date, j.posted_number, l.line_number",
     )
     .bind(company_id)
     .bind(&from)
     .bind(&to)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(&mut *tx)
     .await
     .map_err(ledger::database)?;
@@ -190,6 +195,7 @@ pub async fn general_ledger(
     from: &str,
     to: &str,
     account_id: Option<Uuid>,
+    filter: &RowFilter,
 ) -> Result<GeneralLedger, LedgerError> {
     let (from, to) = range(from, to)?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
@@ -214,6 +220,7 @@ pub async fn general_ledger(
            ON j.id = l.journal_id
           AND j.company_id = a.company_id
           AND j.state = 'posted'
+          AND ($5::uuid[] IS NULL OR j.vertical_id = ANY($5::uuid[]) OR ($6::boolean AND j.vertical_id IS NULL))
          WHERE a.company_id = $1
            AND ($4::uuid IS NULL OR a.id = $4)
          GROUP BY a.id, a.code, a.name, a.account_type
@@ -231,6 +238,8 @@ pub async fn general_ledger(
         .bind(&from)
         .bind(&to)
         .bind(account_id)
+        .bind(filter.ids.clone())
+        .bind(filter.unassigned)
         .fetch_all(&mut *tx)
         .await
         .map_err(ledger::database)?;
@@ -258,12 +267,15 @@ pub async fn general_ledger(
            AND j.accounting_date >= $2::date
            AND j.accounting_date <= $3::date
            AND ($4::uuid IS NULL OR a.id = $4)
+           AND ($5::uuid[] IS NULL OR j.vertical_id = ANY($5::uuid[]) OR ($6::boolean AND j.vertical_id IS NULL))
          ORDER BY a.code, j.accounting_date, j.posted_number, l.line_number",
     )
     .bind(company_id)
     .bind(&from)
     .bind(&to)
     .bind(account_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(&mut *tx)
     .await
     .map_err(ledger::database)?;
@@ -323,6 +335,7 @@ pub async fn trial_balance(
     pool: &PgPool,
     company_id: Uuid,
     to: &str,
+    filter: &RowFilter,
 ) -> Result<TrialBalance, LedgerError> {
     let to = ledger::parse_date(to)?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
@@ -340,11 +353,14 @@ pub async fn trial_balance(
          WHERE j.company_id = $1
            AND j.state = 'posted'
            AND j.accounting_date <= $2::date
+           AND ($3::uuid[] IS NULL OR j.vertical_id = ANY($3::uuid[]) OR ($4::boolean AND j.vertical_id IS NULL))
          GROUP BY a.id, a.code, a.name, a.account_type
          ORDER BY a.code",
     )
     .bind(company_id)
     .bind(&to)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(&mut *tx)
     .await
     .map_err(ledger::database)?;

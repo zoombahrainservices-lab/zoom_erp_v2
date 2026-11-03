@@ -3,6 +3,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::access::{ReportScope, RowFilter};
 use crate::ledger::{self, LedgerError};
 use crate::sales_math::{LineAmounts, format_money};
 use crate::sales_pdf;
@@ -28,6 +29,7 @@ pub struct LineInput {
 
 #[derive(Debug, Clone)]
 pub struct DocumentInput {
+    pub vertical_id: Option<Uuid>,
     pub organization_id: Uuid,
     pub contact_id: Option<Uuid>,
     pub document_date: String,
@@ -46,6 +48,7 @@ pub struct PageFilter<'a> {
     pub to: Option<&'a str>,
     pub cursor: Option<&'a str>,
     pub limit: i64,
+    pub vertical: RowFilter,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +90,9 @@ pub struct DocumentLine {
 #[derive(Debug, Serialize)]
 pub struct Quotation {
     pub id: Uuid,
+    pub vertical_id: Option<Uuid>,
+    pub vertical_code: Option<String>,
+    pub vertical_name: Option<String>,
     pub organization_id: Uuid,
     pub contact_id: Option<Uuid>,
     pub state: String,
@@ -137,6 +143,9 @@ pub struct QuotationPage {
 #[derive(Debug, Serialize)]
 pub struct Invoice {
     pub id: Uuid,
+    pub vertical_id: Option<Uuid>,
+    pub vertical_code: Option<String>,
+    pub vertical_name: Option<String>,
     pub organization_id: Uuid,
     pub contact_id: Option<Uuid>,
     pub source_quotation_id: Option<Uuid>,
@@ -209,6 +218,9 @@ pub struct ReceiptAllocation {
 #[derive(Debug, Serialize)]
 pub struct Receipt {
     pub id: Uuid,
+    pub vertical_id: Option<Uuid>,
+    pub vertical_code: Option<String>,
+    pub vertical_name: Option<String>,
     pub organization_id: Uuid,
     pub receipt_date: String,
     pub document_number: String,
@@ -268,6 +280,7 @@ pub struct AllocationInput {
 
 #[derive(Debug, Clone)]
 pub struct ReceiptInput {
+    pub vertical_id: Option<Uuid>,
     pub organization_id: Uuid,
     pub receipt_date: String,
     pub cash_account_id: Uuid,
@@ -317,6 +330,7 @@ pub struct Statement {
     pub next_cursor: Option<String>,
     pub outstanding: Vec<OutstandingInvoice>,
     pub outstanding_total: String,
+    pub scope: Option<ReportScope>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -346,6 +360,7 @@ pub struct AgingReport {
     pub outstanding_total: String,
     pub unallocated_receipts: String,
     pub opening_subledger_note: String,
+    pub scope: Option<ReportScope>,
 }
 
 #[derive(Debug, Serialize)]
@@ -356,6 +371,40 @@ pub struct Reconciliation {
     pub customer_subledger_total: String,
     pub unassigned_balance: String,
     pub note: String,
+    pub scope: Option<ReportScope>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum DocumentKind {
+    Quotation,
+    Invoice,
+    Receipt,
+}
+
+pub async fn document_vertical(
+    pool: &PgPool,
+    company_id: Uuid,
+    kind: DocumentKind,
+    document_id: Uuid,
+) -> Result<Option<Uuid>, LedgerError> {
+    let sql = match kind {
+        DocumentKind::Quotation => {
+            "SELECT vertical_id FROM sales_quotations WHERE id = $1 AND company_id = $2"
+        }
+        DocumentKind::Invoice => {
+            "SELECT vertical_id FROM sales_invoices WHERE id = $1 AND company_id = $2"
+        }
+        DocumentKind::Receipt => {
+            "SELECT vertical_id FROM customer_receipts WHERE id = $1 AND company_id = $2"
+        }
+    };
+    sqlx::query_scalar::<_, Option<Uuid>>(sql)
+        .bind(document_id)
+        .bind(company_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ledger::database)?
+        .ok_or(LedgerError::NotFound)
 }
 
 struct PreparedLine {

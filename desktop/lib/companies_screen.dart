@@ -20,31 +20,32 @@ class CompaniesScreen extends StatelessWidget {
             fontWeight: FontWeight.w700,
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
         const Text(
           'Company matrix. Three-letter codes for mapping across the ERP.',
+          style: TextStyle(color: Color(0xFF5C6B73)),
         ),
         const SizedBox(height: 16),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 920),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFFD5DEE3)),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
             child: Table(
               columnWidths: const {
-                0: FixedColumnWidth(72),
-                1: FixedColumnWidth(220),
-                2: FixedColumnWidth(180),
-                3: FlexColumnWidth(2),
+                0: FixedColumnWidth(76),
+                1: FixedColumnWidth(210),
+                2: FixedColumnWidth(196),
+                3: FlexColumnWidth(3),
                 4: FlexColumnWidth(2),
               },
               defaultVerticalAlignment: TableCellVerticalAlignment.middle,
               children: [
                 const TableRow(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(color: Color(0xFFD0D7DC)),
-                    ),
-                  ),
+                  decoration: BoxDecoration(color: Color(0xFFF4F8FA)),
                   children: [
                     _Head('Code'),
                     _Head('Name'),
@@ -53,63 +54,84 @@ class CompaniesScreen extends StatelessWidget {
                     _Head('Main content webpage'),
                   ],
                 ),
-                for (final company in tradingVerticals)
+                for (var index = 0; index < tradingVerticals.length; index += 1)
                   TableRow(
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(color: Color(0xFFE4EAEE)),
+                    decoration: BoxDecoration(
+                      color: index.isOdd
+                          ? const Color(0xFFF8FBFC)
+                          : Colors.white,
+                      border: const Border(
+                        top: BorderSide(color: Color(0xFFE4EAEE)),
                       ),
                     ),
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                      _Cell(
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 8,
-                              vertical: 4,
+                              vertical: 3,
                             ),
                             decoration: BoxDecoration(
                               color: const Color(0xFFE7F4FA),
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
-                              company.code,
+                              tradingVerticals[index].code,
                               style: const TextStyle(
                                 color: zoomDarkBlue,
                                 fontWeight: FontWeight.w700,
-                                letterSpacing: 0.4,
+                                fontSize: 12,
+                                letterSpacing: 0.3,
                               ),
                             ),
                           ),
                         ),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.only(right: 12),
+                      _Cell(
                         child: Text(
-                          company.name,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: SvgPicture.asset(
-                            company.logoAsset,
-                            height: 28,
-                            fit: BoxFit.contain,
-                            alignment: Alignment.centerLeft,
+                          tradingVerticals[index].name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
                           ),
                         ),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.only(right: 16),
-                        child: Text(company.description),
+                      _Cell(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: SizedBox(
+                            width: 168,
+                            height: 32,
+                            child: SvgPicture.asset(
+                              tradingVerticals[index].logoAsset,
+                              fit: BoxFit.contain,
+                              alignment: Alignment.centerLeft,
+                            ),
+                          ),
+                        ),
                       ),
-                      Text(
-                        company.website.replaceFirst(RegExp(r'^https?://'), ''),
+                      _Cell(
+                        child: Text(
+                          tradingVerticals[index].description,
+                          style: const TextStyle(
+                            color: Color(0xFF3E4C53),
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                      _Cell(
+                        child: Text(
+                          tradingVerticals[index].website.replaceFirst(
+                            RegExp(r'^https?://'),
+                            '',
+                          ),
+                          style: const TextStyle(
+                            color: zoomLightBlue,
+                            height: 1.35,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -130,14 +152,29 @@ class _Head extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8, right: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       child: Text(
         label,
         style: const TextStyle(
           fontWeight: FontWeight.w700,
+          fontSize: 13,
           color: zoomDarkBlue,
         ),
       ),
+    );
+  }
+}
+
+class _Cell extends StatelessWidget {
+  const _Cell({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      child: child,
     );
   }
 }

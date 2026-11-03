@@ -2,6 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::access::RowFilter;
 use crate::money::{self, format_bhd, parse_amount};
 
 #[derive(Debug)]
@@ -48,6 +49,7 @@ pub struct JournalLineInput {
 
 #[derive(Debug, Clone)]
 pub struct JournalDraft {
+    pub vertical_id: Option<Uuid>,
     pub accounting_date: Option<String>,
     pub description: String,
     pub reference: Option<String>,
@@ -69,6 +71,9 @@ pub struct JournalLine {
 #[derive(Debug, Clone)]
 pub struct Journal {
     pub id: Uuid,
+    pub vertical_id: Option<Uuid>,
+    pub vertical_code: Option<String>,
+    pub vertical_name: Option<String>,
     pub accounting_date: Option<String>,
     pub description: String,
     pub reference: Option<String>,
@@ -86,6 +91,7 @@ pub struct Journal {
 #[derive(Debug, Clone)]
 pub struct JournalSummary {
     pub id: Uuid,
+    pub vertical_id: Option<Uuid>,
     pub accounting_date: Option<String>,
     pub description: String,
     pub state: String,
@@ -431,10 +437,11 @@ pub async fn create_journal(
 ) -> Result<Journal, LedgerError> {
     let mut tx = pool.begin().await.map_err(database)?;
     let journal_id = sqlx::query_scalar(
-        "INSERT INTO journals (company_id, created_by) VALUES ($1, $2) RETURNING id",
+        "INSERT INTO journals (company_id, created_by, vertical_id) VALUES ($1, $2, $3) RETURNING id",
     )
     .bind(company_id)
     .bind(actor)
+    .bind(draft.vertical_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(database)?;
@@ -518,6 +525,7 @@ pub async fn cancel_journal(
     Ok(journal)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn list_journals(
     pool: &PgPool,
     company_id: Uuid,
@@ -526,6 +534,7 @@ pub async fn list_journals(
     to: Option<&str>,
     cursor: Option<&str>,
     limit: i64,
+    filter: &RowFilter,
 ) -> Result<(Vec<JournalSummary>, Option<String>), LedgerError> {
     let state = match state {
         Some(value) if matches!(value, "draft" | "posted" | "cancelled") => Some(value.to_owned()),
@@ -550,8 +559,20 @@ pub async fn list_journals(
         None => (None, None),
     };
     let limit = limit.clamp(1, 100);
-    let rows = sqlx::query_as::<_, (Uuid, Option<String>, String, String, Option<i64>, String)>(
-        "SELECT id, accounting_date::text, description, state, posted_number, created_at::text
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            Option<String>,
+            String,
+            String,
+            Option<i64>,
+            String,
+            Option<Uuid>,
+        ),
+    >(
+        "SELECT id, accounting_date::text, description, state, posted_number, created_at::text,
+                vertical_id
          FROM journals
          WHERE company_id = $1
            AND ($2::text IS NULL OR state = $2)
@@ -561,6 +582,7 @@ pub async fn list_journals(
                 $5::timestamptz IS NULL
                 OR (created_at, id) < ($5::timestamptz, $6::uuid)
            )
+           AND ($8::uuid[] IS NULL OR vertical_id = ANY($8::uuid[]) OR ($9::boolean AND vertical_id IS NULL))
          ORDER BY created_at DESC, id DESC
          LIMIT $7",
     )
@@ -571,6 +593,8 @@ pub async fn list_journals(
     .bind(cursor_time)
     .bind(cursor_id)
     .bind(limit)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
     .fetch_all(pool)
     .await
     .map_err(database)?;
@@ -582,9 +606,10 @@ pub async fn list_journals(
     let summaries = rows
         .into_iter()
         .map(
-            |(id, accounting_date, description, state, posted_number, _created_at)| {
+            |(id, accounting_date, description, state, posted_number, _created_at, vertical_id)| {
                 JournalSummary {
                     id,
+                    vertical_id,
                     accounting_date,
                     description,
                     state,
@@ -603,6 +628,22 @@ pub async fn journal(
 ) -> Result<Journal, LedgerError> {
     let mut connection = pool.acquire().await.map_err(database)?;
     load_journal(&mut connection, company_id, journal_id).await
+}
+
+pub async fn journal_vertical(
+    pool: &PgPool,
+    company_id: Uuid,
+    journal_id: Uuid,
+) -> Result<Option<Uuid>, LedgerError> {
+    sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT vertical_id FROM journals WHERE id = $1 AND company_id = $2",
+    )
+    .bind(journal_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database)?
+    .ok_or(LedgerError::NotFound)
 }
 
 pub async fn post_journal(
@@ -688,6 +729,7 @@ async fn write_draft(
          SET accounting_date = $4::date,
              description = $5,
              reference = $6,
+             vertical_id = $7,
              version = version + 1,
              updated_at = now()
          WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
@@ -698,6 +740,7 @@ async fn write_draft(
     .bind(accounting_date)
     .bind(description)
     .bind(reference)
+    .bind(draft.vertical_id)
     .execute(&mut **tx)
     .await
     .map_err(database)?;
@@ -791,10 +834,13 @@ async fn load_journal(
     journal_id: Uuid,
 ) -> Result<Journal, LedgerError> {
     let header = sqlx::query_as::<_, HeaderRow>(
-        "SELECT id, accounting_date::text, description, reference, state, version, posted_number,
-                reversal_of_journal_id, reversal_reason
+        "SELECT journals.id, journals.vertical_id, verticals.code AS vertical_code,
+                verticals.name AS vertical_name, journals.accounting_date::text AS accounting_date,
+                journals.description, journals.reference, journals.state, journals.version,
+                journals.posted_number, journals.reversal_of_journal_id, journals.reversal_reason
          FROM journals
-         WHERE id = $1 AND company_id = $2",
+         LEFT JOIN business_verticals verticals ON verticals.id = journals.vertical_id
+         WHERE journals.id = $1 AND journals.company_id = $2",
     )
     .bind(journal_id)
     .bind(company_id)
@@ -853,6 +899,9 @@ async fn load_journal(
         .collect();
     Ok(Journal {
         id: header.id,
+        vertical_id: header.vertical_id,
+        vertical_code: header.vertical_code,
+        vertical_name: header.vertical_name,
         accounting_date: header.accounting_date,
         description: header.description,
         reference: header.reference,
@@ -871,6 +920,9 @@ async fn load_journal(
 #[derive(sqlx::FromRow)]
 struct HeaderRow {
     id: Uuid,
+    vertical_id: Option<Uuid>,
+    vertical_code: Option<String>,
+    vertical_name: Option<String>,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1331,6 +1383,22 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             "date_range" => LedgerError::Validation(
                 "date_range",
                 "The start date cannot be after the end date.",
+            ),
+            "vertical_locked" => LedgerError::Conflict(
+                "vertical_locked",
+                "The business vertical cannot change after a document leaves draft.",
+            ),
+            "allocation_vertical" => LedgerError::Validation(
+                "allocation_vertical",
+                "A receipt can only be allocated to invoices in the same business vertical.",
+            ),
+            "vertical_unavailable" => LedgerError::Validation(
+                "vertical_unavailable",
+                "Choose an active business vertical of this company.",
+            ),
+            "vertical_code_immutable" => LedgerError::Conflict(
+                "vertical_code_immutable",
+                "A business vertical's company and code cannot change.",
             ),
             _ => {
                 tracing::warn!("database request failed");
