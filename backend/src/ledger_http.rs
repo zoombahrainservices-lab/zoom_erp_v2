@@ -1,0 +1,1403 @@
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::company_setup::{self, OrganizationInput};
+use crate::extract::CurrentAccount;
+use crate::ledger::{self, LedgerError};
+use crate::password::allows;
+use crate::reports;
+use crate::session::{self, SessionError};
+use crate::state::ApiState;
+
+pub fn routes() -> Router<ApiState> {
+    Router::new()
+        .route(
+            "/companies/{company_id}/accounting-settings",
+            get(get_settings).post(create_settings),
+        )
+        .route(
+            "/companies/{company_id}/fiscal-periods",
+            get(list_periods).post(create_period),
+        )
+        .route(
+            "/companies/{company_id}/fiscal-periods/{period_id}/close",
+            post(close_period),
+        )
+        .route(
+            "/companies/{company_id}/accounts",
+            get(list_accounts).post(create_account),
+        )
+        .route(
+            "/companies/{company_id}/accounts/starter",
+            post(starter_chart),
+        )
+        .route(
+            "/companies/{company_id}/accounts/{account_id}",
+            axum::routing::patch(update_account),
+        )
+        .route(
+            "/companies/{company_id}/journals",
+            get(list_journals).post(create_journal),
+        )
+        .route(
+            "/companies/{company_id}/journals/{journal_id}",
+            get(get_journal).put(update_journal),
+        )
+        .route(
+            "/companies/{company_id}/journals/{journal_id}/cancel",
+            post(cancel_journal),
+        )
+        .route(
+            "/companies/{company_id}/journals/{journal_id}/post",
+            post(post_journal),
+        )
+        .route(
+            "/companies/{company_id}/journals/{journal_id}/reverse",
+            post(reverse_journal),
+        )
+        .route("/companies/{company_id}/reports/day-book", get(day_book))
+        .route(
+            "/companies/{company_id}/reports/general-ledger",
+            get(general_ledger),
+        )
+        .route(
+            "/companies/{company_id}/reports/trial-balance",
+            get(trial_balance),
+        )
+        .route(
+            "/companies/{company_id}/accounting-profile",
+            get(get_profile).put(save_profile),
+        )
+        .route(
+            "/companies/{company_id}/control-accounts",
+            get(list_control_accounts).put(save_control_account),
+        )
+        .route(
+            "/companies/{company_id}/document-sequences",
+            get(list_sequences).put(save_sequence),
+        )
+        .route(
+            "/companies/{company_id}/opening-balances",
+            post(post_opening_balance),
+        )
+        .route(
+            "/companies/{company_id}/organizations",
+            get(list_organizations).post(create_organization),
+        )
+        .route(
+            "/companies/{company_id}/organizations/{organization_id}",
+            axum::routing::patch(update_organization),
+        )
+        .route(
+            "/companies/{company_id}/organizations/{organization_id}/contacts",
+            get(list_contacts).post(create_contact),
+        )
+}
+
+async fn get_settings(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<SettingsBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(SettingsBody::from(
+        ledger::settings(&state.pool, company_id).await?,
+    )))
+}
+
+async fn create_settings(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<SettingsBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    Ok(Json(SettingsBody::from(
+        ledger::configure_bhd(&state.pool, company_id, account.id).await?,
+    )))
+}
+
+async fn list_periods(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<PeriodList>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    let periods = ledger::periods(&state.pool, company_id).await?;
+    Ok(Json(PeriodList {
+        periods: periods.into_iter().map(PeriodBody::from).collect(),
+    }))
+}
+
+async fn create_period(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<PeriodInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<PeriodBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(PeriodBody::from(
+        ledger::create_period(
+            &state.pool,
+            company_id,
+            account.id,
+            &body.name,
+            &body.starts_on,
+            &body.ends_on,
+        )
+        .await?,
+    )))
+}
+
+async fn close_period(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, period_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<PeriodBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    Ok(Json(PeriodBody::from(
+        ledger::close_period(&state.pool, company_id, account.id, period_id).await?,
+    )))
+}
+
+async fn list_accounts(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<AccountList>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    let accounts = ledger::accounts(&state.pool, company_id).await?;
+    Ok(Json(AccountList {
+        accounts: accounts.into_iter().map(AccountBody::from).collect(),
+    }))
+}
+
+async fn create_account(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<AccountInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<AccountBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounts").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(AccountBody::from(
+        ledger::create_account(
+            &state.pool,
+            company_id,
+            account.id,
+            &body.code,
+            &body.name,
+            &body.account_type,
+            &body.reporting_category,
+        )
+        .await?,
+    )))
+}
+
+async fn starter_chart(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<AccountList>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounts").await?;
+    let accounts = ledger::create_starter_chart(&state.pool, company_id, account.id).await?;
+    Ok(Json(AccountList {
+        accounts: accounts.into_iter().map(AccountBody::from).collect(),
+    }))
+}
+
+async fn update_account(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, account_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<AccountUpdate>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<AccountBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounts").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(AccountBody::from(
+        ledger::update_account(
+            &state.pool,
+            company_id,
+            account.id,
+            account_id,
+            &body.name,
+            body.active,
+        )
+        .await?,
+    )))
+}
+
+async fn list_journals(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<JournalQuery>,
+) -> Result<Json<JournalPage>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    let (journals, next_cursor) = ledger::list_journals(
+        &state.pool,
+        company_id,
+        query.state.as_deref(),
+        query.from.as_deref(),
+        query.to.as_deref(),
+        query.cursor.as_deref(),
+        query.limit.unwrap_or(25),
+    )
+    .await?;
+    Ok(Json(JournalPage {
+        journals: journals.into_iter().map(JournalSummaryBody::from).collect(),
+        next_cursor,
+    }))
+}
+
+async fn day_book(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<RangeQuery>,
+) -> Result<Json<DayBookBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(DayBookBody::from(
+        reports::day_book(
+            &state.pool,
+            company_id,
+            query.from.as_deref().unwrap_or(""),
+            query.to.as_deref().unwrap_or(""),
+        )
+        .await?,
+    )))
+}
+
+async fn general_ledger(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<RangeQuery>,
+) -> Result<Json<GeneralLedgerBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(GeneralLedgerBody::from(
+        reports::general_ledger(
+            &state.pool,
+            company_id,
+            query.from.as_deref().unwrap_or(""),
+            query.to.as_deref().unwrap_or(""),
+            query.account_id,
+        )
+        .await?,
+    )))
+}
+
+async fn trial_balance(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<AsOfQuery>,
+) -> Result<Json<TrialBalanceBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(TrialBalanceBody::from(
+        reports::trial_balance(&state.pool, company_id, query.to.as_deref().unwrap_or("")).await?,
+    )))
+}
+
+async fn get_profile(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<ProfileBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(ProfileBody::from(
+        company_setup::profile(&state.pool, company_id).await?,
+    )))
+}
+
+async fn save_profile(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<ProfileInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<ProfileBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(ProfileBody::from(
+        company_setup::save_profile(
+            &state.pool,
+            company_id,
+            account.id,
+            company_setup::ProfileDraft {
+                legal_name: &body.legal_name,
+                address: &body.address,
+                tax_identifier: &body.tax_identifier,
+                phone: &body.phone,
+                email: &body.email,
+            },
+        )
+        .await?,
+    )))
+}
+
+async fn list_control_accounts(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<ControlAccountList>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(ControlAccountList {
+        control_accounts: company_setup::control_accounts(&state.pool, company_id)
+            .await?
+            .into_iter()
+            .map(ControlAccountBody::from)
+            .collect(),
+    }))
+}
+
+async fn save_control_account(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<ControlAccountInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<ControlAccountBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(ControlAccountBody::from(
+        company_setup::set_control_account(
+            &state.pool,
+            company_id,
+            account.id,
+            &body.role,
+            body.account_id,
+        )
+        .await?,
+    )))
+}
+
+async fn list_sequences(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<SequenceList>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(SequenceList {
+        sequences: company_setup::sequences(&state.pool, company_id)
+            .await?
+            .into_iter()
+            .map(SequenceBody::from)
+            .collect(),
+    }))
+}
+
+async fn save_sequence(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<SequenceInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<SequenceBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(SequenceBody::from(
+        company_setup::save_sequence(
+            &state.pool,
+            company_id,
+            account.id,
+            &body.document_kind,
+            &body.prefix,
+            body.next_number,
+        )
+        .await?,
+    )))
+}
+
+async fn post_opening_balance(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<OpeningInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let journal_id = company_setup::post_opening_balance(
+        &state.pool,
+        company_id,
+        account.id,
+        company_setup::OpeningDraft {
+            account_id: body.account_id,
+            accounting_date: &body.accounting_date,
+            debit: &body.debit,
+            credit: &body.credit,
+            idempotency_key: &body.idempotency_key,
+        },
+    )
+    .await?;
+    Ok(Json(JournalBody::from(
+        ledger::journal(&state.pool, company_id, journal_id).await?,
+    )))
+}
+
+async fn list_organizations(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<OrganizationList>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(OrganizationList {
+        organizations: company_setup::organizations(&state.pool, company_id)
+            .await?
+            .into_iter()
+            .map(OrganizationBody::from)
+            .collect(),
+    }))
+}
+
+async fn create_organization(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<OrganizationInputBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<OrganizationBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(OrganizationBody::from(
+        company_setup::create_organization(&state.pool, company_id, account.id, body.as_input())
+            .await?,
+    )))
+}
+
+async fn update_organization(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<OrganizationUpdate>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<OrganizationBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(OrganizationBody::from(
+        company_setup::update_organization(
+            &state.pool,
+            company_id,
+            account.id,
+            organization_id,
+            body.party.as_input(),
+            body.active,
+        )
+        .await?,
+    )))
+}
+
+async fn list_contacts(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<ContactList>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(ContactList {
+        contacts: company_setup::contacts(&state.pool, company_id, organization_id)
+            .await?
+            .into_iter()
+            .map(ContactBody::from)
+            .collect(),
+    }))
+}
+
+async fn create_contact(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<ContactInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<ContactBody>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(ContactBody::from(
+        company_setup::create_contact(
+            &state.pool,
+            company_id,
+            account.id,
+            organization_id,
+            company_setup::ContactDraft {
+                name: &body.name,
+                email: &body.email,
+                phone: &body.phone,
+                job_title: &body.job_title,
+            },
+        )
+        .await?,
+    )))
+}
+
+async fn create_journal(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<JournalInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(JournalBody::from(
+        ledger::create_journal(&state.pool, company_id, account.id, &body.into_draft()?).await?,
+    )))
+}
+
+async fn update_journal(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<JournalUpdate>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let version = body.version;
+    Ok(Json(JournalBody::from(
+        ledger::update_journal(
+            &state.pool,
+            company_id,
+            account.id,
+            journal_id,
+            version,
+            &body.into_draft()?,
+        )
+        .await?,
+    )))
+}
+
+async fn get_journal(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(JournalBody::from(
+        ledger::journal(&state.pool, company_id, journal_id).await?,
+    )))
+}
+
+async fn cancel_journal(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<VersionBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(JournalBody::from(
+        ledger::cancel_journal(
+            &state.pool,
+            company_id,
+            account.id,
+            journal_id,
+            body.version,
+        )
+        .await?,
+    )))
+}
+
+async fn post_journal(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<PostBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(JournalBody::from(
+        ledger::post_journal(
+            &state.pool,
+            company_id,
+            account.id,
+            journal_id,
+            body.version,
+            &body.idempotency_key,
+        )
+        .await?,
+    )))
+}
+
+async fn reverse_journal(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, journal_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<ReverseBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<JournalBody>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(JournalBody::from(
+        ledger::reverse_journal(
+            &state.pool,
+            company_id,
+            account.id,
+            journal_id,
+            &body.idempotency_key,
+            &body.accounting_date,
+            &body.reason,
+        )
+        .await?,
+    )))
+}
+
+async fn authorize(
+    state: &ApiState,
+    account: &crate::session::Account,
+    company_id: Uuid,
+    permission: &str,
+) -> Result<(), HttpError> {
+    let company = session::company(&state.pool, account.id, company_id)
+        .await
+        .map_err(session_error)?;
+    if allows(&company.role, permission) {
+        Ok(())
+    } else {
+        Err(HttpError::Forbidden)
+    }
+}
+
+fn session_error(error: SessionError) -> HttpError {
+    match error {
+        SessionError::NotFound => HttpError::NotFound,
+        SessionError::Unavailable => HttpError::Unavailable,
+        SessionError::Unauthenticated | SessionError::InvalidCredentials => {
+            HttpError::AuthenticationRequired
+        }
+    }
+}
+
+impl From<LedgerError> for HttpError {
+    fn from(error: LedgerError) -> Self {
+        match error {
+            LedgerError::NotFound => Self::NotFound,
+            LedgerError::Unavailable => Self::Unavailable,
+            LedgerError::Validation(code, message) => Self::Validation { code, message },
+            LedgerError::Conflict(code, message) => Self::Conflict { code, message },
+        }
+    }
+}
+
+enum HttpError {
+    InvalidRequest,
+    AuthenticationRequired,
+    Forbidden,
+    NotFound,
+    Unavailable,
+    Validation {
+        code: &'static str,
+        message: &'static str,
+    },
+    Conflict {
+        code: &'static str,
+        message: &'static str,
+    },
+}
+
+impl axum::response::IntoResponse for HttpError {
+    fn into_response(self) -> axum::response::Response {
+        let (status, body) = match self {
+            Self::InvalidRequest => (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"error": "invalid_request"}),
+            ),
+            Self::AuthenticationRequired => (
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({"error": "authentication_required"}),
+            ),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({"error": "forbidden"}),
+            ),
+            Self::NotFound => (
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"error": "not_found"}),
+            ),
+            Self::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({"error": "database_unavailable"}),
+            ),
+            Self::Validation { code, message } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({"error": code, "message": message}),
+            ),
+            Self::Conflict { code, message } => (
+                StatusCode::CONFLICT,
+                serde_json::json!({"error": code, "message": message}),
+            ),
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+#[derive(Serialize)]
+struct SettingsBody {
+    configured: bool,
+    currency_code: String,
+    decimal_places: i32,
+}
+
+impl From<ledger::Settings> for SettingsBody {
+    fn from(settings: ledger::Settings) -> Self {
+        Self {
+            configured: settings.configured,
+            currency_code: settings.currency_code,
+            decimal_places: settings.decimal_places,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PeriodInput {
+    name: String,
+    starts_on: String,
+    ends_on: String,
+}
+
+#[derive(Serialize)]
+struct PeriodList {
+    periods: Vec<PeriodBody>,
+}
+
+#[derive(Serialize)]
+struct PeriodBody {
+    id: Uuid,
+    name: String,
+    starts_on: String,
+    ends_on: String,
+    state: String,
+}
+
+impl From<ledger::Period> for PeriodBody {
+    fn from(period: ledger::Period) -> Self {
+        Self {
+            id: period.id,
+            name: period.name,
+            starts_on: period.starts_on,
+            ends_on: period.ends_on,
+            state: period.state,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AccountInput {
+    code: String,
+    name: String,
+    account_type: String,
+    reporting_category: String,
+}
+
+#[derive(Deserialize)]
+struct AccountUpdate {
+    name: String,
+    active: bool,
+}
+
+#[derive(Serialize)]
+struct AccountList {
+    accounts: Vec<AccountBody>,
+}
+
+#[derive(Serialize)]
+struct AccountBody {
+    id: Uuid,
+    code: String,
+    name: String,
+    account_type: String,
+    reporting_category: String,
+    active: bool,
+}
+
+impl From<ledger::Account> for AccountBody {
+    fn from(account: ledger::Account) -> Self {
+        Self {
+            id: account.id,
+            code: account.code,
+            name: account.name,
+            account_type: account.account_type,
+            reporting_category: account.reporting_category,
+            active: account.active,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RangeQuery {
+    from: Option<String>,
+    to: Option<String>,
+    account_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct AsOfQuery {
+    to: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DayBookBody {
+    from: String,
+    to: String,
+    basis: String,
+    debit_total: String,
+    credit_total: String,
+    journals: Vec<DayBookJournalBody>,
+}
+
+#[derive(Serialize)]
+struct DayBookJournalBody {
+    id: Uuid,
+    posted_number: i64,
+    accounting_date: String,
+    description: String,
+    reference: Option<String>,
+    lines: Vec<DayBookLineBody>,
+}
+
+#[derive(Serialize)]
+struct DayBookLineBody {
+    line_number: i32,
+    account_code: String,
+    account_name: String,
+    description: String,
+    debit: String,
+    credit: String,
+}
+
+impl From<reports::DayBook> for DayBookBody {
+    fn from(report: reports::DayBook) -> Self {
+        Self {
+            from: report.from,
+            to: report.to,
+            basis: report.basis.to_owned(),
+            debit_total: report.debit_total,
+            credit_total: report.credit_total,
+            journals: report
+                .journals
+                .into_iter()
+                .map(|journal| DayBookJournalBody {
+                    id: journal.id,
+                    posted_number: journal.posted_number,
+                    accounting_date: journal.accounting_date,
+                    description: journal.description,
+                    reference: journal.reference,
+                    lines: journal
+                        .lines
+                        .into_iter()
+                        .map(|line| DayBookLineBody {
+                            line_number: line.line_number,
+                            account_code: line.account_code,
+                            account_name: line.account_name,
+                            description: line.description,
+                            debit: line.debit,
+                            credit: line.credit,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct GeneralLedgerBody {
+    from: String,
+    to: String,
+    basis: String,
+    opening_total: String,
+    movement_debit_total: String,
+    movement_credit_total: String,
+    closing_total: String,
+    accounts: Vec<LedgerAccountBody>,
+}
+
+#[derive(Serialize)]
+struct LedgerAccountBody {
+    account_id: Uuid,
+    code: String,
+    name: String,
+    account_type: String,
+    opening: String,
+    movement_debit: String,
+    movement_credit: String,
+    closing: String,
+    lines: Vec<LedgerLineBody>,
+}
+
+#[derive(Serialize)]
+struct LedgerLineBody {
+    journal_id: Uuid,
+    posted_number: i64,
+    accounting_date: String,
+    journal_description: String,
+    line_number: i32,
+    description: String,
+    debit: String,
+    credit: String,
+}
+
+impl From<reports::GeneralLedger> for GeneralLedgerBody {
+    fn from(report: reports::GeneralLedger) -> Self {
+        Self {
+            from: report.from,
+            to: report.to,
+            basis: report.basis.to_owned(),
+            opening_total: report.opening_total,
+            movement_debit_total: report.movement_debit_total,
+            movement_credit_total: report.movement_credit_total,
+            closing_total: report.closing_total,
+            accounts: report
+                .accounts
+                .into_iter()
+                .map(|account| LedgerAccountBody {
+                    account_id: account.account_id,
+                    code: account.code,
+                    name: account.name,
+                    account_type: account.account_type,
+                    opening: account.opening,
+                    movement_debit: account.movement_debit,
+                    movement_credit: account.movement_credit,
+                    closing: account.closing,
+                    lines: account
+                        .lines
+                        .into_iter()
+                        .map(|line| LedgerLineBody {
+                            journal_id: line.journal_id,
+                            posted_number: line.posted_number,
+                            accounting_date: line.accounting_date,
+                            journal_description: line.journal_description,
+                            line_number: line.line_number,
+                            description: line.description,
+                            debit: line.debit,
+                            credit: line.credit,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TrialBalanceBody {
+    to: String,
+    basis: String,
+    debit_total: String,
+    credit_total: String,
+    accounts: Vec<TrialBalanceRowBody>,
+}
+
+#[derive(Serialize)]
+struct TrialBalanceRowBody {
+    account_id: Uuid,
+    code: String,
+    name: String,
+    account_type: String,
+    debit: String,
+    credit: String,
+}
+
+impl From<reports::TrialBalance> for TrialBalanceBody {
+    fn from(report: reports::TrialBalance) -> Self {
+        Self {
+            to: report.to,
+            basis: report.basis.to_owned(),
+            debit_total: report.debit_total,
+            credit_total: report.credit_total,
+            accounts: report
+                .accounts
+                .into_iter()
+                .map(|account| TrialBalanceRowBody {
+                    account_id: account.account_id,
+                    code: account.code,
+                    name: account.name,
+                    account_type: account.account_type,
+                    debit: account.debit,
+                    credit: account.credit,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct JournalQuery {
+    state: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct JournalPage {
+    journals: Vec<JournalSummaryBody>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JournalSummaryBody {
+    id: Uuid,
+    accounting_date: Option<String>,
+    description: String,
+    state: String,
+    posted_number: Option<i64>,
+}
+
+impl From<ledger::JournalSummary> for JournalSummaryBody {
+    fn from(journal: ledger::JournalSummary) -> Self {
+        Self {
+            id: journal.id,
+            accounting_date: journal.accounting_date,
+            description: journal.description,
+            state: journal.state,
+            posted_number: journal.posted_number,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct JournalInput {
+    accounting_date: Option<String>,
+    description: String,
+    reference: Option<String>,
+    lines: Vec<LineInput>,
+}
+
+#[derive(Deserialize)]
+struct JournalUpdate {
+    version: i64,
+    accounting_date: Option<String>,
+    description: String,
+    reference: Option<String>,
+    lines: Vec<LineInput>,
+}
+
+#[derive(Deserialize)]
+struct LineInput {
+    account_id: Uuid,
+    description: String,
+    debit: String,
+    credit: String,
+}
+
+impl JournalInput {
+    fn into_draft(self) -> Result<ledger::JournalDraft, HttpError> {
+        draft(
+            self.accounting_date,
+            self.description,
+            self.reference,
+            self.lines,
+        )
+    }
+}
+
+impl JournalUpdate {
+    fn into_draft(self) -> Result<ledger::JournalDraft, HttpError> {
+        draft(
+            self.accounting_date,
+            self.description,
+            self.reference,
+            self.lines,
+        )
+    }
+}
+
+fn draft(
+    accounting_date: Option<String>,
+    description: String,
+    reference: Option<String>,
+    lines: Vec<LineInput>,
+) -> Result<ledger::JournalDraft, HttpError> {
+    Ok(ledger::JournalDraft {
+        accounting_date,
+        description,
+        reference,
+        lines: lines
+            .into_iter()
+            .map(|line| ledger::JournalLineInput {
+                account_id: line.account_id,
+                description: line.description,
+                debit: line.debit,
+                credit: line.credit,
+            })
+            .collect(),
+    })
+}
+
+#[derive(Serialize)]
+struct JournalBody {
+    id: Uuid,
+    accounting_date: Option<String>,
+    description: String,
+    reference: Option<String>,
+    state: String,
+    version: i64,
+    posted_number: Option<i64>,
+    reversal_of_journal_id: Option<Uuid>,
+    reversed_by_journal_id: Option<Uuid>,
+    reversal_reason: Option<String>,
+    debit_total: String,
+    credit_total: String,
+    lines: Vec<LineBody>,
+}
+
+#[derive(Serialize)]
+struct LineBody {
+    id: Uuid,
+    account_id: Uuid,
+    account_code: String,
+    account_name: String,
+    account_active: bool,
+    description: String,
+    debit: String,
+    credit: String,
+}
+
+impl From<ledger::Journal> for JournalBody {
+    fn from(journal: ledger::Journal) -> Self {
+        Self {
+            id: journal.id,
+            accounting_date: journal.accounting_date,
+            description: journal.description,
+            reference: journal.reference,
+            state: journal.state,
+            version: journal.version,
+            posted_number: journal.posted_number,
+            reversal_of_journal_id: journal.reversal_of_journal_id,
+            reversed_by_journal_id: journal.reversed_by_journal_id,
+            reversal_reason: journal.reversal_reason,
+            debit_total: journal.debit_total,
+            credit_total: journal.credit_total,
+            lines: journal
+                .lines
+                .into_iter()
+                .map(|line| LineBody {
+                    id: line.id,
+                    account_id: line.account_id,
+                    account_code: line.account_code,
+                    account_name: line.account_name,
+                    account_active: line.account_active,
+                    description: line.description,
+                    debit: line.debit,
+                    credit: line.credit,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct VersionBody {
+    version: i64,
+}
+
+#[derive(Deserialize)]
+struct PostBody {
+    version: i64,
+    idempotency_key: String,
+}
+
+#[derive(Deserialize)]
+struct ReverseBody {
+    idempotency_key: String,
+    accounting_date: String,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct ProfileBody {
+    legal_name: String,
+    address: String,
+    tax_identifier: String,
+    phone: String,
+    email: String,
+}
+
+impl From<company_setup::Profile> for ProfileBody {
+    fn from(profile: company_setup::Profile) -> Self {
+        Self {
+            legal_name: profile.legal_name,
+            address: profile.address,
+            tax_identifier: profile.tax_identifier,
+            phone: profile.phone,
+            email: profile.email,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ProfileInput {
+    legal_name: String,
+    address: String,
+    tax_identifier: String,
+    phone: String,
+    email: String,
+}
+
+#[derive(Serialize)]
+struct ControlAccountList {
+    control_accounts: Vec<ControlAccountBody>,
+}
+
+#[derive(Serialize)]
+struct ControlAccountBody {
+    role: String,
+    account_id: Uuid,
+    code: String,
+    name: String,
+}
+
+impl From<company_setup::ControlAccount> for ControlAccountBody {
+    fn from(account: company_setup::ControlAccount) -> Self {
+        Self {
+            role: account.role,
+            account_id: account.account_id,
+            code: account.code,
+            name: account.name,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ControlAccountInput {
+    role: String,
+    account_id: Uuid,
+}
+
+#[derive(Serialize)]
+struct SequenceList {
+    sequences: Vec<SequenceBody>,
+}
+
+#[derive(Serialize)]
+struct SequenceBody {
+    document_kind: String,
+    prefix: String,
+    next_number: i64,
+}
+
+impl From<company_setup::DocumentSequence> for SequenceBody {
+    fn from(sequence: company_setup::DocumentSequence) -> Self {
+        Self {
+            document_kind: sequence.document_kind,
+            prefix: sequence.prefix,
+            next_number: sequence.next_number,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SequenceInput {
+    document_kind: String,
+    prefix: String,
+    next_number: i64,
+}
+
+#[derive(Deserialize)]
+struct OpeningInput {
+    account_id: Uuid,
+    accounting_date: String,
+    debit: String,
+    credit: String,
+    idempotency_key: String,
+}
+
+#[derive(Serialize)]
+struct OrganizationList {
+    organizations: Vec<OrganizationBody>,
+}
+
+#[derive(Serialize)]
+struct OrganizationBody {
+    id: Uuid,
+    name: String,
+    is_customer: bool,
+    is_supplier: bool,
+    billing_address: String,
+    tax_identifier: String,
+    phone: String,
+    email: String,
+    active: bool,
+}
+
+impl From<company_setup::Organization> for OrganizationBody {
+    fn from(organization: company_setup::Organization) -> Self {
+        Self {
+            id: organization.id,
+            name: organization.name,
+            is_customer: organization.is_customer,
+            is_supplier: organization.is_supplier,
+            billing_address: organization.billing_address,
+            tax_identifier: organization.tax_identifier,
+            phone: organization.phone,
+            email: organization.email,
+            active: organization.active,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OrganizationInputBody {
+    name: String,
+    is_customer: bool,
+    is_supplier: bool,
+    billing_address: String,
+    tax_identifier: String,
+    phone: String,
+    email: String,
+}
+
+impl OrganizationInputBody {
+    fn as_input(&self) -> OrganizationInput<'_> {
+        OrganizationInput {
+            name: &self.name,
+            is_customer: self.is_customer,
+            is_supplier: self.is_supplier,
+            billing_address: &self.billing_address,
+            tax_identifier: &self.tax_identifier,
+            phone: &self.phone,
+            email: &self.email,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OrganizationUpdate {
+    #[serde(flatten)]
+    party: OrganizationInputBody,
+    active: bool,
+}
+
+#[derive(Serialize)]
+struct ContactList {
+    contacts: Vec<ContactBody>,
+}
+
+#[derive(Serialize)]
+struct ContactBody {
+    id: Uuid,
+    organization_id: Uuid,
+    name: String,
+    email: String,
+    phone: String,
+    job_title: String,
+}
+
+impl From<company_setup::Contact> for ContactBody {
+    fn from(contact: company_setup::Contact) -> Self {
+        Self {
+            id: contact.id,
+            organization_id: contact.organization_id,
+            name: contact.name,
+            email: contact.email,
+            phone: contact.phone,
+            job_title: contact.job_title,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ContactInput {
+    name: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    phone: String,
+    #[serde(default)]
+    job_title: String,
+}

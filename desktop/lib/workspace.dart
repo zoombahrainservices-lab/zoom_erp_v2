@@ -1,0 +1,376 @@
+import 'package:flutter/material.dart';
+
+import 'accounting_setup_screen.dart';
+import 'accounts_screen.dart';
+import 'auth_api.dart';
+import 'books_screen.dart';
+import 'companies_screen.dart';
+import 'connection_screen.dart';
+import 'date_fields.dart';
+import 'home_dashboard.dart';
+import 'journals_screen.dart';
+import 'ledger_api.dart';
+import 'parties_screen.dart';
+import 'records_screen.dart';
+import 'sales_api.dart';
+import 'sales_screen.dart';
+
+class AccountingWorkspace extends StatefulWidget {
+  const AccountingWorkspace({
+    required this.company,
+    required this.username,
+    required this.api,
+    required this.token,
+    required this.onCompanies,
+    required this.onSignOut,
+    required this.onConnection,
+    super.key,
+  });
+
+  final CompanyAccess company;
+  final String username;
+  final LedgerApi api;
+  final String token;
+  final VoidCallback onCompanies;
+  final VoidCallback onSignOut;
+  final VoidCallback onConnection;
+
+  @override
+  State<AccountingWorkspace> createState() => _AccountingWorkspaceState();
+}
+
+class _AccountingWorkspaceState extends State<AccountingWorkspace> {
+  var _section = 0;
+  var _setup = 'Year';
+  var _salesArea = 'invoices';
+  var _salesEditor = false;
+  var _salesToken = 0;
+
+  static const _sections = [
+    'Home',
+    'Companies',
+    'Parties',
+    'Sale',
+    'Reports',
+    'Setup',
+  ];
+
+  SalesApi get _sales =>
+      SalesApi(client: widget.api.client, baseUri: widget.api.baseUri);
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF4F8FA),
+      body: SafeArea(
+        child: Row(
+          children: [
+            NavigationRail(
+              backgroundColor: zoomDarkBlue,
+              selectedIndex: _section,
+              onDestinationSelected: (index) => setState(() {
+                _section = index;
+                if (index == 3) {
+                  _salesEditor = false;
+                }
+              }),
+              labelType: NavigationRailLabelType.all,
+              selectedIconTheme: const IconThemeData(color: Colors.white),
+              unselectedIconTheme: const IconThemeData(
+                color: Color(0xFFD6E7EF),
+              ),
+              selectedLabelTextStyle: const TextStyle(color: Colors.white),
+              unselectedLabelTextStyle: const TextStyle(
+                color: Color(0xFFD6E7EF),
+              ),
+              leading: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  'Zoom',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              destinations: const [
+                NavigationRailDestination(
+                  icon: Icon(Icons.home_outlined),
+                  label: Text('Home'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.apartment_outlined),
+                  label: Text('Companies'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.groups_outlined),
+                  label: Text('Parties'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.receipt_long_outlined),
+                  label: Text('Sale'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.bar_chart_outlined),
+                  label: Text('Reports'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.tune),
+                  label: Text('Setup'),
+                ),
+              ],
+            ),
+            const VerticalDivider(width: 1),
+            Expanded(
+              child: Column(
+                children: [
+                  _TopBar(
+                    company: widget.company,
+                    username: widget.username,
+                    page: _sections[_section],
+                    onCompanies: widget.onCompanies,
+                    onSignOut: widget.onSignOut,
+                    onConnection: widget.onConnection,
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: _page(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _page() {
+    switch (_section) {
+      case 1:
+        return const CompaniesScreen();
+      case 2:
+        return PartiesScreen(
+          api: widget.api,
+          token: widget.token,
+          companyId: widget.company.id,
+          companyName: widget.company.name,
+          role: widget.company.role,
+          onSignedOut: widget.onSignOut,
+        );
+      case 3:
+        return SalesScreen(
+          key: ValueKey('sales-$_salesToken'),
+          ledger: widget.api,
+          sales: _sales,
+          token: widget.token,
+          companyId: widget.company.id,
+          companyName: widget.company.name,
+          role: widget.company.role,
+          initialArea: _salesArea,
+          openEditor: _salesEditor,
+        );
+      case 4:
+        return BooksScreen(
+          api: widget.api,
+          token: widget.token,
+          companyId: widget.company.id,
+          companyName: widget.company.name,
+          onSignedOut: widget.onSignOut,
+        );
+      case 5:
+        return _setupPage();
+      default:
+        return HomeDashboard(
+          ledger: widget.api,
+          sales: _sales,
+          token: widget.token,
+          companyId: widget.company.id,
+          companyName: widget.company.name,
+          role: widget.company.role,
+          onAction: (action) {
+            setState(() {
+              switch (action) {
+                case 'sale':
+                  _openSales('invoices', editor: true);
+                case 'estimate':
+                  _openSales('quotations', editor: true);
+                case 'payment':
+                  _openSales('receipts', editor: true);
+                case 'invoices':
+                  _openSales('invoices');
+                case 'receipts':
+                  _openSales('receipts');
+                case 'reports':
+                  _section = 4;
+                case 'journal':
+                  _section = 5;
+                  _setup = 'Adjustments';
+                case 'parties':
+                  _section = 2;
+              }
+            });
+          },
+          onSignedOut: widget.onSignOut,
+        );
+    }
+  }
+
+  void _openSales(String area, {bool editor = false}) {
+    _section = 3;
+    _salesArea = area;
+    _salesEditor = editor;
+    _salesToken += 1;
+  }
+
+  Widget _setupPage() {
+    final page = switch (_setup) {
+      'Accounts' => AccountsScreen(
+        api: widget.api,
+        token: widget.token,
+        companyId: widget.company.id,
+        companyName: widget.company.name,
+        role: widget.company.role,
+        embedded: true,
+        onSignedOut: widget.onSignOut,
+      ),
+      'Adjustments' => JournalsScreen(
+        api: widget.api,
+        token: widget.token,
+        companyId: widget.company.id,
+        companyName: widget.company.name,
+        role: widget.company.role,
+        embedded: true,
+        onSignedOut: widget.onSignOut,
+      ),
+      'Business details' => RecordsScreen(
+        api: widget.api,
+        token: widget.token,
+        companyId: widget.company.id,
+        companyName: widget.company.name,
+        role: widget.company.role,
+        onSignedOut: widget.onSignOut,
+      ),
+      _ => AccountingSetupScreen(
+        api: widget.api,
+        token: widget.token,
+        companyId: widget.company.id,
+        companyName: widget.company.name,
+        role: widget.company.role,
+        embedded: true,
+        onSignedOut: widget.onSignOut,
+      ),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ZoomChoiceBar(
+          options: const [
+            'Year',
+            'Accounts',
+            'Adjustments',
+            'Business details',
+          ],
+          selected: _setup,
+          onSelected: (value) => setState(() => _setup = value),
+        ),
+        const SizedBox(height: 16),
+        page,
+      ],
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({
+    required this.company,
+    required this.username,
+    required this.page,
+    required this.onCompanies,
+    required this.onSignOut,
+    required this.onConnection,
+  });
+
+  final CompanyAccess company;
+  final String username;
+  final String page;
+  final VoidCallback onCompanies;
+  final VoidCallback onSignOut;
+  final VoidCallback onConnection;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Flexible(
+            child: Text(
+              company.name,
+              key: const Key('company-name'),
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: zoomDarkBlue,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              page,
+              key: const Key('workspace-page'),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const Spacer(),
+          Flexible(
+            child: Text(
+              company.roleLabel,
+              key: const Key('company-role'),
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+            ),
+          ),
+          const SizedBox(width: 8),
+          PopupMenuButton<String>(
+            tooltip: 'Account',
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Text(username.isEmpty ? 'Account' : username),
+            ),
+            onSelected: (value) {
+              switch (value) {
+                case 'companies':
+                  onCompanies();
+                case 'connection':
+                  onConnection();
+                case 'sign-out':
+                  onSignOut();
+              }
+            },
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'companies',
+                child: Text('All companies'),
+              ),
+              const PopupMenuItem(
+                value: 'connection',
+                child: Text('Connection status'),
+              ),
+              const PopupMenuItem(
+                key: Key('sign-out'),
+                value: 'sign-out',
+                child: Text('Sign out'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,1210 @@
+use rust_decimal::Decimal;
+use serde::Serialize;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::ledger::{self, LedgerError};
+use crate::sales_math::{LineAmounts, format_money};
+use crate::sales_pdf;
+
+#[path = "sales_ops.rs"]
+mod ops;
+use ops::*;
+pub use ops::{aging_csv, aging_report, reconciliation, statement, statement_csv};
+
+pub(crate) const ON_ACCOUNT_POLICY: &str = "A customer receipt debits cash or bank and credits receivables for the full amount when it is posted. Any amount not allocated to invoices stays on account for that customer. Allocating it later does not post cash or revenue again.";
+pub(crate) const OPENING_NOTE: &str = "Opening balances posted to receivables are not assigned to a customer. They are excluded from this statement and appear as the unassigned difference on receivables reconciliation.";
+
+#[derive(Debug, Clone)]
+pub struct LineInput {
+    pub description: String,
+    pub quantity: String,
+    pub unit_price: String,
+    pub discount_kind: String,
+    pub discount_value: String,
+    pub tax_code_id: Uuid,
+    pub revenue_account_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DocumentInput {
+    pub organization_id: Uuid,
+    pub contact_id: Option<Uuid>,
+    pub document_date: String,
+    pub secondary_date: Option<String>,
+    pub reference: String,
+    pub description: String,
+    pub operation_reference: String,
+    pub lines: Vec<LineInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageFilter<'a> {
+    pub state: Option<&'a str>,
+    pub organization_id: Option<Uuid>,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+    pub limit: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaxCode {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub treatment: String,
+    pub rate: String,
+    pub output_account_id: Option<Uuid>,
+    pub output_account_code: String,
+    pub output_account_name: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentLine {
+    pub line_number: i32,
+    pub description: String,
+    pub quantity: String,
+    pub unit_price: String,
+    pub discount_kind: String,
+    pub discount_value: String,
+    pub tax_code_id: Uuid,
+    pub tax_code: String,
+    pub tax_name: String,
+    pub tax_treatment: String,
+    pub tax_rate: String,
+    pub revenue_account_id: Option<Uuid>,
+    pub revenue_account_code: String,
+    pub revenue_account_name: String,
+    pub extended_amount: String,
+    pub discount_amount: String,
+    pub net_amount: String,
+    pub tax_amount: String,
+    pub line_total: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Quotation {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub contact_id: Option<Uuid>,
+    pub state: String,
+    pub version: i64,
+    pub quotation_date: String,
+    pub valid_until: Option<String>,
+    pub reference: String,
+    pub description: String,
+    pub operation_reference: String,
+    pub document_number: Option<String>,
+    pub subtotal: String,
+    pub discount_total: String,
+    pub tax_total: String,
+    pub total: String,
+    pub customer_name: String,
+    pub customer_address: String,
+    pub customer_tax_identifier: String,
+    pub contact_name: String,
+    pub company_legal_name: String,
+    pub company_address: String,
+    pub company_tax_identifier: String,
+    pub company_phone: String,
+    pub company_email: String,
+    pub details_frozen: bool,
+    pub converted_invoice_id: Option<Uuid>,
+    pub lines: Vec<DocumentLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuotationSummary {
+    pub id: Uuid,
+    pub quotation_date: String,
+    pub document_number: Option<String>,
+    pub state: String,
+    pub customer_name: String,
+    pub total: String,
+    pub operation_reference: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuotationPage {
+    pub quotations: Vec<QuotationSummary>,
+    pub next_cursor: Option<String>,
+    pub total_count: i64,
+    pub total_amount: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Invoice {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub contact_id: Option<Uuid>,
+    pub source_quotation_id: Option<Uuid>,
+    pub source_quotation_number: Option<String>,
+    pub state: String,
+    pub settlement: String,
+    pub overdue: bool,
+    pub version: i64,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub reference: String,
+    pub description: String,
+    pub operation_reference: String,
+    pub document_number: Option<String>,
+    pub subtotal: String,
+    pub discount_total: String,
+    pub tax_total: String,
+    pub total: String,
+    pub outstanding: String,
+    pub customer_name: String,
+    pub customer_address: String,
+    pub customer_tax_identifier: String,
+    pub contact_name: String,
+    pub company_legal_name: String,
+    pub company_address: String,
+    pub company_tax_identifier: String,
+    pub company_phone: String,
+    pub company_email: String,
+    pub details_frozen: bool,
+    pub journal_id: Option<Uuid>,
+    pub journal_number: Option<i64>,
+    pub lines: Vec<DocumentLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InvoiceSummary {
+    pub id: Uuid,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub document_number: Option<String>,
+    pub state: String,
+    pub settlement: String,
+    pub overdue: bool,
+    pub customer_name: String,
+    pub organization_id: Uuid,
+    pub total: String,
+    pub outstanding: String,
+    pub operation_reference: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InvoicePage {
+    pub invoices: Vec<InvoiceSummary>,
+    pub next_cursor: Option<String>,
+    pub total_count: i64,
+    pub total_amount: String,
+    pub total_outstanding: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReceiptAllocation {
+    pub id: Uuid,
+    pub invoice_id: Uuid,
+    pub invoice_number: Option<String>,
+    pub amount: String,
+    pub allocation_date: String,
+    pub release_date: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Receipt {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub receipt_date: String,
+    pub document_number: String,
+    pub state: String,
+    pub amount: String,
+    pub allocated_total: String,
+    pub unallocated_amount: String,
+    pub reference: String,
+    pub description: String,
+    pub cash_account_id: Uuid,
+    pub cash_account_code: String,
+    pub cash_account_name: String,
+    pub customer_name: String,
+    pub customer_address: String,
+    pub customer_tax_identifier: String,
+    pub company_legal_name: String,
+    pub company_address: String,
+    pub company_tax_identifier: String,
+    pub company_phone: String,
+    pub company_email: String,
+    pub journal_id: Uuid,
+    pub journal_number: Option<i64>,
+    pub reversal_journal_id: Option<Uuid>,
+    pub reversal_date: Option<String>,
+    pub reversal_reason: Option<String>,
+    pub policy: String,
+    pub allocations: Vec<ReceiptAllocation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReceiptSummary {
+    pub id: Uuid,
+    pub receipt_date: String,
+    pub document_number: String,
+    pub state: String,
+    pub customer_name: String,
+    pub organization_id: Uuid,
+    pub amount: String,
+    pub unallocated_amount: String,
+    pub reference: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReceiptPage {
+    pub receipts: Vec<ReceiptSummary>,
+    pub next_cursor: Option<String>,
+    pub total_count: i64,
+    pub total_amount: String,
+    pub total_unallocated: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AllocationInput {
+    pub invoice_id: Uuid,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReceiptInput {
+    pub organization_id: Uuid,
+    pub receipt_date: String,
+    pub cash_account_id: Uuid,
+    pub amount: String,
+    pub reference: String,
+    pub description: String,
+    pub allocations: Vec<AllocationInput>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatementLine {
+    pub line_date: String,
+    pub kind: String,
+    pub document_id: Uuid,
+    pub document_number: String,
+    pub description: String,
+    pub debit: String,
+    pub credit: String,
+    pub running_balance: String,
+    pub journal_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OutstandingInvoice {
+    pub invoice_id: Uuid,
+    pub document_number: String,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub total: String,
+    pub outstanding: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Statement {
+    pub organization_id: Uuid,
+    pub customer_name: String,
+    pub from: String,
+    pub to: String,
+    pub policy: String,
+    pub opening_subledger_note: String,
+    pub opening_balance: String,
+    pub closing_balance: String,
+    pub debit_total: String,
+    pub credit_total: String,
+    pub line_count: i64,
+    pub lines: Vec<StatementLine>,
+    pub next_cursor: Option<String>,
+    pub outstanding: Vec<OutstandingInvoice>,
+    pub outstanding_total: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgingRow {
+    pub organization_id: Uuid,
+    pub customer_name: String,
+    pub invoice_id: Uuid,
+    pub document_number: String,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub total: String,
+    pub outstanding: String,
+    pub bucket: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgingReport {
+    pub as_of: String,
+    pub rows: Vec<AgingRow>,
+    pub next_cursor: Option<String>,
+    pub invoice_count: i64,
+    pub current: String,
+    pub days_1_30: String,
+    pub days_31_60: String,
+    pub days_61_90: String,
+    pub days_over_90: String,
+    pub outstanding_total: String,
+    pub unallocated_receipts: String,
+    pub opening_subledger_note: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Reconciliation {
+    pub as_of: String,
+    pub control_account_id: Uuid,
+    pub control_balance: String,
+    pub customer_subledger_total: String,
+    pub unassigned_balance: String,
+    pub note: String,
+}
+
+struct PreparedLine {
+    description: String,
+    quantity: Decimal,
+    unit_price: Decimal,
+    discount_kind: String,
+    discount_value: Decimal,
+    tax_code_id: Uuid,
+    revenue_account_id: Option<Uuid>,
+    amounts: LineAmounts,
+}
+
+pub async fn list_tax_codes(pool: &PgPool, company_id: Uuid) -> Result<Vec<TaxCode>, LedgerError> {
+    let rows = sqlx::query_as::<_, TaxCodeRow>(
+        "SELECT t.id, t.code, t.name, t.treatment, t.rate::text AS rate, t.output_account_id,
+                COALESCE(a.code, '') AS output_account_code,
+                COALESCE(a.name, '') AS output_account_name, t.active
+         FROM tax_codes t
+         LEFT JOIN accounting_accounts a ON a.id = t.output_account_id
+         WHERE t.company_id = $1
+         ORDER BY t.code",
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    Ok(rows.into_iter().map(TaxCodeRow::into_code).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_tax_code(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    code: &str,
+    name: &str,
+    treatment: &str,
+    rate: &str,
+    output_account_id: Option<Uuid>,
+) -> Result<TaxCode, LedgerError> {
+    let code = clean_code(code)?;
+    let name = required_text(name, 80, "tax_code")?;
+    let rate = canonical_rate(treatment, rate, output_account_id)?;
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO tax_codes (company_id, code, name, treatment, rate, output_account_id)
+         VALUES ($1, $2, $3, $4, $5::numeric, $6)
+         RETURNING id",
+    )
+    .bind(company_id)
+    .bind(code)
+    .bind(name)
+    .bind(treatment)
+    .bind(rate)
+    .bind(output_account_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    audit(
+        &mut tx,
+        "tax_code_saved",
+        actor,
+        company_id,
+        None,
+        "tax code saved",
+    )
+    .await?;
+    let tax_code = load_tax_code(&mut tx, company_id, id).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(tax_code)
+}
+
+pub async fn update_tax_code(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    tax_code_id: Uuid,
+    name: &str,
+    active: bool,
+) -> Result<TaxCode, LedgerError> {
+    let name = required_text(name, 80, "tax_code")?;
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let updated = sqlx::query(
+        "UPDATE tax_codes SET name = $3, active = $4 WHERE id = $1 AND company_id = $2",
+    )
+    .bind(tax_code_id)
+    .bind(company_id)
+    .bind(name)
+    .bind(active)
+    .execute(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    if updated.rows_affected() == 0 {
+        return Err(LedgerError::NotFound);
+    }
+    audit(
+        &mut tx,
+        "tax_code_saved",
+        actor,
+        company_id,
+        None,
+        "tax code updated",
+    )
+    .await?;
+    let tax_code = load_tax_code(&mut tx, company_id, tax_code_id).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(tax_code)
+}
+
+pub async fn list_quotations(
+    pool: &PgPool,
+    company_id: Uuid,
+    filter: PageFilter<'_>,
+) -> Result<QuotationPage, LedgerError> {
+    let state = quotation_state_filter(filter.state)?;
+    let (from, to) = optional_range(filter.from, filter.to)?;
+    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    let limit = filter.limit.clamp(1, 10_000);
+    let rows = sqlx::query_as::<_, QuotationSummaryRow>(
+        "SELECT q.id, q.quotation_date::text AS quotation_date, q.document_number, q.state,
+                CASE WHEN q.state = 'draft' OR q.customer_name = '' THEN o.name ELSE q.customer_name END AS customer_name,
+                q.total::text AS total, q.operation_reference, q.created_at::text AS created_at
+         FROM sales_quotations q
+         INNER JOIN organizations o ON o.id = q.organization_id
+         WHERE q.company_id = $1
+           AND ($2::text IS NULL OR q.state = $2)
+           AND ($3::uuid IS NULL OR q.organization_id = $3)
+           AND ($4::date IS NULL OR q.quotation_date >= $4::date)
+           AND ($5::date IS NULL OR q.quotation_date <= $5::date)
+           AND ($6::timestamptz IS NULL OR (q.created_at, q.id) < ($6::timestamptz, $7::uuid))
+         ORDER BY q.created_at DESC, q.id DESC
+         LIMIT $8",
+    )
+    .bind(company_id)
+    .bind(state.clone())
+    .bind(filter.organization_id)
+    .bind(from.clone())
+    .bind(to.clone())
+    .bind(cursor_time)
+    .bind(cursor_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    let totals = sqlx::query_as::<_, (i64, String)>(
+        "SELECT COUNT(*)::bigint, COALESCE(SUM(total), 0)::text
+         FROM sales_quotations
+         WHERE company_id = $1
+           AND ($2::text IS NULL OR state = $2)
+           AND ($3::uuid IS NULL OR organization_id = $3)
+           AND ($4::date IS NULL OR quotation_date >= $4::date)
+           AND ($5::date IS NULL OR quotation_date <= $5::date)",
+    )
+    .bind(company_id)
+    .bind(state)
+    .bind(filter.organization_id)
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    let next_cursor = next_cursor(
+        rows.len() as i64,
+        limit,
+        rows.last().map(|row| (row.created_at.as_str(), row.id)),
+    );
+    Ok(QuotationPage {
+        quotations: rows
+            .into_iter()
+            .map(QuotationSummaryRow::into_summary)
+            .collect(),
+        next_cursor,
+        total_count: totals.0,
+        total_amount: canonical_money_text(&totals.1)?,
+    })
+}
+
+pub async fn quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    quotation_id: Uuid,
+) -> Result<Quotation, LedgerError> {
+    let mut conn = pool.acquire().await.map_err(ledger::database)?;
+    load_quotation(&mut conn, company_id, quotation_id).await
+}
+
+pub async fn create_quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    input: DocumentInput,
+) -> Result<Quotation, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let id = insert_quotation(&mut tx, company_id, actor, &input).await?;
+    let quotation = load_quotation(&mut tx, company_id, id).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(quotation)
+}
+
+pub async fn update_quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    quotation_id: Uuid,
+    version: i64,
+    input: DocumentInput,
+) -> Result<Quotation, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let header = commercial_header(&mut tx, company_id, &input, false).await?;
+    let prepared = prepare_lines(&mut tx, company_id, &input.lines, false).await?;
+    let updated = sqlx::query(
+        "UPDATE sales_quotations
+         SET organization_id = $4, contact_id = $5, quotation_date = $6::date, valid_until = $7::date,
+             reference = $8, description = $9, operation_reference = $10,
+             subtotal = $11::numeric, discount_total = $12::numeric, tax_total = $13::numeric,
+             total = $14::numeric, version = version + 1, updated_at = now()
+         WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
+    )
+    .bind(quotation_id)
+    .bind(company_id)
+    .bind(version)
+    .bind(input.organization_id)
+    .bind(input.contact_id)
+    .bind(&header.document_date)
+    .bind(header.secondary_date.clone())
+    .bind(&header.reference)
+    .bind(&header.description)
+    .bind(&header.operation_reference)
+    .bind(format_money(prepared.1.subtotal))
+    .bind(format_money(prepared.1.discount))
+    .bind(format_money(prepared.1.tax))
+    .bind(format_money(prepared.1.total))
+    .execute(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    if updated.rows_affected() == 0 {
+        return Err(draft_state(&mut tx, "sales_quotations", company_id, quotation_id).await);
+    }
+    replace_quotation_lines(&mut tx, quotation_id, &prepared.0).await?;
+    let quotation = load_quotation(&mut tx, company_id, quotation_id).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(quotation)
+}
+
+pub async fn issue_quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    quotation_id: Uuid,
+    version: i64,
+    key: &str,
+) -> Result<Quotation, LedgerError> {
+    ledger::validate_key(key)?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT quotation_id FROM issue_sales_quotation($1, $2, $3, $4, $5)",
+    )
+    .bind(company_id)
+    .bind(quotation_id)
+    .bind(actor)
+    .bind(key)
+    .bind(version)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    quotation(pool, company_id, quotation_id).await
+}
+
+pub async fn accept_quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    quotation_id: Uuid,
+) -> Result<Quotation, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let state = sqlx::query_scalar::<_, String>(
+        "SELECT state FROM sales_quotations WHERE id = $1 AND company_id = $2 FOR UPDATE",
+    )
+    .bind(quotation_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    match state.as_deref() {
+        Some("accepted" | "converted") => {}
+        Some("issued") => {
+            sqlx::query(
+                "UPDATE sales_quotations
+                 SET state = 'accepted', version = version + 1, updated_at = now()
+                 WHERE id = $1",
+            )
+            .bind(quotation_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(ledger::database)?;
+            audit(
+                &mut tx,
+                "quotation_accepted",
+                actor,
+                company_id,
+                None,
+                "quotation accepted",
+            )
+            .await?;
+        }
+        Some(_) => {
+            return Err(LedgerError::Conflict(
+                "quotation_locked",
+                "Issue the quotation before accepting it.",
+            ));
+        }
+        None => return Err(LedgerError::NotFound),
+    }
+    let quotation = load_quotation(&mut tx, company_id, quotation_id).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(quotation)
+}
+
+pub async fn cancel_quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    quotation_id: Uuid,
+    version: i64,
+) -> Result<Quotation, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let updated = sqlx::query(
+        "UPDATE sales_quotations
+         SET state = 'cancelled', version = version + 1, updated_at = now()
+         WHERE id = $1 AND company_id = $2 AND version = $3
+           AND state IN ('draft', 'issued', 'accepted')",
+    )
+    .bind(quotation_id)
+    .bind(company_id)
+    .bind(version)
+    .execute(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    if updated.rows_affected() == 0 {
+        return Err(draft_state(&mut tx, "sales_quotations", company_id, quotation_id).await);
+    }
+    audit(
+        &mut tx,
+        "quotation_cancelled",
+        actor,
+        company_id,
+        None,
+        "quotation cancelled",
+    )
+    .await?;
+    let quotation = load_quotation(&mut tx, company_id, quotation_id).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(quotation)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn convert_quotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    quotation_id: Uuid,
+    key: &str,
+    invoice_date: &str,
+    due_date: &str,
+    revenue_account_id: Option<Uuid>,
+) -> Result<Invoice, LedgerError> {
+    ledger::validate_key(key)?;
+    let invoice_date = ledger::parse_date(invoice_date)?;
+    let due_date = ledger::parse_date(due_date)?;
+    if due_date < invoice_date {
+        return Err(LedgerError::Validation(
+            "due_before_invoice",
+            "The due date cannot be before the invoice date.",
+        ));
+    }
+    let invoice_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT invoice_id FROM convert_sales_quotation($1, $2, $3, $4, $5::date, $6::date, $7)",
+    )
+    .bind(company_id)
+    .bind(quotation_id)
+    .bind(actor)
+    .bind(key)
+    .bind(invoice_date)
+    .bind(due_date)
+    .bind(revenue_account_id)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    invoice(pool, company_id, invoice_id).await
+}
+
+pub async fn list_invoices(
+    pool: &PgPool,
+    company_id: Uuid,
+    filter: PageFilter<'_>,
+) -> Result<InvoicePage, LedgerError> {
+    let state = invoice_state_filter(filter.state)?;
+    let (from, to) = optional_range(filter.from, filter.to)?;
+    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    let limit = filter.limit.clamp(1, 10_000);
+    let today = current_date(pool).await?;
+    let rows = sqlx::query_as::<_, InvoiceSummaryRow>(
+        "SELECT i.id, i.invoice_date::text AS invoice_date, i.due_date::text AS due_date,
+                i.document_number, i.state,
+                CASE WHEN i.state = 'draft' OR i.customer_name = '' THEN o.name ELSE i.customer_name END AS customer_name,
+                i.organization_id, i.total::text AS total,
+                CASE WHEN i.state = 'issued' THEN
+                    (i.total - COALESCE((
+                        SELECT SUM(amount) FROM receipt_allocations
+                        WHERE invoice_id = i.id AND release_date IS NULL
+                    ), 0))::text
+                ELSE '0.000' END AS outstanding,
+                i.operation_reference, i.created_at::text AS created_at
+         FROM sales_invoices i
+         INNER JOIN organizations o ON o.id = i.organization_id
+         WHERE i.company_id = $1
+           AND ($2::text IS NULL OR i.state = $2)
+           AND ($3::uuid IS NULL OR i.organization_id = $3)
+           AND ($4::date IS NULL OR i.invoice_date >= $4::date)
+           AND ($5::date IS NULL OR i.invoice_date <= $5::date)
+           AND ($6::timestamptz IS NULL OR (i.created_at, i.id) < ($6::timestamptz, $7::uuid))
+         ORDER BY i.created_at DESC, i.id DESC
+         LIMIT $8",
+    )
+    .bind(company_id)
+    .bind(state.clone())
+    .bind(filter.organization_id)
+    .bind(from.clone())
+    .bind(to.clone())
+    .bind(cursor_time)
+    .bind(cursor_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    let totals = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT COUNT(*)::bigint, COALESCE(SUM(total), 0)::text,
+                COALESCE(SUM(
+                    CASE WHEN state = 'issued' THEN
+                        total - COALESCE((
+                            SELECT SUM(amount) FROM receipt_allocations
+                            WHERE invoice_id = sales_invoices.id AND release_date IS NULL
+                        ), 0)
+                    ELSE 0 END
+                ), 0)::text
+         FROM sales_invoices
+         WHERE company_id = $1
+           AND ($2::text IS NULL OR state = $2)
+           AND ($3::uuid IS NULL OR organization_id = $3)
+           AND ($4::date IS NULL OR invoice_date >= $4::date)
+           AND ($5::date IS NULL OR invoice_date <= $5::date)",
+    )
+    .bind(company_id)
+    .bind(state)
+    .bind(filter.organization_id)
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    let next_cursor = next_cursor(
+        rows.len() as i64,
+        limit,
+        rows.last().map(|row| (row.created_at.as_str(), row.id)),
+    );
+    Ok(InvoicePage {
+        invoices: rows
+            .into_iter()
+            .map(|row| row.into_summary(&today))
+            .collect(),
+        next_cursor,
+        total_count: totals.0,
+        total_amount: canonical_money_text(&totals.1)?,
+        total_outstanding: canonical_money_text(&totals.2)?,
+    })
+}
+
+pub async fn invoice(
+    pool: &PgPool,
+    company_id: Uuid,
+    invoice_id: Uuid,
+) -> Result<Invoice, LedgerError> {
+    let mut conn = pool.acquire().await.map_err(ledger::database)?;
+    let today = current_date(pool).await?;
+    load_invoice(&mut conn, company_id, invoice_id, &today).await
+}
+
+pub async fn create_invoice(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    input: DocumentInput,
+) -> Result<Invoice, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let id = insert_invoice(&mut tx, company_id, actor, None, &input).await?;
+    let today = current_date(pool).await?;
+    let invoice = load_invoice(&mut tx, company_id, id, &today).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(invoice)
+}
+
+pub async fn update_invoice(
+    pool: &PgPool,
+    company_id: Uuid,
+    invoice_id: Uuid,
+    version: i64,
+    input: DocumentInput,
+) -> Result<Invoice, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let header = commercial_header(&mut tx, company_id, &input, true).await?;
+    let prepared = prepare_lines(&mut tx, company_id, &input.lines, true).await?;
+    let updated = sqlx::query(
+        "UPDATE sales_invoices
+         SET organization_id = $4, contact_id = $5, invoice_date = $6::date, due_date = $7::date,
+             reference = $8, description = $9, operation_reference = $10,
+             subtotal = $11::numeric, discount_total = $12::numeric, tax_total = $13::numeric,
+             total = $14::numeric, version = version + 1, updated_at = now()
+         WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
+    )
+    .bind(invoice_id)
+    .bind(company_id)
+    .bind(version)
+    .bind(input.organization_id)
+    .bind(input.contact_id)
+    .bind(&header.document_date)
+    .bind(header.secondary_date.clone())
+    .bind(&header.reference)
+    .bind(&header.description)
+    .bind(&header.operation_reference)
+    .bind(format_money(prepared.1.subtotal))
+    .bind(format_money(prepared.1.discount))
+    .bind(format_money(prepared.1.tax))
+    .bind(format_money(prepared.1.total))
+    .execute(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    if updated.rows_affected() == 0 {
+        return Err(invoice_miss(&mut tx, company_id, invoice_id).await);
+    }
+    replace_invoice_lines(&mut tx, invoice_id, &prepared.0).await?;
+    let today = current_date(pool).await?;
+    let invoice = load_invoice(&mut tx, company_id, invoice_id, &today).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(invoice)
+}
+
+pub async fn issue_invoice(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    invoice_id: Uuid,
+    version: i64,
+    key: &str,
+) -> Result<Invoice, LedgerError> {
+    ledger::validate_key(key)?;
+    sqlx::query_scalar::<_, Uuid>("SELECT invoice_id FROM issue_sales_invoice($1, $2, $3, $4, $5)")
+        .bind(company_id)
+        .bind(invoice_id)
+        .bind(actor)
+        .bind(key)
+        .bind(version)
+        .fetch_one(pool)
+        .await
+        .map_err(ledger::database)?;
+    invoice(pool, company_id, invoice_id).await
+}
+
+pub async fn cancel_invoice(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    invoice_id: Uuid,
+    version: i64,
+) -> Result<Invoice, LedgerError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let updated = sqlx::query(
+        "UPDATE sales_invoices
+         SET state = 'cancelled', version = version + 1, updated_at = now()
+         WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
+    )
+    .bind(invoice_id)
+    .bind(company_id)
+    .bind(version)
+    .execute(&mut *tx)
+    .await
+    .map_err(ledger::database)?;
+    if updated.rows_affected() == 0 {
+        return Err(invoice_miss(&mut tx, company_id, invoice_id).await);
+    }
+    audit(
+        &mut tx,
+        "sales_invoice_cancelled",
+        actor,
+        company_id,
+        None,
+        "sales invoice cancelled",
+    )
+    .await?;
+    let today = current_date(pool).await?;
+    let invoice = load_invoice(&mut tx, company_id, invoice_id, &today).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(invoice)
+}
+
+pub async fn list_receipts(
+    pool: &PgPool,
+    company_id: Uuid,
+    filter: PageFilter<'_>,
+) -> Result<ReceiptPage, LedgerError> {
+    let state = receipt_state_filter(filter.state)?;
+    let (from, to) = optional_range(filter.from, filter.to)?;
+    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    let limit = filter.limit.clamp(1, 10_000);
+    let rows = sqlx::query_as::<_, ReceiptSummaryRow>(
+        "SELECT r.id, r.receipt_date::text AS receipt_date, r.document_number, r.state,
+                r.customer_name, r.organization_id, r.amount::text AS amount,
+                (r.amount - COALESCE((
+                    SELECT SUM(amount) FROM receipt_allocations
+                    WHERE receipt_id = r.id AND release_date IS NULL
+                ), 0))::text AS unallocated_amount,
+                r.reference, r.created_at::text AS created_at
+         FROM customer_receipts r
+         WHERE r.company_id = $1
+           AND ($2::text IS NULL OR r.state = $2)
+           AND ($3::uuid IS NULL OR r.organization_id = $3)
+           AND ($4::date IS NULL OR r.receipt_date >= $4::date)
+           AND ($5::date IS NULL OR r.receipt_date <= $5::date)
+           AND ($6::timestamptz IS NULL OR (r.created_at, r.id) < ($6::timestamptz, $7::uuid))
+         ORDER BY r.created_at DESC, r.id DESC
+         LIMIT $8",
+    )
+    .bind(company_id)
+    .bind(state.clone())
+    .bind(filter.organization_id)
+    .bind(from.clone())
+    .bind(to.clone())
+    .bind(cursor_time)
+    .bind(cursor_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    let totals = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT COUNT(*)::bigint, COALESCE(SUM(amount), 0)::text,
+                COALESCE(SUM(amount - COALESCE((
+                    SELECT SUM(amount) FROM receipt_allocations
+                    WHERE receipt_id = customer_receipts.id AND release_date IS NULL
+                ), 0)), 0)::text
+         FROM customer_receipts
+         WHERE company_id = $1
+           AND ($2::text IS NULL OR state = $2)
+           AND ($3::uuid IS NULL OR organization_id = $3)
+           AND ($4::date IS NULL OR receipt_date >= $4::date)
+           AND ($5::date IS NULL OR receipt_date <= $5::date)",
+    )
+    .bind(company_id)
+    .bind(state)
+    .bind(filter.organization_id)
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    let next_cursor = next_cursor(
+        rows.len() as i64,
+        limit,
+        rows.last().map(|row| (row.created_at.as_str(), row.id)),
+    );
+    Ok(ReceiptPage {
+        receipts: rows
+            .into_iter()
+            .map(ReceiptSummaryRow::into_summary)
+            .collect(),
+        next_cursor,
+        total_count: totals.0,
+        total_amount: canonical_money_text(&totals.1)?,
+        total_unallocated: canonical_money_text(&totals.2)?,
+    })
+}
+
+pub async fn receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    receipt_id: Uuid,
+) -> Result<Receipt, LedgerError> {
+    let mut conn = pool.acquire().await.map_err(ledger::database)?;
+    load_receipt(&mut conn, company_id, receipt_id).await
+}
+
+pub async fn post_receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    key: &str,
+    input: ReceiptInput,
+) -> Result<Receipt, LedgerError> {
+    ledger::validate_key(key)?;
+    let receipt_date = ledger::parse_date(&input.receipt_date)?;
+    let amount = canonical_amount(&input.amount)?;
+    let reference = limited(&input.reference, 80, "reference")?;
+    let description = limited(&input.description, 200, "description")?;
+    let payload = allocation_payload(&input.allocations)?;
+    let receipt_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT receipt_id FROM post_customer_receipt($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10::jsonb)",
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(key)
+    .bind(input.organization_id)
+    .bind(receipt_date)
+    .bind(input.cash_account_id)
+    .bind(amount)
+    .bind(reference)
+    .bind(description)
+    .bind(payload)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    receipt(pool, company_id, receipt_id).await
+}
+
+pub async fn allocate_receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    receipt_id: Uuid,
+    key: &str,
+    allocation_date: &str,
+    allocations: Vec<AllocationInput>,
+) -> Result<Receipt, LedgerError> {
+    ledger::validate_key(key)?;
+    let allocation_date = ledger::parse_date(allocation_date)?;
+    let payload = allocation_payload(&allocations)?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT allocate_customer_receipt($1, $2, $3, $4, $5::date, $6::jsonb)",
+    )
+    .bind(company_id)
+    .bind(receipt_id)
+    .bind(actor)
+    .bind(key)
+    .bind(allocation_date)
+    .bind(payload)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    receipt(pool, company_id, receipt_id).await
+}
+
+pub async fn reverse_receipt(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    receipt_id: Uuid,
+    key: &str,
+    reversal_date: &str,
+    reason: &str,
+) -> Result<Receipt, LedgerError> {
+    ledger::validate_key(key)?;
+    let reversal_date = ledger::parse_date(reversal_date)?;
+    let reason = required_text(reason, 200, "reversal_reason")?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT receipt_id FROM reverse_customer_receipt($1, $2, $3, $4, $5::date, $6)",
+    )
+    .bind(company_id)
+    .bind(receipt_id)
+    .bind(actor)
+    .bind(key)
+    .bind(reversal_date)
+    .bind(reason)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    receipt(pool, company_id, receipt_id).await
+}
+
+pub fn quotation_pdf(document: &Quotation) -> Vec<u8> {
+    sales_pdf::render_pdf(&quotation_print_lines(document))
+}
+
+pub fn invoice_pdf(document: &Invoice) -> Vec<u8> {
+    sales_pdf::render_pdf(&invoice_print_lines(document))
+}
+
+pub fn receipt_pdf(document: &Receipt) -> Vec<u8> {
+    sales_pdf::render_pdf(&receipt_print_lines(document))
+}
+
+pub fn quotations_csv(page: &QuotationPage) -> String {
+    let mut csv = String::from("date,number,state,customer,operation_reference,total\n");
+    for row in &page.quotations {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{}\n",
+            row.quotation_date,
+            csv_cell(row.document_number.as_deref().unwrap_or("")),
+            row.state,
+            csv_cell(&row.customer_name),
+            csv_cell(&row.operation_reference),
+            row.total
+        ));
+    }
+    csv.push_str(&format!(
+        "\ncount,{},amount,{}\n",
+        page.total_count, page.total_amount
+    ));
+    csv
+}
+
+pub fn invoices_csv(page: &InvoicePage) -> String {
+    let mut csv = String::from(
+        "date,due,number,state,settlement,overdue,customer,operation_reference,total,outstanding\n",
+    );
+    for row in &page.invoices {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            row.invoice_date,
+            row.due_date,
+            csv_cell(row.document_number.as_deref().unwrap_or("")),
+            row.state,
+            row.settlement,
+            row.overdue,
+            csv_cell(&row.customer_name),
+            csv_cell(&row.operation_reference),
+            row.total,
+            row.outstanding
+        ));
+    }
+    csv.push_str(&format!(
+        "\ncount,{},amount,{},outstanding,{}\n",
+        page.total_count, page.total_amount, page.total_outstanding
+    ));
+    csv
+}
+
+pub fn receipts_csv(page: &ReceiptPage) -> String {
+    let mut csv = String::from("date,number,state,customer,reference,amount,unallocated\n");
+    for row in &page.receipts {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            row.receipt_date,
+            csv_cell(&row.document_number),
+            row.state,
+            csv_cell(&row.customer_name),
+            csv_cell(&row.reference),
+            row.amount,
+            row.unallocated_amount
+        ));
+    }
+    csv.push_str(&format!(
+        "\ncount,{},amount,{},unallocated,{}\n",
+        page.total_count, page.total_amount, page.total_unallocated
+    ));
+    csv
+}

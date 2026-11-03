@@ -1,0 +1,2 @@
+scripts/init-app-role.sh text eol=lf
+*.ps1 text eol=crlf

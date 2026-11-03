@@ -1,0 +1,53 @@
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header};
+
+use crate::session::{self, Account, SessionError};
+use crate::state::ApiState;
+
+pub struct CurrentAccount(pub Account);
+
+impl FromRequestParts<ApiState> for CurrentAccount {
+    type Rejection = (StatusCode, axum::Json<serde_json::Value>);
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ApiState,
+    ) -> Result<Self, Self::Rejection> {
+        let Some(token) = bearer_token(&parts.headers) else {
+            return Err(rejection(
+                StatusCode::UNAUTHORIZED,
+                "authentication_required",
+            ));
+        };
+        match session::authenticate(&state.pool, state.auth, &token).await {
+            Ok(account) => Ok(CurrentAccount(account)),
+            Err(SessionError::Unavailable) => Err(rejection(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_unavailable",
+            )),
+            Err(
+                SessionError::InvalidCredentials
+                | SessionError::Unauthenticated
+                | SessionError::NotFound,
+            ) => Err(rejection(
+                StatusCode::UNAUTHORIZED,
+                "authentication_required",
+            )),
+        }
+    }
+}
+
+pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let token = value.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() || token.len() > 128 {
+        None
+    } else {
+        Some(token.to_owned())
+    }
+}
+
+fn rejection(status: StatusCode, error: &str) -> (StatusCode, axum::Json<serde_json::Value>) {
+    (status, axum::Json(serde_json::json!({ "error": error })))
+}

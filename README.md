@@ -1,0 +1,249 @@
+# Zoom Accounting
+
+Local Windows application for Zoom Accounting. The Flutter desktop client signs in to a Rust API on this computer. The API uses local PostgreSQL for users, companies, sessions, company membership, and the posted ledger.
+
+This is a development milestone, not a production system and not a complete security review. The API listens only on `127.0.0.1`. TLS is required before this API is exposed to any other device. Do not open a firewall port or publish PostgreSQL.
+
+PostgreSQL 18 is the official Docker image used here. Its data volume is mounted at `/var/lib/postgresql`. The image stores the cluster at `/var/lib/postgresql/18/docker` inside that volume.
+
+## One-time local configuration
+
+Open PowerShell. These commands do not change system execution policy.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Initialize-LocalConfig.ps1
+```
+
+That creates `.env` in the project root. Passwords are random 32-byte values written as hexadecimal, so they need no extra quoting. The file is gitignored. Running the command again does not replace an existing `.env`.
+
+`.env.example` shows the variable names only. Do not put real passwords in it.
+
+`scripts\Start-Backend.ps1` reloads the saved user and machine PATH for its own process, then runs `cargo` from `%USERPROFILE%\.cargo\bin` when that file exists. A terminal opened before Rust was installed can still use that script. Do not reinstall Rust for this error.
+
+## Start PostgreSQL
+
+Docker Desktop must already be running. This publishes PostgreSQL only on `127.0.0.1`.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+docker compose up -d
+docker inspect --format "{{.State.Health.Status}}" zoom-accounting-postgres
+```
+
+Wait until the health status is `healthy`. The first start can take a minute because PostgreSQL initializes the volume and creates the restricted application role.
+
+The administration role is created by the PostgreSQL image. The application role is created by `scripts/init-app-role.sh` on the first initialization of an empty volume. That script does not run again if the volume already contains a database.
+
+## Start the Rust backend
+
+Use a second terminal. This process stays in the foreground.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Start-Backend.ps1
+```
+
+The script loads only the application database settings into that process. It does not pass the administration password or the migration password to the API. The API listens on `127.0.0.1:8080` and is started with `cargo run --bin zoom-accounting-backend`.
+
+Stop it with Ctrl+C. That asks the process to shut down and close its database pool.
+
+## Start the Windows application
+
+Use a third terminal.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2\desktop
+flutter run -d windows
+```
+
+The window title is Zoom Accounting. Sign in with a username and password. The sign-in token stays in memory only. Closing the application requires signing in again. **Connection status** still calls `http://127.0.0.1:8080/health` and `http://127.0.0.1:8080/db-health`. The client has no database credentials and does not store the token in a file or in preferences.
+
+Stop it with `q` in that terminal, or close the window.
+
+## Stop services and keep the data
+
+Stop the API with Ctrl+C in its terminal.
+
+Stop PostgreSQL without deleting its data:
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+docker compose stop
+```
+
+Start it again later with `docker compose start`.
+
+`docker compose down` removes the container and keeps the named volume. Do not run `docker compose down -v`. The `-v` form deletes the database volume.
+
+## Where local data is stored
+
+- Secrets and local settings: `.env` in `C:\Users\DELL\Desktop\zoom-erp-v2`.
+- Database files: Docker named volume `zoom_accounting_postgres`. They are not stored in the project folder. Docker Desktop keeps that volume in its own disk. `docker volume inspect zoom_accounting_postgres` shows Docker's mount point and does not show passwords.
+
+## Apply database migrations
+
+PostgreSQL must be healthy. This adds tables. It does not delete the Docker volume or existing rows.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Apply-Migrations.ps1
+```
+
+The script adds `zoom_migrator` to `.env` the first time, creates that role if needed, creates the separate database `zoom_accounting_test` if needed, and applies `backend/migrations` to both `zoom_accounting` and `zoom_accounting_test`. The migration role owns the tables. The running API uses `zoom_app`, which cannot create or alter tables.
+
+Run this again after a new migration file is added. It does not reset data.
+
+## Create the first administrator
+
+There is no default password and no registration page. The password is typed twice into a hidden prompt. It is not a command argument.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-admin --username YOUR_NAME
+```
+
+A platform administrator is not a member of any company. The company list stays empty until membership is granted.
+
+Create a company, a normal user, and a membership with one of these roles: `company_administrator`, `accountant`, or `viewer`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-company --name "YOUR COMPANY"
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-user --username YOUR_USER
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_USER --company "YOUR COMPANY" --role accountant
+```
+
+Other local commands:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 revoke-membership --username YOUR_USER --company "YOUR COMPANY"
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 disable-user --username YOUR_USER
+```
+
+Do not put a password after these commands. `--password` is rejected.
+
+## First sign-in
+
+1. Start PostgreSQL and wait until it is healthy.
+2. Apply migrations with the command above.
+3. Create the administrator and grant a company membership. Without a membership, sign-in succeeds and the company list is empty.
+4. Start the Rust backend with `.\scripts\Start-Backend.ps1`.
+5. Start the Windows app with `flutter run -d windows` from the `desktop` folder, or open a previously built `zoom_accounting.exe` after rebuilding it.
+6. Enter the username and password. Choose the company. Its name and your role come from the API.
+7. **Sign out** revokes that session. Closing the app also drops the in-memory token.
+
+Sessions expire after 30 minutes without a request, and after 12 hours even if they stay active. A disabled user cannot continue with an old token.
+
+## Run the checks again
+
+Use a terminal whose PATH includes Rust and Flutter.
+
+PostgreSQL must be healthy, and migrations must already be applied. This command loads the test database `zoom_accounting_test` without printing passwords. It runs formatting, Clippy, the default tests, and the PostgreSQL tests.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-RustTests.ps1
+```
+
+The default `cargo test` inside that script does not require PostgreSQL. The ignored tests do, and they refuse to run unless `DATABASE_NAME` is `zoom_accounting_test`.
+
+Flutter:
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2\desktop
+dart format --output=none --set-exit-if-changed .
+flutter analyze
+flutter test
+flutter build windows
+```
+
+Manual API check while the backend is running:
+
+```powershell
+curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/health
+curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/db-health
+```
+
+Database failure check:
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+docker compose stop postgres
+curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/health
+curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/db-health
+docker compose start postgres
+```
+
+Wait until `zoom-accounting-postgres` is `healthy`, then call `/db-health` again. It should return HTTP 200 without restarting Rust.
+
+## Connection troubleshooting
+
+- `cargo` is not recognized when you run `scripts\Start-Backend.ps1`: use the current script. It loads Cargo from `%USERPROFILE%\.cargo\bin` for that process.
+- `flutter` is not recognized: close the terminal and open a new one so the user PATH is loaded. Flutter is installed under `%USERPROFILE%\Develop\flutter\bin`. Do not reinstall it for a stale PATH.
+- `docker` fails immediately: start Docker Desktop and wait until `docker info` works.
+- Compose says a variable is missing: run the initialization script so `.env` exists beside `compose.yaml`.
+- Postgres stays `starting`: read `docker logs zoom-accounting-postgres`. An initialization script only runs when the data volume is empty. A later change to that script does not alter an existing volume.
+- `/health` works and `/db-health` returns HTTP 503: PostgreSQL is stopped, still starting, or the application role cannot connect. Rust's log should name the failure without the password.
+- The desktop app says the backend is unavailable: the Rust process is not running, or something else is already bound to `127.0.0.1:8080`.
+- Port 5432 is already in use: stop the other local listener, or change `POSTGRES_PORT` and `DATABASE_PORT` together in `.env` before the first `docker compose up`. Do not publish the port on `0.0.0.0`.
+- Both checks time out after about three seconds: the endpoint did not answer inside `DATABASE_QUERY_TIMEOUT_SECS` or the client's three-second HTTP limit.
+
+## Project layout
+
+- `backend/` — Rust API.
+- `desktop/` — Flutter Windows client.
+- `compose.yaml` — local PostgreSQL.
+- `scripts/` — local configuration, migrations, administration commands, and backend startup.
+- `backend/migrations/` — versioned database changes.
+- `docs/SCOPE.md` — accounting work that is intentionally not built yet.
+
+## Chart of accounts and journals
+
+After you choose a company, the app shows Accounting setup, Chart of accounts, Journal entries, Books, Parties, Records, and Sales. Sign out, company switching, and Connection status stay on the company screen.
+
+Only a Company Administrator can configure BHD, add or close fiscal periods, and create or deactivate accounts. An Accountant can read those records and can draft, post, and reverse journals. A Viewer can read them. The API enforces this; hiding a button is not the control.
+
+BHD amounts are decimal strings. Each line accepts at most `99999999999999999.999`. One fils more is rejected and is not rounded. A journal total is the exact sum of its lines, so it may be larger than that per-line limit. The largest 40-line total is `3999999999999999999.960`. PostgreSQL stores lines and those sums as `numeric`. Rust uses `rust_decimal`. The Windows app keeps amounts as `BigInt` values scaled by 1,000. A signed 64-bit integer cannot hold the maximum line or a total of several large lines. Amounts are not floating-point numbers.
+
+A company has no fiscal dates until an administrator saves them. Posting is rejected until BHD is configured and the accounting date falls in an open period. Periods in one company cannot overlap. After a journal is posted, that period's dates and the BHD currency cannot be changed. Closing a period does not create year-end entries.
+
+Journal numbers are positive integers assigned when a journal is posted, including a reversal. The sequence belongs to one company. Drafts have no number. Allocation uses a counter row updated in the same transaction, so a failed post does not leave a gap from a committed number and two concurrent posts cannot receive the same number.
+
+Post and Reverse send an idempotency key. The same key and the same request return the original result. The same key with a different request is rejected. Posted journal rows and lines cannot be edited or deleted by the application database role. Those checks are triggers and privileges, not a single row check that the debits and credits match. The database owner and a superuser are not blocked by the application role's privileges.
+
+The optional starter chart is a button on an empty chart of accounts. It is not applied to an existing company by itself, and it does not create opening balances.
+
+### Manual acceptance test
+
+Use a disposable company. Do not post this example into `zoomrealestate`.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-company --name "Ledger Test"
+powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_NAME --company "Ledger Test" --role company_administrator
+```
+
+Restart is not required if the API is already running. Open the Windows app, sign in, and choose Ledger Test.
+
+1. Open Accounting setup. Choose Configure BHD. Add an open period, for example `2026` from `2026-01-01` to `2026-12-31`.
+2. Open Chart of accounts. Create `1000` Cash, type asset. Create `3000` Owner Capital, type equity.
+3. Open Journal entries. Choose New journal. Set the accounting date inside the open period. Enter a description.
+4. On the first line choose Cash, debit `100.000`, and leave credit blank. On the second line choose Owner Capital, credit `100.000`, and leave debit blank. The debit total, credit total, and difference should read `100.000`, `100.000`, and `0.000`.
+5. Choose Save draft, then Post, and confirm. The posted journal shows a journal number and the lines are read-only.
+6. Choose Reverse. Enter a later open date and a reason. Open both the original and the reversal. Both stay posted, and each keeps its own accounting date.
+
+7. Open Books. Run the day book, general ledger, and trial balance for the posted dates. A draft does not appear. A reversal appears on its own date and does not remove the original from an earlier date.
+
+This does not certify the books. Sales quotations, customer invoices, customer receipts, allocations, statements, and receivables aging are in this version. Purchases, expenses, supplier payments, credit notes, banking, payroll, VAT returns, profit and loss, and the balance sheet are not.
+
+### Sales invoice and receipt test
+
+Use another disposable company. Do not post this example into `zoomrealestate`.
+
+1. Configure BHD and an open 2026 period. Create Cash `1000` (asset), Accounts receivable `1200` (asset), and Sales `4000` (income).
+2. In Records, map Accounts receivable to `1200`. Set invoice prefix `INV` and receipt prefix `RCT`, both starting at 1.
+3. In Parties, add a customer. In Sales, as a company administrator, save an out-of-scope tax code named `NOTAX` at rate `0.000`. Do not leave the tax code blank.
+4. Choose New invoice. Select the customer, invoice date, due date, quantity `1`, unit price `100.000`, discount `0`, tax code `NOTAX`, and Sales. Save the draft, then Issue and confirm. The invoice number is allocated at issue. Receivables and sales should each move by `100.000`.
+5. Choose New receipt. Enter `40.000`, Cash, and allocate `40.000` to the invoice. Post it. Cash increases by `40.000`, receivables become `60.000`, and sales stays `100.000`.
+6. Post a second receipt for the remaining `60.000` and allocate it. The invoice shows paid and receivables return to zero.
+7. Open the statement for dates that cover the invoice and both receipts. The closing balance is zero. Save PDF on the invoice and a receipt and check the stored amounts.

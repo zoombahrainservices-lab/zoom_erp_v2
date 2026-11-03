@@ -1,0 +1,284 @@
+import 'package:flutter/material.dart';
+
+import 'ledger_api.dart';
+import 'ledger_page.dart';
+
+class PartiesScreen extends StatefulWidget {
+  const PartiesScreen({
+    required this.api,
+    required this.token,
+    required this.companyId,
+    required this.companyName,
+    required this.role,
+    this.onSignedOut,
+    super.key,
+  });
+
+  final LedgerApi api;
+  final String token;
+  final String companyId;
+  final String companyName;
+  final String role;
+  final VoidCallback? onSignedOut;
+
+  @override
+  State<PartiesScreen> createState() => _PartiesScreenState();
+}
+
+class _PartiesScreenState extends State<PartiesScreen> {
+  final _name = TextEditingController();
+  final _address = TextEditingController();
+  final _tax = TextEditingController();
+  final _phone = TextEditingController();
+  final _email = TextEditingController();
+  final _contact = TextEditingController();
+  List<Map<String, dynamic>> _parties = const [];
+  var _customer = true;
+  var _supplier = false;
+  String? _contactPartyId;
+  var _adding = false;
+  var _addingContact = false;
+  var _busy = false;
+  String? _error;
+
+  bool get _canManage => widget.role == 'company_administrator';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _address.dispose();
+    _tax.dispose();
+    _phone.dispose();
+    _email.dispose();
+    _contact.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final parties = await widget.api.organizations(
+        widget.token,
+        widget.companyId,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _parties = parties;
+        _contactPartyId ??= parties.isEmpty
+            ? null
+            : parties.first['id'] as String;
+        _busy = false;
+      });
+    } on LedgerException catch (error) {
+      _fail(error);
+    }
+  }
+
+  Future<void> _create() async {
+    if (_busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.api.createOrganization(widget.token, widget.companyId, {
+        'name': _name.text.trim(),
+        'is_customer': _customer,
+        'is_supplier': _supplier,
+        'billing_address': _address.text.trim(),
+        'tax_identifier': _tax.text.trim(),
+        'phone': _phone.text.trim(),
+        'email': _email.text.trim(),
+      });
+      if (!mounted) {
+        return;
+      }
+      _name.clear();
+      _address.clear();
+      _tax.clear();
+      _phone.clear();
+      _email.clear();
+      setState(() => _busy = false);
+      await _load();
+    } on LedgerException catch (error) {
+      _fail(error);
+    }
+  }
+
+  Future<void> _addContact(String organizationId) async {
+    final name = _contact.text.trim();
+    if (_busy || name.isEmpty) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.api.createContact(
+        widget.token,
+        widget.companyId,
+        organizationId,
+        name: name,
+        email: '',
+      );
+      if (!mounted) {
+        return;
+      }
+      _contact.clear();
+      setState(() => _busy = false);
+    } on LedgerException catch (error) {
+      _fail(error);
+    }
+  }
+
+  void _fail(LedgerException error) {
+    if (!mounted) {
+      return;
+    }
+    if (error.statusCode == 401) {
+      (widget.onSignedOut ?? () => Navigator.pop(context, 'signed-out'))();
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = error.message;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LedgerPage(
+      title: 'Parties',
+      embedded: true,
+      children: [
+        const Text('Customers and suppliers you do business with.'),
+        LedgerErrorText(_error),
+        if (_busy) const Text('Loading parties...'),
+        if (_parties.isEmpty && _error == null && !_busy)
+          const Text('No parties yet.'),
+        for (final party in _parties)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(party['name'] as String? ?? ''),
+            subtitle: Text(
+              [
+                if (party['is_customer'] == true) 'Customer',
+                if (party['is_supplier'] == true) 'Supplier',
+                if ((party['phone'] as String?)?.isNotEmpty == true)
+                  party['phone'] as String,
+              ].join(' · '),
+            ),
+          ),
+        if (_canManage) ...[
+          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: _busy ? null : () => setState(() => _adding = !_adding),
+            style: ledgerButtonStyle(),
+            child: Text(_adding ? 'Close' : 'Add party'),
+          ),
+          if (_adding) ...[
+            TextField(
+              controller: _name,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Organization name'),
+            ),
+            TextField(
+              controller: _address,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Billing address'),
+            ),
+            TextField(
+              controller: _tax,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Tax identifier'),
+            ),
+            TextField(
+              controller: _phone,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Phone'),
+            ),
+            TextField(
+              controller: _email,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Email'),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Customer'),
+              value: _customer,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _customer = value ?? false),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Supplier'),
+              value: _supplier,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _supplier = value ?? false),
+            ),
+            FilledButton(
+              onPressed: _busy ? null : _create,
+              style: ledgerButtonStyle(),
+              child: const Text('Save party'),
+            ),
+          ],
+          if (_parties.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _addingContact = !_addingContact),
+              child: Text(_addingContact ? 'Close contact' : 'Add contact'),
+            ),
+          ],
+          if (_addingContact && _parties.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              key: ValueKey('contact-party-$_contactPartyId'),
+              initialValue: _contactPartyId,
+              decoration: const InputDecoration(labelText: 'Organization'),
+              items: [
+                for (final party in _parties)
+                  DropdownMenuItem(
+                    value: party['id'] as String,
+                    child: Text(party['name'] as String? ?? ''),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _contactPartyId = value),
+            ),
+            TextField(
+              controller: _contact,
+              enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Contact name'),
+            ),
+            FilledButton(
+              onPressed: _busy || _contactPartyId == null
+                  ? null
+                  : () => _addContact(_contactPartyId!),
+              style: ledgerButtonStyle(),
+              child: const Text('Add contact'),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+}

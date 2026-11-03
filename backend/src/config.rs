@@ -1,0 +1,413 @@
+use std::collections::HashMap;
+use std::fmt::{Display, Formatter};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+const DEFAULT_BIND: &str = "127.0.0.1:8080";
+const DEFAULT_TIMEOUT_SECS: u64 = 3;
+const MIN_TIMEOUT_SECS: u64 = 1;
+const MAX_TIMEOUT_SECS: u64 = 30;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Config {
+    pub bind: SocketAddr,
+    pub database: DatabaseConfig,
+    pub connect_timeout: Duration,
+    pub query_timeout: Duration,
+    pub auth: AuthSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthSettings {
+    pub login_max_failures: u32,
+    pub login_window: Duration,
+    pub session_idle: Duration,
+    pub session_absolute: Duration,
+    pub hash_concurrency: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DatabaseConfig {
+    pub host: String,
+    pub port: u16,
+    pub name: String,
+    pub user: String,
+    password: String,
+}
+
+impl DatabaseConfig {
+    pub fn password(&self) -> &str {
+        &self.password
+    }
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Config")
+            .field("bind", &self.bind)
+            .field("database", &self.database)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("query_timeout", &self.query_timeout)
+            .field("auth", &self.auth)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DatabaseConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("name", &self.name)
+            .field("user", &self.user)
+            .field("password", &"[redacted]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    Missing(&'static str),
+    Invalid {
+        name: &'static str,
+        reason: &'static str,
+    },
+}
+
+impl Display for ConfigError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(name) => {
+                write!(formatter, "missing required environment variable {name}")
+            }
+            Self::Invalid { name, reason } => {
+                write!(formatter, "invalid environment variable {name}: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_map(&std::env::vars().collect())
+    }
+
+    pub fn from_map(vars: &HashMap<String, String>) -> Result<Self, ConfigError> {
+        let bind = match optional(vars, "BACKEND_BIND") {
+            Some(value) => parse_loopback_bind(&value)?,
+            None => DEFAULT_BIND
+                .parse()
+                .expect("default bind address is a valid socket address"),
+        };
+        let host = required(vars, "DATABASE_HOST")?;
+        if !is_local_database_host(&host) {
+            return Err(ConfigError::Invalid {
+                name: "DATABASE_HOST",
+                reason: "must be localhost, 127.0.0.1, or ::1",
+            });
+        }
+        let port = parse_port(&required(vars, "DATABASE_PORT")?)?;
+        let name = required(vars, "DATABASE_NAME")?;
+        let user = required(vars, "DATABASE_USER")?;
+        let password = required(vars, "DATABASE_PASSWORD")?;
+        reject_privileged_runtime_credentials(vars, &user, &password)?;
+
+        Ok(Self {
+            bind,
+            database: DatabaseConfig {
+                host,
+                port,
+                name,
+                user,
+                password,
+            },
+            connect_timeout: timeout(vars, "DATABASE_CONNECT_TIMEOUT_SECS")?,
+            query_timeout: timeout(vars, "DATABASE_QUERY_TIMEOUT_SECS")?,
+            auth: AuthSettings::from_map(vars)?,
+        })
+    }
+
+    pub fn migrator_from_env() -> Result<Self, ConfigError> {
+        Self::migrator_from_map(&std::env::vars().collect())
+    }
+
+    pub fn migrator_from_map(vars: &HashMap<String, String>) -> Result<Self, ConfigError> {
+        let mut runtime_shape = vars.clone();
+        let user = required(vars, "DATABASE_MIGRATOR_USER")?;
+        let password = required(vars, "DATABASE_MIGRATOR_PASSWORD")?;
+        runtime_shape.insert("DATABASE_USER".to_owned(), user);
+        runtime_shape.insert("DATABASE_PASSWORD".to_owned(), password);
+        runtime_shape.remove("DATABASE_MIGRATOR_USER");
+        runtime_shape.remove("DATABASE_MIGRATOR_PASSWORD");
+        let config = Self::from_map(&runtime_shape)?;
+        if optional(vars, "DATABASE_USER").is_some_and(|runtime| runtime == config.database.user) {
+            return Err(ConfigError::Invalid {
+                name: "DATABASE_MIGRATOR_USER",
+                reason: "must be a different role from the runtime application role",
+            });
+        }
+        if optional(vars, "DATABASE_PASSWORD")
+            .is_some_and(|runtime| runtime == config.database.password())
+        {
+            return Err(ConfigError::Invalid {
+                name: "DATABASE_MIGRATOR_PASSWORD",
+                reason: "must be different from the runtime application password",
+            });
+        }
+        Ok(config)
+    }
+}
+
+impl AuthSettings {
+    fn from_map(vars: &HashMap<String, String>) -> Result<Self, ConfigError> {
+        let session_idle = bounded_secs(vars, "SESSION_IDLE_SECS", 30 * 60, 1, 86_400)?;
+        let session_absolute =
+            bounded_secs(vars, "SESSION_ABSOLUTE_SECS", 12 * 60 * 60, 60, 604_800)?;
+        if session_absolute < session_idle {
+            return Err(ConfigError::Invalid {
+                name: "SESSION_ABSOLUTE_SECS",
+                reason: "must be at least as long as SESSION_IDLE_SECS",
+            });
+        }
+        Ok(Self {
+            login_max_failures: bounded_u32(vars, "LOGIN_MAX_FAILURES", 5, 1, 50)?,
+            login_window: bounded_secs(vars, "LOGIN_WINDOW_SECS", 15 * 60, 1, 86_400)?,
+            session_idle,
+            session_absolute,
+            hash_concurrency: bounded_u32(vars, "PASSWORD_HASH_CONCURRENCY", 2, 1, 8)? as usize,
+        })
+    }
+}
+
+fn reject_privileged_runtime_credentials(
+    vars: &HashMap<String, String>,
+    user: &str,
+    password: &str,
+) -> Result<(), ConfigError> {
+    if optional(vars, "POSTGRES_ADMIN_USER").is_some_and(|admin| admin == user) {
+        return Err(ConfigError::Invalid {
+            name: "DATABASE_USER",
+            reason: "must be the restricted application role, not the administration role",
+        });
+    }
+    if optional(vars, "POSTGRES_ADMIN_PASSWORD").is_some_and(|admin| admin == password) {
+        return Err(ConfigError::Invalid {
+            name: "DATABASE_PASSWORD",
+            reason: "must not be the administration password",
+        });
+    }
+    if optional(vars, "DATABASE_MIGRATOR_USER").is_some_and(|migrator| migrator == user) {
+        return Err(ConfigError::Invalid {
+            name: "DATABASE_USER",
+            reason: "must be the restricted application role, not the migration role",
+        });
+    }
+    if optional(vars, "DATABASE_MIGRATOR_PASSWORD").is_some_and(|migrator| migrator == password) {
+        return Err(ConfigError::Invalid {
+            name: "DATABASE_PASSWORD",
+            reason: "must not be the migration password",
+        });
+    }
+    Ok(())
+}
+
+fn required(vars: &HashMap<String, String>, name: &'static str) -> Result<String, ConfigError> {
+    optional(vars, name).ok_or(ConfigError::Missing(name))
+}
+
+fn optional(vars: &HashMap<String, String>, name: &str) -> Option<String> {
+    vars.get(name)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn is_local_database_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+fn parse_loopback_bind(value: &str) -> Result<SocketAddr, ConfigError> {
+    let address: SocketAddr = value.parse().map_err(|_| ConfigError::Invalid {
+        name: "BACKEND_BIND",
+        reason: "must be a loopback socket address such as 127.0.0.1:8080",
+    })?;
+    if address.ip().is_loopback() {
+        Ok(address)
+    } else {
+        Err(ConfigError::Invalid {
+            name: "BACKEND_BIND",
+            reason: "must use a loopback address",
+        })
+    }
+}
+
+fn parse_port(value: &str) -> Result<u16, ConfigError> {
+    value
+        .parse::<u16>()
+        .map_err(|_| ConfigError::Invalid {
+            name: "DATABASE_PORT",
+            reason: "must be a TCP port from 1 to 65535",
+        })
+        .and_then(|port| {
+            if port == 0 {
+                Err(ConfigError::Invalid {
+                    name: "DATABASE_PORT",
+                    reason: "must be a TCP port from 1 to 65535",
+                })
+            } else {
+                Ok(port)
+            }
+        })
+}
+
+fn timeout(vars: &HashMap<String, String>, name: &'static str) -> Result<Duration, ConfigError> {
+    bounded_secs(
+        vars,
+        name,
+        DEFAULT_TIMEOUT_SECS,
+        MIN_TIMEOUT_SECS,
+        MAX_TIMEOUT_SECS,
+    )
+}
+
+fn bounded_secs(
+    vars: &HashMap<String, String>,
+    name: &'static str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<Duration, ConfigError> {
+    Ok(Duration::from_secs(bounded_u64(
+        vars, name, default, min, max,
+    )?))
+}
+
+fn bounded_u32(
+    vars: &HashMap<String, String>,
+    name: &'static str,
+    default: u32,
+    min: u32,
+    max: u32,
+) -> Result<u32, ConfigError> {
+    Ok(u32::try_from(bounded_u64(
+        vars,
+        name,
+        u64::from(default),
+        u64::from(min),
+        u64::from(max),
+    )?)
+    .expect("bounded u32 value fits in u32"))
+}
+
+fn bounded_u64(
+    vars: &HashMap<String, String>,
+    name: &'static str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, ConfigError> {
+    let Some(value) = optional(vars, name) else {
+        return Ok(default);
+    };
+    let parsed: u64 = value.parse().map_err(|_| ConfigError::Invalid {
+        name,
+        reason: "must be a whole number inside the allowed range",
+    })?;
+    if (min..=max).contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err(ConfigError::Invalid {
+            name,
+            reason: "must be a whole number inside the allowed range",
+        })
+    }
+}
+
+pub fn redact_secret(message: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return message.to_owned();
+    }
+    message.replace(secret, "[redacted]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_vars() -> HashMap<String, String> {
+        HashMap::from([
+            ("DATABASE_HOST".to_owned(), "127.0.0.1".to_owned()),
+            ("DATABASE_PORT".to_owned(), "5432".to_owned()),
+            ("DATABASE_NAME".to_owned(), "zoom_accounting".to_owned()),
+            ("DATABASE_USER".to_owned(), "zoom_app".to_owned()),
+            ("DATABASE_PASSWORD".to_owned(), "app-secret".to_owned()),
+            ("POSTGRES_ADMIN_USER".to_owned(), "zoom_admin".to_owned()),
+            (
+                "POSTGRES_ADMIN_PASSWORD".to_owned(),
+                "admin-secret".to_owned(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn defaults_bind_and_timeouts_and_hides_the_password() {
+        let config = Config::from_map(&valid_vars()).expect("valid configuration");
+        assert_eq!(config.bind, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(config.connect_timeout, Duration::from_secs(3));
+        assert_eq!(config.query_timeout, Duration::from_secs(3));
+        assert_eq!(config.database.password(), "app-secret");
+        let rendered = format!("{config:?}");
+        assert!(rendered.contains("[redacted]"));
+        assert!(!rendered.contains("app-secret"));
+        assert!(!rendered.contains("admin-secret"));
+    }
+
+    #[test]
+    fn missing_database_password_names_the_variable() {
+        let mut vars = valid_vars();
+        vars.remove("DATABASE_PASSWORD");
+        let error = Config::from_map(&vars).expect_err("password is required");
+        assert_eq!(error, ConfigError::Missing("DATABASE_PASSWORD"));
+        assert_eq!(
+            error.to_string(),
+            "missing required environment variable DATABASE_PASSWORD"
+        );
+    }
+
+    #[test]
+    fn rejects_public_bind_and_administration_credentials() {
+        let mut public_bind = valid_vars();
+        public_bind.insert("BACKEND_BIND".to_owned(), "0.0.0.0:8080".to_owned());
+        assert!(matches!(
+            Config::from_map(&public_bind),
+            Err(ConfigError::Invalid {
+                name: "BACKEND_BIND",
+                ..
+            })
+        ));
+
+        let mut admin_user = valid_vars();
+        admin_user.insert("DATABASE_USER".to_owned(), "zoom_admin".to_owned());
+        assert!(matches!(
+            Config::from_map(&admin_user),
+            Err(ConfigError::Invalid {
+                name: "DATABASE_USER",
+                ..
+            })
+        ));
+
+        let mut admin_password = valid_vars();
+        admin_password.insert("DATABASE_PASSWORD".to_owned(), "admin-secret".to_owned());
+        let error = Config::from_map(&admin_password).expect_err("admin password is rejected");
+        assert!(!error.to_string().contains("admin-secret"));
+    }
+
+    #[test]
+    fn redacts_a_secret_embedded_in_a_diagnostic() {
+        let message = redact_secret("authentication failed for secret-value", "secret-value");
+        assert_eq!(message, "authentication failed for [redacted]");
+    }
+}

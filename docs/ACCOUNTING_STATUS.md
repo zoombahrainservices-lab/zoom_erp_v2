@@ -1,0 +1,47 @@
+# Accounting implementation status
+
+This checklist records what the desktop application can do now. It is not a claim that the old website has been copied in full.
+
+## Working
+
+| Requirement | Implementation | Acceptance |
+| --- | --- | --- |
+| Separate company books and user access | Login, membership, company-scoped API | Existing identity tests |
+| BHD and three decimal places | Settings and exact decimal/BigInt money | Existing money tests |
+| Financial years and open/closed periods | Fiscal periods, no silent dates, no overlap | Existing ledger tests |
+| Chart of accounts | Types and reporting categories | Existing ledger tests |
+| Manual journals | Draft, post, reverse, idempotency, audit | Existing ledger tests |
+| Journal list | Date parameters are cast; a failed list is an error with Retry | `GET /journals?limit=25` returns 200 |
+| Day book, general ledger, trial balance | Posted journals only, reversals keep their own dates | Posted-journal fixture |
+| Company document details | Legal name, address, tax identifier, phone, email | Setup integration test |
+| Control accounts | Role mapped to an owned account of the required type | Wrong type rejected; equity mapping saved |
+| Document numbering | Prefix and next number per document kind; numbers do not move backward | `INV-10` then `INV-11` |
+| Opening balances | One posted journal per account, offset to the mapped equity account, idempotent | Duplicate rejected; reversal allows another; trial balance shows 100.000 |
+| Customers and suppliers | Organization plus contacts; customer, supplier, or both | A party with no role is rejected; other companies cannot read it |
+| Sales quotations | Draft, issue, accept, cancel, and convert. A quotation does not post. Conversion is idempotent and keeps the source link and commercial snapshot | Isolated sales test |
+| Customer invoices | Draft, issue, and cancel. Issue posts one balanced journal: debit receivables for the gross amount, credit each revenue account for net, credit output VAT where a line has tax | No-tax invoice `100.000` moves receivables and revenue by `100.000` |
+| Customer receipts | Post, allocate, and reverse. The receipt debits cash or bank and credits receivables for the full amount, including any on-account remainder. Later allocation does not post cash or revenue again | `40.000` then `60.000` settles the invoice; reversing the first receipt reopens `40.000` |
+| Statements and aging | Opening, activity, running balance, closing balance, outstanding invoices, and aging as of a selected date. Later receipts do not rewrite an earlier as-of balance | Statement and aging checked before and after each accounting date |
+| Receivables reconciliation | Control-account balance, customer subledger, and the unassigned difference | Opening receivables without a customer stay in the difference |
+
+Opening balances and document numbers are not taken from account records. Numbers are allocated only when `allocate_document_number` runs inside a later document posting.
+
+Invoice and receipt numbers are allocated inside the posting transaction. Opening a form does not consume a number. Paid, part-paid, and overdue are derived from allocations, the due date, and the outstanding amount. They do not post revenue again. A posted invoice cannot be edited or deleted until credit notes exist. Quantity uses up to four decimal places, prices and BHD amounts use three, and half-fils round away from zero. Discount is applied to the extended amount before tax. Invoice tax is the sum of the line taxes.
+
+A receipt's on-account remainder is a credit in receivables for that customer. It reduces the customer statement and the control account immediately. It reduces a specific invoice only when allocated. Reversal reverses the cash journal in an open period, releases the allocations, and keeps the original dates.
+
+Tax codes are company-configured. Standard rate is 10 percent, the Bahrain standard rate since 1 January 2022, and requires an output VAT liability account. Zero-rated, exempt, and out-of-scope codes use a zero rate and no output account. A missing tax code is rejected. It is not treated as zero-rated. The test invoice uses an explicit out-of-scope code, which is not a zero-rated supply.
+
+Opening balances are one journal per account and have no customer. Customer statements exclude them. The reconciliation report shows that unassigned difference. Historical standard VAT at 5 percent is not offered.
+
+Customer invoice PDF uses the frozen customer and company details. The on-screen VAT heading is فاتورة ضريبية when a line is not out of scope. The downloaded PDF uses Helvetica and the English heading "Tax Invoice" or "Invoice".
+
+## Not implemented
+
+Supplier bills, expenses, supplier payments, credit notes, debit notes, refunds, banking, reconciliation, payroll, VAT returns, input VAT, reverse charge, profit-margin and capital-assets schemes, foreign currency, profit and loss, balance sheet, dashboard charts, and a tested backup/restore procedure.
+
+These VAT obligations are not implemented: the 15th-of-the-next-month issue deadline, a separate supply date, simplified-invoice selection, e-invoicing clearance, and Arabic text embedded in the downloaded PDF. Retention for 10 years, or 15 years for real estate, is an operational obligation and is not enforced by the application.
+
+Cheques, loan schedules, fixed-asset registers, inventory costing, sales orders, and delivery notes are not treated as completed website features.
+
+Payroll rules have not been taken from official sources, so payroll is not implemented. VAT return filing is not implemented. The standard rate and invoice-content checks above follow the NBR VAT FAQ at nbr.gov.bh/vat_faqs and nbr.gov.bh/vat_faqs/9a, reviewed with the July 2026 VAT General Guide notes. The application does not enforce a richer supply description than the line description that is entered.
