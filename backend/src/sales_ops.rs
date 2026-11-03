@@ -35,6 +35,9 @@ pub(super) struct TaxCodeRow {
     output_account_id: Option<Uuid>,
     output_account_code: String,
     output_account_name: String,
+    input_account_id: Option<Uuid>,
+    input_account_code: String,
+    input_account_name: String,
     active: bool,
 }
 
@@ -49,6 +52,9 @@ impl TaxCodeRow {
             output_account_id: self.output_account_id,
             output_account_code: self.output_account_code,
             output_account_name: self.output_account_name,
+            input_account_id: self.input_account_id,
+            input_account_code: self.input_account_code,
+            input_account_name: self.input_account_name,
             active: self.active,
         }
     }
@@ -156,9 +162,11 @@ pub(super) async fn load_tax_code(
     let row = sqlx::query_as::<_, TaxCodeRow>(
         "SELECT t.id, t.code, t.name, t.treatment, t.rate::text AS rate, t.output_account_id,
                 COALESCE(a.code, '') AS output_account_code, COALESCE(a.name, '') AS output_account_name,
-                t.active
+                t.input_account_id, COALESCE(i.code, '') AS input_account_code,
+                COALESCE(i.name, '') AS input_account_name, t.active
          FROM tax_codes t
          LEFT JOIN accounting_accounts a ON a.id = t.output_account_id
+         LEFT JOIN accounting_accounts i ON i.id = t.input_account_id
          WHERE t.id = $1 AND t.company_id = $2",
     )
     .bind(tax_code_id)

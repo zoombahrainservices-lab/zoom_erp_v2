@@ -2,7 +2,9 @@
 
 Local Windows application for Zoom Accounting. The Flutter desktop client signs in to a Rust API on this computer. The API uses local PostgreSQL for users, companies, sessions, company membership, and the posted ledger.
 
-This is a development milestone, not a production system and not a complete security review. The API listens only on `127.0.0.1`. TLS is required before this API is exposed to any other device. Do not open a firewall port or publish PostgreSQL.
+This is a development milestone, not a production system, not a certified set of accounts, and not a complete security review. The API listens only on `127.0.0.1`. TLS is required before this API is exposed to any other device. Do not open a firewall port or publish PostgreSQL.
+
+What is in the books now, and what is still missing, is recorded in `docs/ACCOUNTING_STATUS.md` and `docs/IMPLEMENTATION_CHECKLIST.md`. Supplier bills, payments, expenses, party openings, and the management statements are covered by `backend/tests/purchases.rs`. Restart the backend after applying migrations so it loads those routes.
 
 PostgreSQL 18 is the official Docker image used here. Its data volume is mounted at `/var/lib/postgresql`. The image stores the cluster at `/var/lib/postgresql/18/docker` inside that volume.
 
@@ -93,6 +95,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Apply-Migrations.ps1
 The script adds `zoom_migrator` to `.env` the first time, creates that role if needed, creates the separate database `zoom_accounting_test` if needed, and applies `backend/migrations` to both `zoom_accounting` and `zoom_accounting_test`. The migration role owns the tables. The running API uses `zoom_app`, which cannot create or alter tables.
 
 Run this again after a new migration file is added. It does not reset data.
+
+## Back up the database
+
+This writes a custom-format dump under `backups\` and checks that `pg_restore --list` can read it. The folder is gitignored. The script does not print passwords and does not restore over the business database.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom-erp-v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Backup-Database.ps1
+```
+
+A readable dump was taken on 3 November 2026 at `backups\zoom_accounting-20261103-162642.dump`. Restore into a separate database has not been tested.
 
 ## Create the first administrator
 

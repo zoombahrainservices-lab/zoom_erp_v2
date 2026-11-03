@@ -148,6 +148,7 @@ async fn create_tax_code(
             &body.treatment,
             &body.rate,
             body.output_account_id,
+            body.input_account_id,
         )
         .await?,
     ))
@@ -783,6 +784,8 @@ struct TaxCodeInput {
     treatment: String,
     rate: String,
     output_account_id: Option<Uuid>,
+    #[serde(default)]
+    input_account_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]

@@ -33,6 +33,10 @@ This checklist records what the desktop application can do now. It is not a clai
 | Customer receipts | Post, allocate, and reverse. The receipt debits cash or bank and credits receivables for the full amount, including any on-account remainder. Later allocation does not post cash or revenue again | `40.000` then `60.000` settles the invoice; reversing the first receipt reopens `40.000` |
 | Statements and aging | Opening, activity, running balance, closing balance, outstanding invoices, and aging as of a selected date. Later receipts do not rewrite an earlier as-of balance | Statement and aging checked before and after each accounting date |
 | Receivables reconciliation | Control-account balance, customer subledger, and the unassigned difference | Opening receivables without a customer stay in the difference |
+| Supplier bills, expenses, and payments | A bill debits the classified cost, inventory, or asset account and recoverable input VAT, and credits accounts payable once. A payment debits the payable or employee reimbursement account and credits cash, including any advance. Allocation does not post the cost or the cash again. Draft bills can be cancelled. Posted bills stay until a supplier credit exists | `backend/tests/purchases.rs` |
+| Supplier statement and aging | Opening, activity, closing balance, and historical aging for bills and payable openings. Unallocated payments are shown separately | Same purchases test: supplier closing `240.000` matches the aged outstanding |
+| Party opening balances | A customer or supplier opening posts to the mapped control account and opening-balance equity, with its own document and due date. It is rejected when that control account already has an account-level opening | Same purchases test: `opening_double_count` |
+| Profit, balance sheet, cash flow, and equity | Posted journals only. Gross profit is revenue minus cost of sales. Net profit includes operating expenses, other income and expenses, finance costs, and income-tax expense. Current earnings are included once. Cash flow is direct and reconciles to cash and bank. These are management statements | Same purchases test. The basis text says they are not IFRS-certified |
 
 Opening balances and document numbers are not taken from account records. Numbers are allocated only when `allocate_document_number` runs inside a later document posting.
 
@@ -42,7 +46,13 @@ A receipt's on-account remainder is a credit in receivables for that customer. I
 
 Tax codes are company-configured. Standard rate is 10 percent, the Bahrain standard rate since 1 January 2022, and requires an output VAT liability account. Zero-rated, exempt, and out-of-scope codes use a zero rate and no output account. A missing tax code is rejected. It is not treated as zero-rated. The test invoice uses an explicit out-of-scope code, which is not a zero-rated supply.
 
-Opening balances are one journal per account and have no customer. Customer statements exclude them. The reconciliation report shows that unassigned difference. Historical standard VAT at 5 percent is not offered.
+Account-level opening balances are one journal per account and have no party. Customer and supplier statements exclude those. A party opening is a separate document. It is in the subledger and cannot be posted for a control account that already has an account-level opening. Historical standard VAT at 5 percent is not offered.
+
+A standard tax code can also name an input VAT asset account. Recoverable tax on a purchase line posts to that account. Non-recoverable tax is added to the line's cost, inventory, or asset account. The accountant chooses recoverability on the line. The application does not decide which supplies are blocked.
+
+Home shows posted bill totals and the mapped cash and bank balances. It does not post sample customers or invoices. Cash and bank show "Not configured" until those control accounts are mapped. A real zero is shown when the mapped account has no balance.
+
+An inventory classification on a bill debits an inventory asset account. It does not create a stock quantity or post cost of sales. Cost of sales is posted only when the line account is an expense in the cost-of-sales category.
 
 Customer invoice PDF uses the frozen customer and company details. The on-screen VAT heading is فاتورة ضريبية when a line is not out of scope. The downloaded PDF uses Helvetica and the English heading "Tax Invoice" or "Invoice".
 
@@ -52,7 +62,9 @@ Consolidated group statements, intercompany transactions and elimination, and tr
 
 Customers, suppliers, the chart of accounts, tax codes, and settings are shared by the whole company. They are not restricted by vertical.
 
-Supplier bills, expenses, supplier payments, credit notes, debit notes, refunds, banking, reconciliation, payroll, VAT returns, input VAT, reverse charge, profit-margin and capital-assets schemes, foreign currency, profit and loss, balance sheet, dashboard charts, and a tested backup/restore procedure.
+Credit notes, debit notes, and refunds that are distinct from receipt or payment reversal. Banking transfers, statement import, reconciliation, and cheques. Payroll. A VAT return and its working papers. Reverse charge. Foreign currency. Stock quantities and a selected costing method. Fixed assets and depreciation. Consolidation and eliminations. Period close and retained-earnings journals. PDF, Excel, and CSV for every new report. A restore proven in a separate database.
+
+Profit and loss, the balance sheet, cash flow, and changes in equity exist as management reports. They are not an IFRS presentation and they do not close the year.
 
 These VAT obligations are not implemented: the 15th-of-the-next-month issue deadline, a separate supply date, simplified-invoice selection, e-invoicing clearance, and Arabic text embedded in the downloaded PDF. Retention for 10 years, or 15 years for real estate, is an operational obligation and is not enforced by the application.
 

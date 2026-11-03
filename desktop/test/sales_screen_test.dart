@@ -229,6 +229,97 @@ void main() {
     expect(find.text('Zero-rated'), findsOneWidget);
     expect(find.text('Exempt'), findsOneWidget);
   });
+
+  testWidgets('a new quotation uses the invoice line layout', (tester) async {
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/organizations')) {
+        return http.Response(
+          jsonEncode({
+            'organizations': [
+              {'id': 'customer-1', 'name': 'srk', 'is_customer': true},
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/accounts')) {
+        return http.Response(jsonEncode({'accounts': []}), 200);
+      }
+      if (path.endsWith('/tax-codes')) {
+        return http.Response(jsonEncode({'tax_codes': []}), 200);
+      }
+      if (path.endsWith('/invoices')) {
+        return http.Response(
+          jsonEncode({
+            'invoices': [],
+            'total_count': 0,
+            'total_amount': '0.000',
+            'total_outstanding': '0.000',
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/quotations')) {
+        return http.Response(
+          jsonEncode({
+            'quotations': [],
+            'total_count': 0,
+            'total_amount': '0.000',
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/receipts')) {
+        return http.Response(
+          jsonEncode({
+            'receipts': [],
+            'total_count': 0,
+            'total_amount': '0.000',
+            'total_unallocated': '0.000',
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/contacts')) {
+        return http.Response(jsonEncode({'contacts': []}), 200);
+      }
+      return http.Response('{}', 404);
+    });
+    final api = LedgerApi(
+      client: client,
+      baseUri: Uri.parse('http://127.0.0.1:8080'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SalesScreen(
+              ledger: api,
+              sales: SalesApi(client: client, baseUri: api.baseUri),
+              token: 'memory-token',
+              companyId: 'company-a',
+              companyName: 'Test Company A',
+              role: 'accountant',
+              initialArea: 'quotations',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New quotation'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Quotation'), findsOneWidget);
+    expect(find.text('Company'), findsOneWidget);
+    expect(find.text('Quotation scope'), findsOneWidget);
+    expect(find.text('Valid until'), findsOneWidget);
+    expect(find.text('+ Add line'), findsOneWidget);
+    expect(find.text('Issue quotation'), findsOneWidget);
+    expect(find.text('Download PDF'), findsOneWidget);
+    expect(find.text('Line description'), findsNothing);
+  });
 }
 
 Map<String, Object> _tax(

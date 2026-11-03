@@ -61,6 +61,9 @@ pub struct TaxCode {
     pub output_account_id: Option<Uuid>,
     pub output_account_code: String,
     pub output_account_name: String,
+    pub input_account_id: Option<Uuid>,
+    pub input_account_code: String,
+    pub input_account_name: String,
     pub active: bool,
 }
 
@@ -422,9 +425,13 @@ pub async fn list_tax_codes(pool: &PgPool, company_id: Uuid) -> Result<Vec<TaxCo
     let rows = sqlx::query_as::<_, TaxCodeRow>(
         "SELECT t.id, t.code, t.name, t.treatment, t.rate::text AS rate, t.output_account_id,
                 COALESCE(a.code, '') AS output_account_code,
-                COALESCE(a.name, '') AS output_account_name, t.active
+                COALESCE(a.name, '') AS output_account_name,
+                t.input_account_id,
+                COALESCE(i.code, '') AS input_account_code,
+                COALESCE(i.name, '') AS input_account_name, t.active
          FROM tax_codes t
          LEFT JOIN accounting_accounts a ON a.id = t.output_account_id
+         LEFT JOIN accounting_accounts i ON i.id = t.input_account_id
          WHERE t.company_id = $1
          ORDER BY t.code",
     )
@@ -445,14 +452,15 @@ pub async fn create_tax_code(
     treatment: &str,
     rate: &str,
     output_account_id: Option<Uuid>,
+    input_account_id: Option<Uuid>,
 ) -> Result<TaxCode, LedgerError> {
     let code = clean_code(code)?;
     let name = required_text(name, 80, "tax_code")?;
     let rate = canonical_rate(treatment, rate, output_account_id)?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let id = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO tax_codes (company_id, code, name, treatment, rate, output_account_id)
-         VALUES ($1, $2, $3, $4, $5::numeric, $6)
+        "INSERT INTO tax_codes (company_id, code, name, treatment, rate, output_account_id, input_account_id)
+         VALUES ($1, $2, $3, $4, $5::numeric, $6, $7)
          RETURNING id",
     )
     .bind(company_id)
@@ -461,6 +469,7 @@ pub async fn create_tax_code(
     .bind(treatment)
     .bind(rate)
     .bind(output_account_id)
+    .bind(input_account_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(ledger::database)?;
@@ -536,6 +545,7 @@ pub async fn list_quotations(
            AND ($4::date IS NULL OR q.quotation_date >= $4::date)
            AND ($5::date IS NULL OR q.quotation_date <= $5::date)
            AND ($6::timestamptz IS NULL OR (q.created_at, q.id) < ($6::timestamptz, $7::uuid))
+           AND ($9::uuid[] IS NULL OR q.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND q.vertical_id IS NULL))
          ORDER BY q.created_at DESC, q.id DESC
          LIMIT $8",
     )
@@ -547,6 +557,8 @@ pub async fn list_quotations(
     .bind(cursor_time)
     .bind(cursor_id)
     .bind(limit)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -557,13 +569,16 @@ pub async fn list_quotations(
            AND ($2::text IS NULL OR state = $2)
            AND ($3::uuid IS NULL OR organization_id = $3)
            AND ($4::date IS NULL OR quotation_date >= $4::date)
-           AND ($5::date IS NULL OR quotation_date <= $5::date)",
+           AND ($5::date IS NULL OR quotation_date <= $5::date)
+           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(state)
     .bind(filter.organization_id)
     .bind(from)
     .bind(to)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -825,6 +840,7 @@ pub async fn list_invoices(
            AND ($4::date IS NULL OR i.invoice_date >= $4::date)
            AND ($5::date IS NULL OR i.invoice_date <= $5::date)
            AND ($6::timestamptz IS NULL OR (i.created_at, i.id) < ($6::timestamptz, $7::uuid))
+           AND ($9::uuid[] IS NULL OR i.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND i.vertical_id IS NULL))
          ORDER BY i.created_at DESC, i.id DESC
          LIMIT $8",
     )
@@ -836,6 +852,8 @@ pub async fn list_invoices(
     .bind(cursor_time)
     .bind(cursor_id)
     .bind(limit)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -854,13 +872,16 @@ pub async fn list_invoices(
            AND ($2::text IS NULL OR state = $2)
            AND ($3::uuid IS NULL OR organization_id = $3)
            AND ($4::date IS NULL OR invoice_date >= $4::date)
-           AND ($5::date IS NULL OR invoice_date <= $5::date)",
+           AND ($5::date IS NULL OR invoice_date <= $5::date)
+           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(state)
     .bind(filter.organization_id)
     .bind(from)
     .bind(to)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -1032,6 +1053,7 @@ pub async fn list_receipts(
            AND ($4::date IS NULL OR r.receipt_date >= $4::date)
            AND ($5::date IS NULL OR r.receipt_date <= $5::date)
            AND ($6::timestamptz IS NULL OR (r.created_at, r.id) < ($6::timestamptz, $7::uuid))
+           AND ($9::uuid[] IS NULL OR r.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND r.vertical_id IS NULL))
          ORDER BY r.created_at DESC, r.id DESC
          LIMIT $8",
     )
@@ -1043,6 +1065,8 @@ pub async fn list_receipts(
     .bind(cursor_time)
     .bind(cursor_id)
     .bind(limit)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -1057,13 +1081,16 @@ pub async fn list_receipts(
            AND ($2::text IS NULL OR state = $2)
            AND ($3::uuid IS NULL OR organization_id = $3)
            AND ($4::date IS NULL OR receipt_date >= $4::date)
-           AND ($5::date IS NULL OR receipt_date <= $5::date)",
+           AND ($5::date IS NULL OR receipt_date <= $5::date)
+           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))",
     )
     .bind(company_id)
     .bind(state)
     .bind(filter.organization_id)
     .bind(from)
     .bind(to)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -1107,7 +1134,7 @@ pub async fn post_receipt(
     let description = limited(&input.description, 200, "description")?;
     let payload = allocation_payload(&input.allocations)?;
     let receipt_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT receipt_id FROM post_customer_receipt($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10::jsonb)",
+        "SELECT receipt_id FROM post_customer_receipt_in_vertical($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10::jsonb, $11)",
     )
     .bind(company_id)
     .bind(actor)
@@ -1119,6 +1146,7 @@ pub async fn post_receipt(
     .bind(reference)
     .bind(description)
     .bind(payload)
+    .bind(input.vertical_id)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;

@@ -18,6 +18,8 @@ pub fn router(state: ApiState) -> Router {
     let ledger =
         crate::ledger_http::routes().layer(axum::extract::DefaultBodyLimit::max(64 * 1024));
     let sales = crate::sales_http::routes().layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
+    let purchases = crate::purchases_http::routes()
+        .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024));
     let admin = crate::admin_http::routes().layer(axum::extract::DefaultBodyLimit::max(16 * 1024));
     Router::new()
         .route("/health", get(health))
@@ -29,6 +31,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(session_routes)
         .merge(ledger)
         .merge(sales)
+        .merge(purchases)
         .merge(admin)
         .with_state(state)
 }

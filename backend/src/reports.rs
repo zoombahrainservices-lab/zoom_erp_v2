@@ -30,6 +30,7 @@ pub struct DayBookJournal {
     pub accounting_date: String,
     pub description: String,
     pub reference: Option<String>,
+    pub party_name: String,
     pub lines: Vec<DayBookLine>,
 }
 
@@ -53,6 +54,7 @@ pub struct LedgerLine {
     pub description: String,
     pub debit: String,
     pub credit: String,
+    pub party_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -126,10 +128,38 @@ pub async fn day_book(
             String,
             String,
             String,
+            String,
         ),
     >(
         "SELECT j.id, j.posted_number, j.accounting_date::text, j.description, j.reference,
-                l.line_number, a.code, a.name, l.description, l.debit::text, l.credit::text
+                l.line_number, a.code, a.name, l.description, l.debit::text, l.credit::text,
+                COALESCE(
+                    (SELECT COALESCE(NULLIF(i.customer_name, ''), o.name)
+                     FROM sales_invoices i
+                     LEFT JOIN organizations o ON o.id = i.organization_id
+                     WHERE i.journal_id = j.id
+                     LIMIT 1),
+                    (SELECT COALESCE(NULLIF(r.customer_name, ''), o.name)
+                     FROM customer_receipts r
+                     LEFT JOIN organizations o ON o.id = r.organization_id
+                     WHERE r.journal_id = j.id OR r.reversal_journal_id = j.id
+                     LIMIT 1),
+                    (SELECT COALESCE(NULLIF(b.supplier_name, ''), o.name)
+                     FROM supplier_bills b
+                     LEFT JOIN organizations o ON o.id = b.organization_id
+                     WHERE b.journal_id = j.id
+                     LIMIT 1),
+                    (SELECT COALESCE(NULLIF(p.supplier_name, ''), o.name)
+                     FROM supplier_payments p
+                     LEFT JOIN organizations o ON o.id = p.organization_id
+                     WHERE p.journal_id = j.id OR p.reversal_journal_id = j.id
+                     LIMIT 1),
+                    (SELECT NULLIF(e.payee_name, '')
+                     FROM direct_expenses e
+                     WHERE e.journal_id = j.id
+                     LIMIT 1),
+                    ''
+                )
          FROM journals j
          INNER JOIN journal_lines l ON l.journal_id = j.id
          INNER JOIN accounting_accounts a ON a.id = l.account_id
@@ -175,6 +205,7 @@ pub async fn day_book(
                 accounting_date: row.2,
                 description: row.3,
                 reference: row.4,
+                party_name: row.11,
                 lines: vec![line],
             });
         }
@@ -255,10 +286,38 @@ pub async fn general_ledger(
             String,
             String,
             String,
+            String,
         ),
     >(
         "SELECT a.id, j.id, j.posted_number, j.accounting_date::text, j.description,
-                l.line_number, l.description, l.debit::text, l.credit::text
+                l.line_number, l.description, l.debit::text, l.credit::text,
+                COALESCE(
+                    (SELECT COALESCE(NULLIF(i.customer_name, ''), o.name)
+                     FROM sales_invoices i
+                     LEFT JOIN organizations o ON o.id = i.organization_id
+                     WHERE i.journal_id = j.id
+                     LIMIT 1),
+                    (SELECT COALESCE(NULLIF(r.customer_name, ''), o.name)
+                     FROM customer_receipts r
+                     LEFT JOIN organizations o ON o.id = r.organization_id
+                     WHERE r.journal_id = j.id OR r.reversal_journal_id = j.id
+                     LIMIT 1),
+                    (SELECT COALESCE(NULLIF(b.supplier_name, ''), o.name)
+                     FROM supplier_bills b
+                     LEFT JOIN organizations o ON o.id = b.organization_id
+                     WHERE b.journal_id = j.id
+                     LIMIT 1),
+                    (SELECT COALESCE(NULLIF(p.supplier_name, ''), o.name)
+                     FROM supplier_payments p
+                     LEFT JOIN organizations o ON o.id = p.organization_id
+                     WHERE p.journal_id = j.id OR p.reversal_journal_id = j.id
+                     LIMIT 1),
+                    (SELECT NULLIF(e.payee_name, '')
+                     FROM direct_expenses e
+                     WHERE e.journal_id = j.id
+                     LIMIT 1),
+                    ''
+                )
          FROM journal_lines l
          INNER JOIN journals j ON j.id = l.journal_id
          INNER JOIN accounting_accounts a ON a.id = l.account_id
@@ -292,6 +351,7 @@ pub async fn general_ledger(
             description: row.6,
             debit: format_bhd(money(&row.7)?),
             credit: format_bhd(money(&row.8)?),
+            party_name: row.9,
         });
     }
 

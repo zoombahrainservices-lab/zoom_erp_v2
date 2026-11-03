@@ -5,7 +5,6 @@ import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'money.dart';
-import 'sample_business.dart';
 import 'sales_api.dart';
 
 class HomeDashboard extends StatefulWidget {
@@ -36,18 +35,17 @@ class HomeDashboard extends StatefulWidget {
 
 class _HomeDashboardState extends State<HomeDashboard> {
   String _owed = '0.000';
+  String _purchases = '0.000';
+  String _toPay = '0.000';
   String? _cash;
+  String? _bank;
   List<Map<String, dynamic>> _invoices = const [];
-  var _sampleParty = false;
   var _loaded = false;
   var _busy = false;
-  var _seedStarted = false;
   String? _error;
   String? _status;
   final _from = TextEditingController();
   final _to = TextEditingController();
-
-  bool get _canManage => widget.role == 'company_administrator';
 
   @override
   void initState() {
@@ -59,46 +57,74 @@ class _HomeDashboardState extends State<HomeDashboard> {
   }
 
   @override
+  void didUpdateWidget(HomeDashboard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.companyId != widget.companyId ||
+        oldWidget.sales.scope.query != widget.sales.scope.query ||
+        oldWidget.sales.scope.verticalId != widget.sales.scope.verticalId) {
+      _load();
+    }
+  }
+
+  @override
   void dispose() {
     _from.dispose();
     _to.dispose();
     super.dispose();
   }
 
-  Future<void> _load({bool allowSeed = true}) async {
+  Future<void> _load() async {
     try {
-      final accounts = await widget.ledger.accounts(
-        widget.token,
-        widget.companyId,
-      );
-      final parties = await widget.ledger.organizations(
-        widget.token,
-        widget.companyId,
-      );
       final invoicePage = await widget.sales.listDocuments(
         widget.token,
         widget.companyId,
         'invoices',
       );
       final invoices = _rows(invoicePage['invoices']);
+      final to = _to.text.trim().isEmpty
+          ? dateToApi(DateTime.now())
+          : _to.text.trim();
       String? cash;
+      String? bank;
+      var purchases = '0.000';
+      var toPay = '0.000';
       try {
-        final to = _to.text.trim().isEmpty
-            ? dateToApi(DateTime.now())
-            : _to.text.trim();
+        final controls = await widget.ledger.report(
+          widget.token,
+          widget.companyId,
+          'control-accounts',
+        );
         final trial = await widget.ledger.report(
           widget.token,
           widget.companyId,
           'reports/trial-balance?to=$to',
         );
-        for (final row in _rows(trial['accounts'])) {
-          if (row['code'] == '1000') {
-            final debit = row['debit'] as String? ?? '0.000';
-            final credit = row['credit'] as String? ?? '0.000';
-            cash = debit == '0.000' ? '-$credit' : debit;
+        final balances = {
+          for (final row in _rows(trial['accounts']))
+            row['account_id'] as String: _signedBalance(row),
+        };
+        for (final control in _rows(controls['control_accounts'])) {
+          final balance = balances[control['account_id']];
+          if (control['role'] == 'default_cash') {
+            cash = balance ?? '0.000';
+          }
+          if (control['role'] == 'default_bank') {
+            bank = balance ?? '0.000';
           }
         }
-        cash ??= '0.000';
+        final bills = await widget.sales.listDocuments(
+          widget.token,
+          widget.companyId,
+          'bills',
+        );
+        var posted = BigInt.zero;
+        for (final bill in _rows(bills['bills'])) {
+          if (bill['state'] == 'posted') {
+            posted = addBhd(posted, parseBhd(bill['total'] as String? ?? '0'));
+          }
+        }
+        purchases = formatBhd(posted);
+        toPay = bills['total_outstanding'] as String? ?? '0.000';
       } on LedgerException catch (error) {
         if (error.statusCode == 401) {
           rethrow;
@@ -107,26 +133,18 @@ class _HomeDashboardState extends State<HomeDashboard> {
       if (!mounted) {
         return;
       }
-      final sampleParty = parties.any(
-        (party) => party['name'] == 'Ahmed Al Kooheji',
-      );
       setState(() {
         _owed = invoicePage['total_outstanding'] as String? ?? '0.000';
+        _purchases = purchases;
+        _toPay = toPay;
         _cash = cash;
+        _bank = bank;
         _invoices = invoices;
-        _sampleParty = sampleParty;
         _loaded = true;
         _busy = false;
         _error = null;
         _status = null;
       });
-      if (allowSeed &&
-          _canManage &&
-          invoices.isEmpty &&
-          (accounts.isEmpty || sampleParty) &&
-          !_seedStarted) {
-        await _addSample();
-      }
     } on LedgerException catch (error) {
       if (!mounted) {
         return;
@@ -144,42 +162,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
     }
   }
 
-  Future<void> _addSample() async {
-    if (_busy) {
-      return;
+  String _signedBalance(Map<String, dynamic> row) {
+    final debit = row['debit'] as String? ?? '0.000';
+    final credit = row['credit'] as String? ?? '0.000';
+    if (debit == '0.000') {
+      return credit == '0.000' ? '0.000' : '-$credit';
     }
-    setState(() {
-      _busy = true;
-      _seedStarted = true;
-      _error = null;
-      _status = 'Adding sample customers, invoices, and payments...';
-    });
-    try {
-      await loadSampleBusiness(
-        ledger: widget.ledger,
-        sales: widget.sales,
-        token: widget.token,
-        companyId: widget.companyId,
-      );
-      if (!mounted) {
-        return;
-      }
-      await _load(allowSeed: false);
-    } on LedgerException catch (error) {
-      if (!mounted) {
-        return;
-      }
-      if (error.statusCode == 401) {
-        widget.onSignedOut();
-        return;
-      }
-      setState(() {
-        _busy = false;
-        _loaded = true;
-        _status = null;
-        _error = error.message;
-      });
-    }
+    return debit;
   }
 
   List<Map<String, dynamic>> get _periodInvoices {
@@ -268,7 +257,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
               child: FilledButton(
-                onPressed: _busy ? null : () => _load(allowSeed: false),
+                onPressed: _busy ? null : _load,
                 style: ledgerButtonStyle(),
                 child: const Text('Apply'),
               ),
@@ -284,11 +273,10 @@ class _HomeDashboardState extends State<HomeDashboard> {
         if (_error != null) ...[
           const SizedBox(height: 8),
           Text(_error!, style: const TextStyle(color: Color(0xFFFFB4B4))),
-          if (_canManage)
-            TextButton(
-              onPressed: _busy ? null : _addSample,
-              child: const Text('Try sample sales again'),
-            ),
+          TextButton(
+            onPressed: _busy ? null : _load,
+            child: const Text('Retry'),
+          ),
         ],
         if (!_loaded && _status == null)
           const Padding(
@@ -303,30 +291,30 @@ class _HomeDashboardState extends State<HomeDashboard> {
               value: _bhd(_issuedTotal(period)),
               detail: 'Issued invoices in the selected dates',
             ),
-            const _SummaryCard(
+            _SummaryCard(
               label: 'Total Purchases',
-              value: 'BHD 0.000',
-              detail: 'Supplier bills are not in this version',
+              value: _bhd(_purchases),
+              detail: 'Posted and draft supplier bills in the company',
             ),
             _SummaryCard(
               label: 'To Receive',
               value: _bhd(_owed),
               detail: 'What customers still owe',
             ),
-            const _SummaryCard(
+            _SummaryCard(
               label: 'To Pay',
-              value: 'BHD 0.000',
-              detail: 'Supplier payments are not in this version',
+              value: _bhd(_toPay),
+              detail: 'Supplier bills still outstanding',
             ),
             _SummaryCard(
               label: 'Cash in Hand',
-              value: _cash == null ? 'Not ready' : _bhd(_cash!),
-              detail: 'Cash as of ${_to.text}',
+              value: _cash == null ? 'Not configured' : _bhd(_cash!),
+              detail: 'Mapped default cash account as of ${_to.text}',
             ),
-            const _SummaryCard(
+            _SummaryCard(
               label: 'Bank Balance',
-              value: 'BHD 0.000',
-              detail: 'No bank account is posted yet',
+              value: _bank == null ? 'Not configured' : _bhd(_bank!),
+              detail: 'Mapped default bank account',
             ),
           ]),
           const SizedBox(height: 16),
@@ -340,7 +328,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             _Panel(
               title: 'Money In & Money Out',
               body: _cash == null
-                  ? 'Cash is not ready until the year and accounts are saved.'
+                  ? 'Map a default cash account under Records before cash is shown.'
                   : 'Cash in hand ${_bhd(_cash!)}. Payments in are recorded under Sale.',
             ),
           ], columns: 2),
@@ -366,13 +354,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 trailing: Text(_bhd(invoice['total'] as String?)),
                 onTap: () => widget.onAction('invoices'),
               ),
-          if (_sampleParty)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text(
-                'Ahmed, Sara, and Gulf Builders are sample customers.',
-              ),
-            ),
           const SizedBox(height: 16),
           const Text(
             'Shortcuts',
@@ -389,6 +370,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             children: [
               for (final shortcut in const [
                 ('sale', '+ Add Sale'),
+                ('purchase', 'Purchase'),
                 ('estimate', 'Add Estimate'),
                 ('payment', 'Payment In'),
                 ('invoices', 'Sale Invoices'),

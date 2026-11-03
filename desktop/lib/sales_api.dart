@@ -39,6 +39,10 @@ class SalesApi {
     );
   }
 
+  Future<Map<String, dynamic>> get(String token, String path) {
+    return _json('GET', path, token);
+  }
+
   Future<Map<String, dynamic>> listDocuments(
     String token,
     String companyId,

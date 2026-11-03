@@ -11,6 +11,7 @@ use crate::extract::CurrentAccount;
 use crate::ledger::{self, LedgerError};
 use crate::reports;
 use crate::state::ApiState;
+use crate::statements;
 
 pub fn routes() -> Router<ApiState> {
     Router::new()
@@ -66,6 +67,19 @@ pub fn routes() -> Router<ApiState> {
         .route(
             "/companies/{company_id}/reports/trial-balance",
             get(trial_balance),
+        )
+        .route(
+            "/companies/{company_id}/reports/profit-and-loss",
+            get(profit_and_loss),
+        )
+        .route(
+            "/companies/{company_id}/reports/balance-sheet",
+            get(balance_sheet),
+        )
+        .route("/companies/{company_id}/reports/cash-flow", get(cash_flow))
+        .route(
+            "/companies/{company_id}/reports/changes-in-equity",
+            get(changes_in_equity),
         )
         .route(
             "/companies/{company_id}/accounting-profile",
@@ -310,6 +324,85 @@ async fn trial_balance(
     )
     .await?;
     Ok(Json(TrialBalanceBody::new(report, label)))
+}
+
+async fn profit_and_loss(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<RangeQuery>,
+) -> Result<Json<statements::ProfitAndLoss>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut report = statements::profit_and_loss(
+        &state.pool,
+        company_id,
+        query.from.as_deref().unwrap_or(""),
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
+}
+
+async fn balance_sheet(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<AsOfQuery>,
+) -> Result<Json<statements::BalanceSheet>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut report = statements::balance_sheet(
+        &state.pool,
+        company_id,
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
+}
+
+async fn cash_flow(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<RangeQuery>,
+) -> Result<Json<statements::CashFlow>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut report = statements::cash_flow(
+        &state.pool,
+        company_id,
+        query.from.as_deref().unwrap_or(""),
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
+}
+
+async fn changes_in_equity(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<RangeQuery>,
+) -> Result<Json<statements::EquityChange>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut report = statements::equity_change(
+        &state.pool,
+        company_id,
+        query.from.as_deref().unwrap_or(""),
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
 }
 
 async fn get_profile(
@@ -897,6 +990,7 @@ struct DayBookJournalBody {
     accounting_date: String,
     description: String,
     reference: Option<String>,
+    party_name: String,
     lines: Vec<DayBookLineBody>,
 }
 
@@ -928,6 +1022,7 @@ impl From<reports::DayBook> for DayBookBody {
                     accounting_date: journal.accounting_date,
                     description: journal.description,
                     reference: journal.reference,
+                    party_name: journal.party_name,
                     lines: journal
                         .lines
                         .into_iter()
@@ -982,6 +1077,7 @@ struct LedgerLineBody {
     description: String,
     debit: String,
     credit: String,
+    party_name: String,
 }
 
 impl From<reports::GeneralLedger> for GeneralLedgerBody {
@@ -1019,6 +1115,7 @@ impl From<reports::GeneralLedger> for GeneralLedgerBody {
                             description: line.description,
                             debit: line.debit,
                             credit: line.credit,
+                            party_name: line.party_name,
                         })
                         .collect(),
                 })

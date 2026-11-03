@@ -263,6 +263,10 @@ class _RecordsScreenState extends State<RecordsScreen> {
                 child: Text('Accounts payable'),
               ),
               DropdownMenuItem(
+                value: 'employee_reimbursements',
+                child: Text('Employee reimbursements'),
+              ),
+              DropdownMenuItem(
                 value: 'sales_revenue',
                 child: Text('Sales revenue'),
               ),
@@ -314,6 +318,14 @@ class _RecordsScreenState extends State<RecordsScreen> {
               DropdownMenuItem(
                 value: 'supplier_credit',
                 child: Text('Supplier credit'),
+              ),
+              DropdownMenuItem(
+                value: 'receivable_opening',
+                child: Text('Customer opening'),
+              ),
+              DropdownMenuItem(
+                value: 'payable_opening',
+                child: Text('Supplier opening'),
               ),
             ],
             onChanged: _busy

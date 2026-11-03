@@ -17,6 +17,7 @@ String _typeLabel(String type) {
 String _categoryLabel(String category) {
   return switch (category) {
     'asset' => 'Asset',
+    'inventory' => 'Inventory',
     'liability' => 'Liability',
     'equity' => 'Equity',
     'revenue' => 'Sales',
@@ -24,16 +25,24 @@ String _categoryLabel(String category) {
     'cost_of_sales' => 'Cost of sales',
     'operating_expense' => 'Running costs',
     'other_expense' => 'Other costs',
+    'finance_cost' => 'Finance cost',
+    'income_tax' => 'Income tax',
     _ => category,
   };
 }
 
 const accountTypes = <String, List<String>>{
-  'asset': ['asset'],
+  'asset': ['asset', 'inventory'],
   'liability': ['liability'],
   'equity': ['equity'],
   'income': ['revenue', 'other_income'],
-  'expense': ['cost_of_sales', 'operating_expense', 'other_expense'],
+  'expense': [
+    'cost_of_sales',
+    'operating_expense',
+    'other_expense',
+    'finance_cost',
+    'income_tax',
+  ],
 };
 
 class AccountsScreen extends StatefulWidget {

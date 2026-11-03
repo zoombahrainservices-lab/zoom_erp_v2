@@ -275,15 +275,26 @@ pub async fn reconciliation(
         filter,
     )
     .await?;
+    let openings = money_query(
+        pool,
+        "SELECT COALESCE(SUM(amount), 0)::text FROM party_openings
+         WHERE company_id = $1 AND kind = 'receivable' AND document_date <= $2::date
+           AND (reversal_date IS NULL OR reversal_date > $2::date)
+           AND ($3::uuid[] IS NULL OR vertical_id = ANY($3::uuid[]) OR ($4::boolean AND vertical_id IS NULL))",
+        company_id,
+        &as_of,
+        filter,
+    )
+    .await?;
     let control_amount = parse_money(&control_balance);
-    let subledger = invoices - receipts;
+    let subledger = invoices + openings - receipts;
     Ok(Reconciliation {
         as_of,
         control_account_id: control,
         control_balance: format_bhd(control_amount),
         customer_subledger_total: format_bhd(subledger),
         unassigned_balance: format_bhd(control_amount - subledger),
-        note: "The unassigned difference is receivables activity that is not a customer invoice or customer receipt. Opening balances are posted to the control account without a customer, so they stay in this difference and are not added to a customer statement.".to_owned(),
+        note: "The unassigned difference is receivables activity that is not a customer invoice, a party opening, or a customer receipt. An account-level opening has no customer and stays in this difference. A party opening is in the customer subledger and cannot be posted while that account-level opening is still posted.".to_owned(),
         scope: None,
     })
 }
@@ -312,6 +323,19 @@ async fn load_activity(
         "SELECT COALESCE(SUM(total), 0)::text FROM sales_invoices
          WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
            AND state = 'issued' AND invoice_date < $2::date
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+    )
+    .await?;
+    let opening_party = filtered_sum(
+        pool,
+        company_id,
+        organization_id,
+        from,
+        filter,
+        "SELECT COALESCE(SUM(amount), 0)::text FROM party_openings
+         WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
+           AND kind = 'receivable' AND state = 'posted' AND document_date < $2::date
+           AND (reversal_date IS NULL OR reversal_date >= $2::date)
            AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
     )
     .await?;
@@ -425,8 +449,80 @@ async fn load_activity(
                 right.document_id,
             ))
     });
+    let party_openings = sqlx::query_as::<_, (Uuid, String, String, String, Uuid)>(
+        "SELECT id, document_number, document_date::text, amount::text, journal_id
+         FROM party_openings
+         WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
+           AND kind = 'receivable' AND document_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(from)
+    .bind(to)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, amount, journal_id) in party_openings {
+        activity.push(Activity {
+            line_date: date,
+            kind: "opening",
+            document_id: id,
+            document_number: number,
+            description: "Opening receivable".to_owned(),
+            debit: parse_money(&amount),
+            credit: Decimal::ZERO,
+            journal_id: Some(journal_id),
+        });
+    }
+    let opening_reversals = sqlx::query_as::<_, (Uuid, String, String, String, Uuid)>(
+        "SELECT id, document_number, reversal_date::text, amount::text, reversal_journal_id
+         FROM party_openings
+         WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
+           AND kind = 'receivable' AND reversal_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(from)
+    .bind(to)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, amount, journal_id) in opening_reversals {
+        activity.push(Activity {
+            line_date: date,
+            kind: "opening_reversal",
+            document_id: id,
+            document_number: number,
+            description: "Opening receivable reversal".to_owned(),
+            debit: Decimal::ZERO,
+            credit: parse_money(&amount),
+            journal_id: Some(journal_id),
+        });
+    }
+    activity.sort_by(|left, right| {
+        (
+            left.line_date.as_str(),
+            kind_rank(left.kind),
+            left.document_id,
+        )
+            .cmp(&(
+                right.line_date.as_str(),
+                kind_rank(right.kind),
+                right.document_id,
+            ))
+    });
     let outstanding = outstanding_rows(pool, company_id, organization_id, to, filter).await?;
-    Ok((opening_invoices - opening_receipts, activity, outstanding))
+    Ok((
+        opening_invoices + opening_party - opening_receipts,
+        activity,
+        outstanding,
+    ))
 }
 
 async fn outstanding_rows(
@@ -457,7 +553,7 @@ async fn outstanding_rows(
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
-    Ok(rows
+    let mut outstanding = rows
         .into_iter()
         .filter_map(|(id, number, invoice_date, due_date, total, outstanding)| {
             let amount = parse_money(&outstanding);
@@ -467,7 +563,36 @@ async fn outstanding_rows(
                 None
             }
         })
-        .collect())
+        .collect::<Vec<_>>();
+    let openings = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
+        "SELECT id, document_number, document_date::text, due_date::text, amount::text,
+                (amount - COALESCE((
+                    SELECT SUM(a.amount) FROM receipt_allocations a
+                    WHERE a.opening_id = party_openings.id AND a.allocation_date <= $2::date
+                      AND (a.release_date IS NULL OR a.release_date > $2::date)
+                ), 0))::text
+         FROM party_openings
+         WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
+           AND kind = 'receivable' AND document_date <= $2::date
+           AND (reversal_date IS NULL OR reversal_date > $2::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(as_of)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    outstanding.extend(openings.into_iter().filter_map(
+        |(id, number, document_date, due_date, total, balance)| {
+            let amount = parse_money(&balance);
+            (amount > Decimal::ZERO)
+                .then_some(((id, number, document_date, due_date, total), amount))
+        },
+    ));
+    Ok(outstanding)
 }
 
 async fn aging_rows(
@@ -501,7 +626,7 @@ async fn aging_rows(
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
-    Ok(rows
+    let mut aged = rows
         .into_iter()
         .filter_map(
             |(
@@ -531,7 +656,65 @@ async fn aging_rows(
                 })
             },
         )
-        .collect())
+        .collect::<Vec<_>>();
+    let openings = sqlx::query_as::<_, (Uuid, String, Uuid, String, String, String, String, String)>(
+        "SELECT p.organization_id, o.name, p.id, p.document_number, p.document_date::text, p.due_date::text,
+                p.amount::text,
+                (p.amount - COALESCE((
+                    SELECT SUM(a.amount) FROM receipt_allocations a
+                    WHERE a.opening_id = p.id AND a.allocation_date <= $2::date
+                      AND (a.release_date IS NULL OR a.release_date > $2::date)
+                ), 0))::text
+         FROM party_openings p
+         INNER JOIN organizations o ON o.id = p.organization_id
+         WHERE p.company_id = $1 AND ($3::uuid IS NULL OR p.organization_id = $3)
+           AND p.kind = 'receivable' AND p.document_date <= $2::date
+           AND (p.reversal_date IS NULL OR p.reversal_date > $2::date)
+           AND ($4::uuid[] IS NULL OR p.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND p.vertical_id IS NULL))
+         ORDER BY p.due_date, p.id",
+    )
+    .bind(company_id)
+    .bind(as_of)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    aged.extend(openings.into_iter().filter_map(
+        |(
+            organization_id,
+            customer_name,
+            invoice_id,
+            document_number,
+            invoice_date,
+            due_date,
+            total,
+            outstanding,
+        )| {
+            let amount = parse_money(&outstanding);
+            if amount <= Decimal::ZERO {
+                return None;
+            }
+            Some(AgingRow {
+                organization_id,
+                customer_name,
+                invoice_id,
+                document_number,
+                invoice_date,
+                due_date: due_date.clone(),
+                total: money_text(&total),
+                outstanding: format_bhd(amount),
+                bucket: bucket(as_of, &due_date).to_owned(),
+            })
+        },
+    ));
+    aged.sort_by(|left, right| {
+        left.due_date
+            .cmp(&right.due_date)
+            .then(left.invoice_id.cmp(&right.invoice_id))
+    });
+    Ok(aged)
 }
 
 async fn unallocated(
@@ -771,9 +954,11 @@ fn money_text(value: &str) -> String {
 
 fn kind_rank(kind: &str) -> u8 {
     match kind {
+        "opening" => 0,
         "invoice" => 1,
         "receipt" => 2,
         "receipt_reversal" => 3,
+        "opening_reversal" => 4,
         _ => 9,
     }
 }

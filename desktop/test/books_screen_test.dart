@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:zoom_accounting/books_screen.dart';
 import 'package:zoom_accounting/ledger_api.dart';
+import 'package:zoom_accounting/report_excel.dart';
 
 void main() {
   testWidgets('a failed books request does not show an empty total', (
@@ -74,5 +75,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('100.000'), findsWidgets);
     expect(find.byKey(const Key('books-totals')), findsOneWidget);
+    expect(find.byKey(const Key('books-excel')), findsOneWidget);
+  });
+
+  test('a report excel file contains the sales revenue line', () {
+    final bytes = buildReportXlsx(
+      sheetName: 'Day book',
+      headers: const ['Date', 'Journal', 'Account', 'Debit', 'Credit'],
+      rows: const [
+        [
+          '2026-11-03',
+          '1  Sales invoice INV-1',
+          '4000 Sales Revenue',
+          '0.000',
+          '1111.000',
+        ],
+      ],
+      amountFrom: 3,
+    );
+    final text = String.fromCharCodes(bytes);
+    expect(text, contains('4000 Sales Revenue'));
+    expect(text, contains('1111.000'));
+    expect(String.fromCharCodes(bytes.take(2)), 'PK');
   });
 }

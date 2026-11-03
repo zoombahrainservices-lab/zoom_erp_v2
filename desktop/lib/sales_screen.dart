@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import 'connection_screen.dart';
 import 'date_fields.dart';
@@ -109,6 +110,7 @@ class _SalesScreenState extends State<SalesScreen> {
   String? _revenueAccountId;
   String _taxTreatment = 'out_of_scope';
   String? _outputAccountId;
+  String? _inputAccountId;
   String? _error;
   String? _notice;
   String? _commandKey;
@@ -534,14 +536,18 @@ class _SalesScreenState extends State<SalesScreen> {
     }
     if (dateFromApi(_date.text.trim()) == null ||
         dateFromApi(_secondary.text.trim()) == null) {
-      return 'Choose an issue date and a due date.';
+      return _area == 'quotations'
+          ? 'Choose a quotation date and a valid-until date.'
+          : 'Choose an issue date and a due date.';
     }
     if (_area == 'invoices' &&
         (_revenueAccountId ?? _preferredRevenue()) == null) {
       return 'Add a sales account in Setup before saving an invoice.';
     }
     if (_lines.isEmpty) {
-      return 'Add a line to the invoice.';
+      return _area == 'quotations'
+          ? 'Add a line to the quotation.'
+          : 'Add a line to the invoice.';
     }
     for (final line in _lines) {
       if (line.price.text.trim().isEmpty) {
@@ -763,6 +769,9 @@ class _SalesScreenState extends State<SalesScreen> {
         'output_account_id': _taxTreatment == 'standard'
             ? _outputAccountId
             : null,
+        'input_account_id': _taxTreatment == 'standard'
+            ? _inputAccountId
+            : null,
       });
       _taxCode.clear();
       _taxName.clear();
@@ -852,7 +861,11 @@ class _SalesScreenState extends State<SalesScreen> {
                   child: const Text('Retry'),
                 )
         else if (_editing)
-          _area == 'invoices' ? _invoiceEditor() : _editor()
+          _area == 'invoices'
+              ? _invoiceEditor()
+              : _area == 'quotations'
+              ? _quotationEditor()
+              : _editor()
         else if (_open != null)
           _detail()
         else
@@ -939,13 +952,20 @@ class _SalesScreenState extends State<SalesScreen> {
             onChanged: (value) =>
                 setState(() => _taxTreatment = value ?? 'out_of_scope'),
           ),
-          if (_taxTreatment == 'standard')
+          if (_taxTreatment == 'standard') ...[
             _accountMenu(
               'Output VAT account',
               _outputAccountId,
               'liability',
               (value) => _outputAccountId = value,
             ),
+            _accountMenu(
+              'Input VAT account',
+              _inputAccountId,
+              'asset',
+              (value) => _inputAccountId = value,
+            ),
+          ],
           FilledButton(
             onPressed: _busy ? null : _createTaxCode,
             style: ledgerButtonStyle(),
@@ -1194,6 +1214,254 @@ class _SalesScreenState extends State<SalesScreen> {
         const SizedBox(height: 8),
         const Text(
           'Word and PDF use the saved invoice and are written to Downloads. They are not emailed.',
+        ),
+      ],
+    );
+  }
+
+  Widget _quotationEditor() {
+    final customer = _selectedCustomer();
+    final number = _open?['document_number'] as String? ?? 'Draft';
+    final locked = _open != null && _open!['state'] != 'draft';
+    final totals = _invoiceTotals();
+    final company = verticalById(_verticalId);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      _editing = false;
+                      _open = null;
+                    }),
+              child: const Text('Back to quotations'),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE7F4FA),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                locked ? 'Issued' : 'Draft',
+                style: const TextStyle(color: zoomDarkBlue),
+              ),
+            ),
+          ],
+        ),
+        const Text(
+          'Quotation',
+          style: TextStyle(
+            color: zoomDarkBlue,
+            fontSize: 28,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        Text('$number  ·  ${customer?['name'] ?? widget.companyName}'),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          key: ValueKey('quote-vertical-$_verticalId'),
+          initialValue: _verticalId,
+          isExpanded: true,
+          decoration: _fieldDecoration('Company'),
+          items: [
+            for (final choice in tradingVerticals)
+              DropdownMenuItem(value: choice.id, child: Text(choice.name)),
+          ],
+          onChanged: locked || _busy
+              ? null
+              : (value) {
+                  if (value == null) {
+                    return;
+                  }
+                  setState(() => _verticalId = value);
+                },
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            height: 36,
+            width: 168,
+            child: SvgPicture.asset(
+              company.logoAsset,
+              fit: BoxFit.contain,
+              alignment: Alignment.centerLeft,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Enter the lines, save the draft, then issue it. Issue locks the quotation.',
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Bill to ${customer?['name'] ?? '—'}'
+          '${(customer?['billing_address'] as String?)?.isNotEmpty == true ? ' · ${customer?['billing_address']}' : ''}',
+        ),
+        const SizedBox(height: 16),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: AccountingDateField(
+                controller: _date,
+                label: 'Quotation date',
+                enabled: !locked && !_busy,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AccountingDateField(
+                controller: _secondary,
+                label: 'Valid until',
+                enabled: !locked && !_busy,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: DropdownButtonFormField<int>(
+                key: ValueKey(
+                  'valid-for-${const [7, 15, 30, 60].contains(_paymentDays) ? _paymentDays : 30}',
+                ),
+                initialValue: const [7, 15, 30, 60].contains(_paymentDays)
+                    ? _paymentDays
+                    : 30,
+                isExpanded: true,
+                decoration: _fieldDecoration('Valid for'),
+                items: const [
+                  DropdownMenuItem(value: 7, child: Text('7 days')),
+                  DropdownMenuItem(value: 15, child: Text('15 days')),
+                  DropdownMenuItem(value: 30, child: Text('30 days')),
+                  DropdownMenuItem(value: 60, child: Text('60 days')),
+                ],
+                onChanged: locked || _busy
+                    ? null
+                    : (value) {
+                        setState(() {
+                          _paymentDays = value ?? 30;
+                          _applyTerms();
+                        });
+                      },
+              ),
+            ),
+          ],
+        ),
+        TextField(
+          controller: _description,
+          enabled: !locked && !_busy,
+          minLines: 2,
+          maxLines: 4,
+          decoration: _fieldDecoration('Quotation scope'),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _reference,
+          enabled: !locked && !_busy,
+          decoration: _fieldDecoration('Reference'),
+        ),
+        const SizedBox(height: 8),
+        _customerMenu(),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String?>(
+          key: ValueKey(
+            'quote-contact-${_contacts.any((contact) => contact['id'] == _contactId) ? _contactId : ''}',
+          ),
+          initialValue:
+              _contacts.any((contact) => contact['id'] == _contactId)
+              ? _contactId
+              : null,
+          isExpanded: true,
+          decoration: _fieldDecoration('Contact'),
+          items: [
+            const DropdownMenuItem(value: null, child: Text('No contact')),
+            for (final contact in _contacts)
+              DropdownMenuItem(
+                value: contact['id'] as String,
+                child: Text(contact['name'] as String? ?? ''),
+              ),
+          ],
+          onChanged: locked || _busy
+              ? null
+              : (value) => setState(() => _contactId = value),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFFD0D7DC)),
+          ),
+          child: Column(
+            children: [
+              const Row(
+                children: [
+                  Expanded(flex: 4, child: Text('Item')),
+                  SizedBox(width: 8),
+                  Expanded(flex: 2, child: Text('Qty')),
+                  SizedBox(width: 8),
+                  Expanded(flex: 2, child: Text('Price')),
+                  SizedBox(width: 8),
+                  Expanded(flex: 3, child: Text('VAT')),
+                  SizedBox(width: 8),
+                  Expanded(flex: 2, child: Text('Amount')),
+                  SizedBox(width: 40),
+                ],
+              ),
+              for (var index = 0; index < _lines.length; index++)
+                _invoiceLine(index, locked),
+              if (!locked)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () {
+                      final line = _LineDraft();
+                      _applyLineDefaults(line);
+                      setState(() => _lines.add(line));
+                    },
+                    child: const Text('+ Add line'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text('Subtotal BHD ${totals.$1}    VAT BHD ${totals.$2}'),
+        Text(
+          'Total BHD ${totals.$3}',
+          style: const TextStyle(
+            color: zoomDarkBlue,
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (!locked)
+              _invoiceButton(
+                'Save draft',
+                () => _saveDraft(closeEditor: false),
+              ),
+            if (!locked && _canWrite)
+              _invoiceButton(
+                'Issue quotation',
+                _issueEditorQuotation,
+                filled: true,
+              ),
+            _invoiceButton('Download PDF', _downloadEditorQuotation),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'PDF uses the saved quotation and is written to Downloads. It is not emailed.',
         ),
       ],
     );
@@ -1475,6 +1743,22 @@ class _SalesScreenState extends State<SalesScreen> {
       return;
     }
     await _confirmedCommand('Issue invoice', 'invoices/$id/issue', {
+      'version': version,
+    }, 'issue|$id|$version');
+  }
+
+  Future<void> _issueEditorQuotation() async {
+    final saved = await _saveDraft(closeEditor: false);
+    if (!saved || !mounted) {
+      return;
+    }
+    final id = _open?['id'] as String?;
+    final version = _open?['version'] as int?;
+    if (id == null || version == null) {
+      setState(() => _error = 'Save the draft before issuing it.');
+      return;
+    }
+    await _confirmedCommand('Issue quotation', 'quotations/$id/issue', {
       'version': version,
     }, 'issue|$id|$version');
   }
@@ -1840,11 +2124,6 @@ class _SalesScreenState extends State<SalesScreen> {
           style: ledgerButtonStyle(),
           child: Text(_area == 'receipts' ? 'Post receipt' : 'Save draft'),
         ),
-        if (_area == 'quotations')
-          OutlinedButton(
-            onPressed: _busy ? null : _downloadEditorQuotation,
-            child: const Text('Download PDF'),
-          ),
         TextButton(
           onPressed: _busy ? null : () => setState(() => _editing = false),
           child: const Text('Back'),

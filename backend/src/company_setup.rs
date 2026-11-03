@@ -16,6 +16,7 @@ const CONTROL_ROLES: &[&str] = &[
     "vat_input",
     "default_cash",
     "default_bank",
+    "employee_reimbursements",
 ];
 
 const DOCUMENT_KINDS: &[&str] = &[
@@ -27,6 +28,8 @@ const DOCUMENT_KINDS: &[&str] = &[
     "supplier_credit",
     "payment",
     "expense",
+    "receivable_opening",
+    "payable_opening",
 ];
 
 #[derive(Debug, Clone)]

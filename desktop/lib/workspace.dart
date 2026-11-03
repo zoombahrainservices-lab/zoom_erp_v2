@@ -11,6 +11,7 @@ import 'home_dashboard.dart';
 import 'journals_screen.dart';
 import 'ledger_api.dart';
 import 'parties_screen.dart';
+import 'purchases_screen.dart';
 import 'records_screen.dart';
 import 'sales_api.dart';
 import 'sales_screen.dart';
@@ -62,6 +63,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
     'Companies',
     'Parties',
     'Sale',
+    'Purchase',
     'Reports',
     'Setup',
   ];
@@ -125,6 +127,10 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
                   label: Text('Sale'),
                 ),
                 NavigationRailDestination(
+                  icon: Icon(Icons.shopping_cart_outlined),
+                  label: Text('Purchase'),
+                ),
+                NavigationRailDestination(
                   icon: Icon(Icons.bar_chart_outlined),
                   label: Text('Reports'),
                 ),
@@ -142,11 +148,21 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
                     company: widget.company,
                     username: widget.username,
                     page: _sections[_section],
+                    scope: widget.scope,
+                    options: widget.access == null
+                        ? const <WorkScope>[]
+                        : scopeOptions(widget.access!),
+                    onScope: widget.onScope,
                     onCompanies: widget.onCompanies,
                     onSignOut: widget.onSignOut,
                     onConnection: widget.onConnection,
                   ),
                   const Divider(height: 1),
+                  if (widget.scope != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+                      child: Text(widget.scope!.readNote),
+                    ),
                   Expanded(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.all(24),
@@ -188,6 +204,14 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           openEditor: _salesEditor,
         );
       case 4:
+        return PurchasesScreen(
+          ledger: widget.api,
+          sales: _sales,
+          token: widget.token,
+          companyId: widget.company.id,
+          role: widget.company.role,
+        );
+      case 5:
         return BooksScreen(
           api: widget.api,
           token: widget.token,
@@ -195,7 +219,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           companyName: widget.company.name,
           onSignedOut: widget.onSignOut,
         );
-      case 5:
+      case 6:
         return _setupPage();
       default:
         return HomeDashboard(
@@ -218,10 +242,12 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
                   _openSales('invoices');
                 case 'receipts':
                   _openSales('receipts');
-                case 'reports':
+                case 'purchase':
                   _section = 4;
-                case 'journal':
+                case 'reports':
                   _section = 5;
+                case 'journal':
+                  _section = 6;
                   _setup = 'Adjustments';
                 case 'parties':
                   _section = 2;
@@ -303,6 +329,9 @@ class _TopBar extends StatelessWidget {
     required this.company,
     required this.username,
     required this.page,
+    required this.scope,
+    required this.options,
+    required this.onScope,
     required this.onCompanies,
     required this.onSignOut,
     required this.onConnection,
@@ -311,6 +340,9 @@ class _TopBar extends StatelessWidget {
   final CompanyAccess company;
   final String username;
   final String page;
+  final WorkScope? scope;
+  final List<WorkScope> options;
+  final ValueChanged<WorkScope>? onScope;
   final VoidCallback onCompanies;
   final VoidCallback onSignOut;
   final VoidCallback onConnection;
@@ -341,6 +373,31 @@ class _TopBar extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (scope != null) ...[
+            const SizedBox(width: 12),
+            PopupMenuButton<String>(
+              key: const Key('vertical-selector'),
+              tooltip: 'Business vertical',
+              onSelected: (value) {
+                final choice = options.where((option) => option.key == value);
+                if (choice.isNotEmpty) {
+                  onScope?.call(choice.first);
+                }
+              },
+              itemBuilder: (context) => [
+                for (final option in options)
+                  PopupMenuItem(
+                    key: Key('vertical-option-${option.key}'),
+                    value: option.key,
+                    child: Text(option.label),
+                  ),
+              ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Text(scope!.label),
+              ),
+            ),
+          ],
           const Spacer(),
           Flexible(
             child: Text(

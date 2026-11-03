@@ -1038,6 +1038,9 @@ fn validate_classification(account_type: &str, category: &str) -> Result<(), Led
             | ("expense", "cost_of_sales")
             | ("expense", "operating_expense")
             | ("expense", "other_expense")
+            | ("expense", "finance_cost")
+            | ("expense", "income_tax")
+            | ("asset", "inventory")
     );
     if valid {
         Ok(())
@@ -1173,6 +1176,12 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                     "This idempotency key was already used for a different request.",
                 );
             }
+            if constraint.contains("supplier_number") {
+                return LedgerError::Conflict(
+                    "duplicate_supplier_document",
+                    "This supplier already has a posted bill with that supplier invoice number.",
+                );
+            }
             return LedgerError::Conflict("already_exists", "That record already exists.");
         }
         return match database.message() {
@@ -1279,6 +1288,47 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             "reversal_reason_required" | "accounting_date_required" => LedgerError::Validation(
                 "reversal_incomplete",
                 "A reversal needs a reason and an accounting date.",
+            ),
+            "opening_double_count" => LedgerError::Conflict(
+                "opening_double_count",
+                "This control account already has either a party opening or an account opening. Reverse that opening before posting the other kind.",
+            ),
+            "supplier_credit_required" => LedgerError::Conflict(
+                "supplier_credit_required",
+                "A posted supplier bill or expense cannot be edited or reversed. Cancel the draft, or reverse the payment.",
+            ),
+            "payable_required" | "employee_payable_required" => LedgerError::Validation(
+                "payable_required",
+                "Map the accounts payable or employee reimbursement control account before posting.",
+            ),
+            "not_supplier" => LedgerError::Validation("not_supplier", "Choose an active supplier."),
+            "purchase_account" => LedgerError::Validation(
+                "purchase_account",
+                "The line account must match its classification: an expense account, an inventory asset, or a non-cash asset.",
+            ),
+            "input_vat_required" | "input_vat_account" => LedgerError::Validation(
+                "input_vat_required",
+                "Recoverable input VAT needs an input VAT asset account on the tax code.",
+            ),
+            "bill_not_draft" | "bill_post_required" => LedgerError::Conflict(
+                "bill_not_draft",
+                "Only a draft supplier bill can be changed or posted.",
+            ),
+            "expense_not_draft" | "expense_post_required" => LedgerError::Conflict(
+                "expense_not_draft",
+                "Only a draft expense can be changed or posted.",
+            ),
+            "payment_locked" | "payment_reversed" => LedgerError::Conflict(
+                "payment_reversed",
+                "This supplier payment can no longer be changed.",
+            ),
+            "payment_role" => LedgerError::Validation(
+                "payment_role",
+                "Choose accounts payable or employee reimbursements.",
+            ),
+            "opening_kind" => LedgerError::Validation(
+                "opening_kind",
+                "A party opening is either receivable or payable.",
             ),
             "credit_note_required" => LedgerError::Conflict(
                 "credit_note_required",
