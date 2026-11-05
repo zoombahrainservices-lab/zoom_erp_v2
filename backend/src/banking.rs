@@ -327,9 +327,7 @@ pub fn preview_csv(
 }
 
 fn normalize_date(value: &str, format: DateFormat) -> Result<String, String> {
-    let parts: Vec<&str> = value
-        .split(['/', '-'])
-        .collect();
+    let parts: Vec<&str> = value.split(['/', '-']).collect();
     if parts.len() != 3 {
         return Err("booking_date".to_owned());
     }

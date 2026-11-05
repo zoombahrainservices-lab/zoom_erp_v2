@@ -522,8 +522,9 @@ pub(super) async fn load_invoice(
         .map_err(ledger::database)?
         .ok_or(LedgerError::NotFound)?;
     let lines = load_lines(conn, INVOICE_LINES, invoice_id).await?;
-    let (outstanding, allocated_receipts, applied_credits) = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT CASE WHEN $2 = 'issued' THEN (
+    let (outstanding, allocated_receipts, applied_credits) =
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT CASE WHEN $2 = 'issued' THEN (
                     $3::numeric
                     - COALESCE((SELECT SUM(amount) FROM receipt_allocations
                                 WHERE invoice_id = $1 AND release_date IS NULL), 0)
@@ -538,13 +539,13 @@ pub(super) async fn load_invoice(
                     SELECT SUM(amount) FROM customer_credit_allocations
                     WHERE invoice_id = $1 AND release_date IS NULL
                 ), 0)::text ELSE '0.000' END",
-    )
-    .bind(invoice_id)
-    .bind(&header.state)
-    .bind(&header.total)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(ledger::database)?;
+        )
+        .bind(invoice_id)
+        .bind(&header.state)
+        .bind(&header.total)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(ledger::database)?;
     let receipts = load_linked_receipts(conn, invoice_id).await?;
     let corrections = load_linked_corrections(conn, invoice_id).await?;
     Ok(header.into_invoice(
@@ -1610,6 +1611,7 @@ struct InvoiceHeader {
 }
 
 impl InvoiceHeader {
+    #[allow(clippy::too_many_arguments)]
     fn into_invoice(
         self,
         lines: Vec<DocumentLine>,

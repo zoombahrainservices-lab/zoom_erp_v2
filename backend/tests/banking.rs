@@ -325,8 +325,18 @@ async fn banking_registers_transfers_statements_and_reconciliation() {
     let listed_row = &listed_transfers["transfers"][0];
     assert_eq!(listed_row["amount"], "2.000");
     assert_eq!(listed_row["settlement"], "settled");
-    assert!(listed_row["source_name"].as_str().unwrap().contains("Operating"));
-    assert!(listed_row["destination_name"].as_str().unwrap().contains("1120"));
+    assert!(
+        listed_row["source_name"]
+            .as_str()
+            .unwrap()
+            .contains("Operating")
+    );
+    assert!(
+        listed_row["destination_name"]
+            .as_str()
+            .unwrap()
+            .contains("1120")
+    );
     let classified = bank_book(&app, &admin, company, &bank_a_id).await;
     let out_label = classified["lines"]
         .as_array()
@@ -363,7 +373,11 @@ async fn banking_registers_transfers_statements_and_reconciliation() {
     )
     .await;
     assert_eq!(duplicate.0, StatusCode::CONFLICT, "{}", duplicate.1);
-    assert!(duplicate.1.contains("transfer_candidate"), "{}", duplicate.1);
+    assert!(
+        duplicate.1.contains("transfer_candidate"),
+        "{}",
+        duplicate.1
+    );
     let profit_before_chain = profit(&migrator, company).await;
     let receipts_before = source_count(&migrator, company, "customer_receipt").await;
     let payments_before = source_count(&migrator, company, "supplier_payment").await;

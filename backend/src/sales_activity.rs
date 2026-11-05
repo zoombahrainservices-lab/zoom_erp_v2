@@ -32,7 +32,9 @@ pub async fn activity_page(
     };
     let document_type = allowed(
         filter.document_type,
-        &["invoice", "receipt", "credit", "charge", "refund", "opening"],
+        &[
+            "invoice", "receipt", "credit", "charge", "refund", "opening",
+        ],
         "document_type",
         "Choose a document type from the list.",
     )?;
@@ -95,19 +97,20 @@ pub async fn activity_page(
     } else {
         None
     };
-    let summary = summary(pool, company_id, filter.organization_id, &as_of, filter.vertical).await?;
-    let reconciliation = match super::reports::reconciliation(
+    let summary = summary(
         pool,
         company_id,
+        filter.organization_id,
         &as_of,
         filter.vertical,
     )
-    .await
-    {
-        Ok(report) => Some(report),
-        Err(LedgerError::Validation(code, _)) if code == "receivable_required" => None,
-        Err(error) => return Err(error),
-    };
+    .await?;
+    let reconciliation =
+        match super::reports::reconciliation(pool, company_id, &as_of, filter.vertical).await {
+            Ok(report) => Some(report),
+            Err(LedgerError::Validation("receivable_required", _)) => None,
+            Err(error) => return Err(error),
+        };
     Ok(ActivityPage {
         rows: rows.into_iter().map(ActivitySql::into_row).collect(),
         next_cursor,
@@ -268,9 +271,9 @@ fn clean_query(value: Option<&str>) -> Result<Option<String>, LedgerError> {
     Ok(Some(value.to_owned()))
 }
 
-fn decode_cursor(
-    cursor: Option<&str>,
-) -> Result<(Option<String>, Option<String>, Option<Uuid>), LedgerError> {
+type CursorParts = (Option<String>, Option<String>, Option<Uuid>);
+
+fn decode_cursor(cursor: Option<&str>) -> Result<CursorParts, LedgerError> {
     let Some(cursor) = cursor else {
         return Ok((None, None, None));
     };
