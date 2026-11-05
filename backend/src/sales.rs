@@ -30,6 +30,8 @@ pub struct LineInput {
 #[derive(Debug, Clone)]
 pub struct DocumentInput {
     pub vertical_id: Option<Uuid>,
+    pub group_numbering: bool,
+    pub vertical_code: Option<String>,
     pub organization_id: Uuid,
     pub contact_id: Option<Uuid>,
     pub document_date: String,
@@ -180,6 +182,7 @@ pub struct Invoice {
     pub details_frozen: bool,
     pub journal_id: Option<Uuid>,
     pub journal_number: Option<i64>,
+    pub journal_reference: Option<String>,
     pub lines: Vec<DocumentLine>,
 }
 
@@ -284,6 +287,7 @@ pub struct AllocationInput {
 #[derive(Debug, Clone)]
 pub struct ReceiptInput {
     pub vertical_id: Option<Uuid>,
+    pub group_numbering: bool,
     pub organization_id: Uuid,
     pub receipt_date: String,
     pub cash_account_id: Uuid,
@@ -611,8 +615,10 @@ pub async fn create_quotation(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
-    input: DocumentInput,
+    session: &[u8],
+    mut input: DocumentInput,
 ) -> Result<Quotation, LedgerError> {
+    apply_document_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let id = insert_quotation(&mut tx, company_id, actor, &input).await?;
     let quotation = load_quotation(&mut tx, company_id, id).await?;
@@ -623,10 +629,13 @@ pub async fn create_quotation(
 pub async fn update_quotation(
     pool: &PgPool,
     company_id: Uuid,
+    _actor: Uuid,
+    session: &[u8],
     quotation_id: Uuid,
     version: i64,
-    input: DocumentInput,
+    mut input: DocumentInput,
 ) -> Result<Quotation, LedgerError> {
+    apply_document_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let header = commercial_header(&mut tx, company_id, &input, false).await?;
     let prepared = prepare_lines(&mut tx, company_id, &input.lines, false).await?;
@@ -635,7 +644,8 @@ pub async fn update_quotation(
          SET organization_id = $4, contact_id = $5, quotation_date = $6::date, valid_until = $7::date,
              reference = $8, description = $9, operation_reference = $10,
              subtotal = $11::numeric, discount_total = $12::numeric, tax_total = $13::numeric,
-             total = $14::numeric, version = version + 1, updated_at = now()
+             total = $14::numeric, vertical_id = $15, group_numbering = $16,
+             version = version + 1, updated_at = now()
          WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
     )
     .bind(quotation_id)
@@ -652,6 +662,8 @@ pub async fn update_quotation(
     .bind(format_money(prepared.1.discount))
     .bind(format_money(prepared.1.tax))
     .bind(format_money(prepared.1.total))
+    .bind(input.vertical_id)
+    .bind(input.group_numbering)
     .execute(&mut *tx)
     .await
     .map_err(ledger::database)?;
@@ -667,14 +679,23 @@ pub async fn update_quotation(
 pub async fn issue_quotation(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     quotation_id: Uuid,
     version: i64,
     key: &str,
 ) -> Result<Quotation, LedgerError> {
     ledger::validate_key(key)?;
+    prepare_document_series(
+        pool,
+        company_id,
+        actor,
+        quotation_id,
+        "sales_quotations",
+        &["QTN"],
+    )
+    .await?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT quotation_id FROM issue_sales_quotation($1, $2, $3, $4, $5)",
+        "SELECT quotation_id FROM issue_sales_quotation_as_session($1, $2, $3, $4, $5)",
     )
     .bind(company_id)
     .bind(quotation_id)
@@ -778,7 +799,7 @@ pub async fn cancel_quotation(
 pub async fn convert_quotation(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     quotation_id: Uuid,
     key: &str,
     invoice_date: &str,
@@ -795,7 +816,7 @@ pub async fn convert_quotation(
         ));
     }
     let invoice_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT invoice_id FROM convert_sales_quotation($1, $2, $3, $4, $5::date, $6::date, $7)",
+        "SELECT invoice_id FROM convert_sales_quotation_as_session($1, $2, $3, $4, $5::date, $6::date, $7)",
     )
     .bind(company_id)
     .bind(quotation_id)
@@ -916,8 +937,10 @@ pub async fn create_invoice(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
-    input: DocumentInput,
+    session: &[u8],
+    mut input: DocumentInput,
 ) -> Result<Invoice, LedgerError> {
+    apply_document_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let id = insert_invoice(&mut tx, company_id, actor, None, &input).await?;
     let today = current_date(pool).await?;
@@ -929,10 +952,13 @@ pub async fn create_invoice(
 pub async fn update_invoice(
     pool: &PgPool,
     company_id: Uuid,
+    _actor: Uuid,
+    session: &[u8],
     invoice_id: Uuid,
     version: i64,
-    input: DocumentInput,
+    mut input: DocumentInput,
 ) -> Result<Invoice, LedgerError> {
+    apply_document_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let header = commercial_header(&mut tx, company_id, &input, true).await?;
     let prepared = prepare_lines(&mut tx, company_id, &input.lines, true).await?;
@@ -941,7 +967,8 @@ pub async fn update_invoice(
          SET organization_id = $4, contact_id = $5, invoice_date = $6::date, due_date = $7::date,
              reference = $8, description = $9, operation_reference = $10,
              subtotal = $11::numeric, discount_total = $12::numeric, tax_total = $13::numeric,
-             total = $14::numeric, version = version + 1, updated_at = now()
+             total = $14::numeric, vertical_id = $15, group_numbering = $16,
+             version = version + 1, updated_at = now()
          WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
     )
     .bind(invoice_id)
@@ -958,6 +985,8 @@ pub async fn update_invoice(
     .bind(format_money(prepared.1.discount))
     .bind(format_money(prepared.1.tax))
     .bind(format_money(prepared.1.total))
+    .bind(input.vertical_id)
+    .bind(input.group_numbering)
     .execute(&mut *tx)
     .await
     .map_err(ledger::database)?;
@@ -974,22 +1003,87 @@ pub async fn update_invoice(
 pub async fn issue_invoice(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     invoice_id: Uuid,
     version: i64,
     key: &str,
 ) -> Result<Invoice, LedgerError> {
     ledger::validate_key(key)?;
-    sqlx::query_scalar::<_, Uuid>("SELECT invoice_id FROM issue_sales_invoice($1, $2, $3, $4, $5)")
-        .bind(company_id)
-        .bind(invoice_id)
-        .bind(actor)
-        .bind(key)
-        .bind(version)
-        .fetch_one(pool)
-        .await
-        .map_err(ledger::database)?;
+    prepare_document_series(
+        pool,
+        company_id,
+        actor,
+        invoice_id,
+        "sales_invoices",
+        &["INV", "JNL"],
+    )
+    .await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT invoice_id FROM issue_sales_invoice_as_session($1, $2, $3, $4, $5)",
+    )
+    .bind(company_id)
+    .bind(invoice_id)
+    .bind(actor)
+    .bind(key)
+    .bind(version)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
     invoice(pool, company_id, invoice_id).await
+}
+
+async fn apply_document_company(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &[u8],
+    input: &mut DocumentInput,
+) -> Result<(), LedgerError> {
+    let (vertical_id, group_numbering) = crate::numbering::apply_company(
+        pool,
+        company_id,
+        actor,
+        input.group_numbering,
+        input.vertical_id,
+        input.vertical_code.as_deref(),
+    )
+    .await?;
+    input.vertical_id = vertical_id;
+    input.group_numbering = group_numbering;
+    Ok(())
+}
+
+async fn prepare_document_series(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &[u8],
+    document_id: Uuid,
+    table: &str,
+    document_types: &[&str],
+) -> Result<(), LedgerError> {
+    let row = match table {
+        "sales_quotations" => {
+            sqlx::query_as::<_, (Option<Uuid>, bool)>(
+                "SELECT vertical_id, group_numbering FROM sales_quotations WHERE id = $1 AND company_id = $2",
+            )
+            .bind(document_id)
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+        }
+        _ => {
+            sqlx::query_as::<_, (Option<Uuid>, bool)>(
+                "SELECT vertical_id, group_numbering FROM sales_invoices WHERE id = $1 AND company_id = $2",
+            )
+            .bind(document_id)
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+        }
+    }
+    .map_err(ledger::database)?
+    .ok_or(LedgerError::NotFound)?;
+    crate::numbering::ensure_series_if_absent(pool, company_id, actor, row.0, row.1, document_types)
+        .await
 }
 
 pub async fn cancel_invoice(
@@ -1123,7 +1217,7 @@ pub async fn receipt(
 pub async fn post_receipt(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     key: &str,
     input: ReceiptInput,
 ) -> Result<Receipt, LedgerError> {
@@ -1134,7 +1228,12 @@ pub async fn post_receipt(
     let description = limited(&input.description, 200, "description")?;
     let payload = allocation_payload(&input.allocations)?;
     let receipt_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT receipt_id FROM post_customer_receipt_in_vertical($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10::jsonb, $11)",
+        "SELECT posted.receipt_id
+         FROM (SELECT set_config('zoom.group_numbering', CASE WHEN $12 THEN 'explicit' ELSE '' END, true) AS configured) AS context
+         CROSS JOIN LATERAL (
+            SELECT receipt_id FROM post_customer_receipt_in_vertical_as_session($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10::jsonb, $11)
+            WHERE context.configured IS NOT NULL
+         ) AS posted",
     )
     .bind(company_id)
     .bind(actor)
@@ -1147,6 +1246,7 @@ pub async fn post_receipt(
     .bind(description)
     .bind(payload)
     .bind(input.vertical_id)
+    .bind(input.group_numbering)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -1156,7 +1256,7 @@ pub async fn post_receipt(
 pub async fn allocate_receipt(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     receipt_id: Uuid,
     key: &str,
     allocation_date: &str,
@@ -1166,7 +1266,7 @@ pub async fn allocate_receipt(
     let allocation_date = ledger::parse_date(allocation_date)?;
     let payload = allocation_payload(&allocations)?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT allocate_customer_receipt($1, $2, $3, $4, $5::date, $6::jsonb)",
+        "SELECT allocate_customer_receipt_as_session($1, $2, $3, $4, $5::date, $6::jsonb)",
     )
     .bind(company_id)
     .bind(receipt_id)
@@ -1183,7 +1283,7 @@ pub async fn allocate_receipt(
 pub async fn reverse_receipt(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     receipt_id: Uuid,
     key: &str,
     reversal_date: &str,
@@ -1193,7 +1293,7 @@ pub async fn reverse_receipt(
     let reversal_date = ledger::parse_date(reversal_date)?;
     let reason = required_text(reason, 200, "reversal_reason")?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT receipt_id FROM reverse_customer_receipt($1, $2, $3, $4, $5::date, $6)",
+        "SELECT receipt_id FROM reverse_customer_receipt_as_session($1, $2, $3, $4, $5::date, $6)",
     )
     .bind(company_id)
     .bind(receipt_id)

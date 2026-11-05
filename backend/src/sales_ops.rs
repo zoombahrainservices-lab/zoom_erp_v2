@@ -190,10 +190,10 @@ pub(super) async fn insert_quotation(
         "INSERT INTO sales_quotations (
             company_id, organization_id, contact_id, quotation_date, valid_until, reference,
             description, operation_reference, subtotal, discount_total, tax_total, total, created_by,
-            vertical_id
+            vertical_id, group_numbering
          ) VALUES (
             $1, $2, $3, $4::date, $5::date, $6, $7, $8, $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13,
-            $14
+            $14, $15
          ) RETURNING id",
     )
     .bind(company_id)
@@ -210,6 +210,7 @@ pub(super) async fn insert_quotation(
     .bind(format_money(totals.total))
     .bind(actor)
     .bind(input.vertical_id)
+    .bind(input.group_numbering)
     .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
@@ -237,10 +238,10 @@ pub(super) async fn insert_invoice(
         "INSERT INTO sales_invoices (
             company_id, organization_id, contact_id, source_quotation_id, invoice_date, due_date,
             reference, description, operation_reference, subtotal, discount_total, tax_total, total, created_by,
-            vertical_id
+            vertical_id, group_numbering
          ) VALUES (
             $1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14,
-            $15
+            $15, $16
          ) RETURNING id",
     )
     .bind(company_id)
@@ -258,6 +259,7 @@ pub(super) async fn insert_invoice(
     .bind(format_money(totals.total))
     .bind(actor)
     .bind(input.vertical_id)
+    .bind(input.group_numbering)
     .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
@@ -271,6 +273,12 @@ pub(super) async fn commercial_header(
     input: &DocumentInput,
     require_due: bool,
 ) -> Result<Header, LedgerError> {
+    if input.group_numbering && input.vertical_id.is_some() {
+        return Err(LedgerError::Validation(
+            "numbering_context_conflict",
+            "A reference belongs to one vertical or to the group, not both.",
+        ));
+    }
     let document_date = ledger::parse_date(&input.document_date)?;
     let secondary_date = match input.secondary_date.as_deref().map(str::trim) {
         Some(value) if !value.is_empty() => Some(ledger::parse_date(value)?),
@@ -1417,7 +1425,7 @@ SELECT i.id, i.vertical_id, v.code AS vertical_code, v.name AS vertical_name, i.
        i.customer_tax_identifier AS snapshot_customer_tax_identifier,
        i.contact_name AS snapshot_contact_name, i.company_legal_name, i.company_address,
        i.company_tax_identifier, i.company_phone, i.company_email, i.journal_id,
-       j.posted_number AS journal_number,
+       j.posted_number AS journal_number, j.business_reference AS journal_reference,
        o.name AS party_name, o.billing_address AS party_address, o.tax_identifier AS party_tax_identifier,
        COALESCE(c.name, '') AS party_contact_name,
        COALESCE(s.legal_name, '') AS live_company_legal_name,
@@ -1484,6 +1492,7 @@ struct InvoiceHeader {
     company_email: String,
     journal_id: Option<Uuid>,
     journal_number: Option<i64>,
+    journal_reference: Option<String>,
     party_name: String,
     party_address: String,
     party_tax_identifier: String,
@@ -1553,6 +1562,7 @@ impl InvoiceHeader {
             details_frozen: frozen,
             journal_id: self.journal_id,
             journal_number: self.journal_number,
+            journal_reference: self.journal_reference,
             lines,
         }
     }

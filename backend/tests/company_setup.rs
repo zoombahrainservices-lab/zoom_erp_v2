@@ -5,12 +5,11 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
-    grant_membership, lazy_pool,
+    Config, PgProbe, VerticalGrant, api_router, create_company, create_user, grant_membership,
+    lazy_pool,
 };
 
 const ADMIN_PASSWORD: &str = "Test-Setup-Admin-1";
@@ -134,6 +133,15 @@ async fn opening_balances_parties_and_sequences_stay_company_scoped() {
     assert_eq!(profile.0, StatusCode::OK, "{}", profile.1);
     assert!(profile.1.contains("Setup Books W.L.L."));
 
+    let events: Uuid = sqlx::query_scalar(
+        "INSERT INTO business_verticals (company_id, code, name)
+         VALUES ($1, 'EVN', 'Zoom Events')
+         RETURNING id",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
     let sequence = call(
         &app,
         "PUT",
@@ -152,19 +160,46 @@ async fn opening_balances_parties_and_sequences_stay_company_scoped() {
     )
     .await;
     assert_eq!(backward.0, StatusCode::CONFLICT);
-    let first_number: String = sqlx::query_scalar("SELECT allocate_document_number($1, 'invoice')")
-        .bind(company)
-        .fetch_one(&runtime)
-        .await
-        .unwrap();
-    let second_number: String =
-        sqlx::query_scalar("SELECT allocate_document_number($1, 'invoice')")
-            .bind(company)
-            .fetch_one(&runtime)
-            .await
-            .unwrap();
-    assert_eq!(first_number, "INV-10");
-    assert_eq!(second_number, "INV-11");
+    let first_number: String = sqlx::query_scalar(
+        "SELECT posted.reference
+         FROM (
+            SELECT set_config('zoom.posting_vertical', $2::text, true) AS vertical_ready,
+                   set_config('zoom.document_date', '2026-01-10', true) AS date_ready,
+                   set_config('zoom.group_numbering', '', true) AS group_ready
+         ) AS context
+         CROSS JOIN LATERAL (
+            SELECT allocate_document_number($1, 'invoice') AS reference
+            WHERE context.vertical_ready IS NOT NULL
+              AND context.date_ready IS NOT NULL
+              AND context.group_ready IS NOT NULL
+         ) AS posted",
+    )
+    .bind(company)
+    .bind(events)
+    .fetch_one(&runtime)
+    .await
+    .unwrap();
+    let second_number: String = sqlx::query_scalar(
+        "SELECT posted.reference
+         FROM (
+            SELECT set_config('zoom.posting_vertical', $2::text, true) AS vertical_ready,
+                   set_config('zoom.document_date', '2027-01-10', true) AS date_ready,
+                   set_config('zoom.group_numbering', '', true) AS group_ready
+         ) AS context
+         CROSS JOIN LATERAL (
+            SELECT allocate_document_number($1, 'invoice') AS reference
+            WHERE context.vertical_ready IS NOT NULL
+              AND context.date_ready IS NOT NULL
+              AND context.group_ready IS NOT NULL
+         ) AS posted",
+    )
+    .bind(company)
+    .bind(events)
+    .fetch_one(&runtime)
+    .await
+    .unwrap();
+    assert_eq!(first_number, "ZGC-EVN-INV-2026-000010");
+    assert_eq!(second_number, "ZGC-EVN-INV-2027-000011");
 
     let denied = call(
         &app,
@@ -358,16 +393,15 @@ fn migrator_pool() -> PgPool {
 
 fn app(config: Config) -> axum::Router {
     let pool = lazy_pool(&config);
-    api_router(ApiState {
-        probe: Arc::new(PgProbe::new(
-            pool.clone(),
+    api_router(zoom_accounting_backend::isolated_api_state(
+        pool.clone(),
+        config.auth,
+        Arc::new(PgProbe::new(
+            pool,
             config.query_timeout,
             config.database.password().to_owned(),
         )),
-        pool,
-        auth: config.auth,
-        hashes: Arc::new(Semaphore::new(2)),
-    })
+    ))
 }
 
 async fn reset(pool: &PgPool) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'verticals.dart';
 
 class PartiesScreen extends StatefulWidget {
   const PartiesScreen({
@@ -35,6 +36,7 @@ class _PartiesScreenState extends State<PartiesScreen> {
   List<Map<String, dynamic>> _parties = const [];
   var _customer = true;
   var _supplier = false;
+  late String _companyCode;
   String? _contactPartyId;
   var _adding = false;
   var _addingContact = false;
@@ -46,6 +48,7 @@ class _PartiesScreenState extends State<PartiesScreen> {
   @override
   void initState() {
     super.initState();
+    _companyCode = verticalForCompany(widget.companyName).code;
     _load();
   }
 
@@ -102,6 +105,8 @@ class _PartiesScreenState extends State<PartiesScreen> {
         'tax_identifier': _tax.text.trim(),
         'phone': _phone.text.trim(),
         'email': _email.text.trim(),
+        'vertical_code': _companyCode == 'ZGC' ? '' : _companyCode,
+        'group_context': _companyCode == 'ZGC',
       });
       if (!mounted) {
         return;
@@ -191,6 +196,28 @@ class _PartiesScreenState extends State<PartiesScreen> {
             child: Text(_adding ? 'Close' : 'Add party'),
           ),
           if (_adding) ...[
+            DropdownButtonFormField<String>(
+              key: ValueKey('party-page-company-$_companyCode'),
+              initialValue: _companyCode,
+              isExpanded: true,
+              menuMaxHeight: 280,
+              decoration: const InputDecoration(labelText: 'Company'),
+              items: [
+                for (final company in tradingVerticals)
+                  DropdownMenuItem(
+                    value: company.code,
+                    child: Text(company.name),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) {
+                      if (value == null) {
+                        return;
+                      }
+                      setState(() => _companyCode = value);
+                    },
+            ),
             TextField(
               controller: _name,
               enabled: !_busy,

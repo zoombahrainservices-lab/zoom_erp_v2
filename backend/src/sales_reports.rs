@@ -287,14 +287,47 @@ pub async fn reconciliation(
     )
     .await?;
     let control_amount = parse_money(&control_balance);
-    let subledger = invoices + openings - receipts;
+    let credits = money_query(
+        pool,
+        "SELECT COALESCE(SUM(total), 0)::text FROM customer_corrections
+         WHERE company_id = $1 AND kind = 'credit' AND correction_date <= $2::date
+           AND (reversal_date IS NULL OR reversal_date > $2::date)
+           AND ($3::uuid[] IS NULL OR vertical_id = ANY($3::uuid[]) OR ($4::boolean AND vertical_id IS NULL))",
+        company_id,
+        &as_of,
+        filter,
+    )
+    .await?;
+    let charges = money_query(
+        pool,
+        "SELECT COALESCE(SUM(total), 0)::text FROM customer_corrections
+         WHERE company_id = $1 AND kind = 'additional_charge' AND correction_date <= $2::date
+           AND (reversal_date IS NULL OR reversal_date > $2::date)
+           AND ($3::uuid[] IS NULL OR vertical_id = ANY($3::uuid[]) OR ($4::boolean AND vertical_id IS NULL))",
+        company_id,
+        &as_of,
+        filter,
+    )
+    .await?;
+    let refunds = money_query(
+        pool,
+        "SELECT COALESCE(SUM(amount), 0)::text FROM customer_refunds
+         WHERE company_id = $1 AND refund_date <= $2::date
+           AND (reversal_date IS NULL OR reversal_date > $2::date)
+           AND ($3::uuid[] IS NULL OR vertical_id = ANY($3::uuid[]) OR ($4::boolean AND vertical_id IS NULL))",
+        company_id,
+        &as_of,
+        filter,
+    )
+    .await?;
+    let subledger = invoices + openings + charges + refunds - receipts - credits;
     Ok(Reconciliation {
         as_of,
         control_account_id: control,
         control_balance: format_bhd(control_amount),
         customer_subledger_total: format_bhd(subledger),
         unassigned_balance: format_bhd(control_amount - subledger),
-        note: "The unassigned difference is receivables activity that is not a customer invoice, a party opening, or a customer receipt. An account-level opening has no customer and stays in this difference. A party opening is in the customer subledger and cannot be posted while that account-level opening is still posted.".to_owned(),
+        note: "The unassigned difference is receivables activity that is not a customer invoice, credit note, additional charge, refund, party opening, or customer receipt. An account-level opening has no customer and stays in this difference.".to_owned(),
         scope: None,
     })
 }
@@ -348,6 +381,45 @@ async fn load_activity(
         "SELECT COALESCE(SUM(amount), 0)::text FROM customer_receipts
          WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
            AND receipt_date < $2::date
+           AND (reversal_date IS NULL OR reversal_date >= $2::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+    )
+    .await?;
+    let opening_credits = filtered_sum(
+        pool,
+        company_id,
+        organization_id,
+        from,
+        filter,
+        "SELECT COALESCE(SUM(total), 0)::text FROM customer_corrections
+         WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
+           AND kind = 'credit' AND correction_date < $2::date
+           AND (reversal_date IS NULL OR reversal_date >= $2::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+    )
+    .await?;
+    let opening_charges = filtered_sum(
+        pool,
+        company_id,
+        organization_id,
+        from,
+        filter,
+        "SELECT COALESCE(SUM(total), 0)::text FROM customer_corrections
+         WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
+           AND kind = 'additional_charge' AND correction_date < $2::date
+           AND (reversal_date IS NULL OR reversal_date >= $2::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+    )
+    .await?;
+    let opening_refunds = filtered_sum(
+        pool,
+        company_id,
+        organization_id,
+        from,
+        filter,
+        "SELECT COALESCE(SUM(amount), 0)::text FROM customer_refunds
+         WHERE company_id = $1 AND ($3::uuid IS NULL OR organization_id = $3)
+           AND refund_date < $2::date
            AND (reversal_date IS NULL OR reversal_date >= $2::date)
            AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
     )
@@ -518,8 +590,140 @@ async fn load_activity(
             ))
     });
     let outstanding = outstanding_rows(pool, company_id, organization_id, to, filter).await?;
+    let credits = sqlx::query_as::<_, (Uuid, String, String, String, Uuid, String)>(
+        "SELECT id, document_number, correction_date::text, total::text, journal_id, kind
+         FROM customer_corrections
+         WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
+           AND correction_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(from)
+    .bind(to)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, total, journal_id, kind) in credits {
+        let credit = kind == "credit";
+        activity.push(Activity {
+            line_date: date,
+            kind: if credit {
+                "credit_note"
+            } else {
+                "additional_charge"
+            },
+            document_id: id,
+            document_number: number,
+            description: if credit {
+                "Customer credit note".to_owned()
+            } else {
+                "Customer additional charge".to_owned()
+            },
+            debit: if credit {
+                Decimal::ZERO
+            } else {
+                parse_money(&total)
+            },
+            credit: if credit {
+                parse_money(&total)
+            } else {
+                Decimal::ZERO
+            },
+            journal_id: Some(journal_id),
+        });
+    }
+    let credit_reversals = sqlx::query_as::<_, (Uuid, String, String, String, Uuid, String)>(
+        "SELECT id, document_number, reversal_date::text, total::text, reversal_journal_id, kind
+         FROM customer_corrections
+         WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
+           AND reversal_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(from)
+    .bind(to)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, total, journal_id, kind) in credit_reversals {
+        let credit = kind == "credit";
+        activity.push(Activity {
+            line_date: date,
+            kind: if credit {
+                "credit_note_reversal"
+            } else {
+                "additional_charge_reversal"
+            },
+            document_id: id,
+            document_number: number,
+            description: if credit {
+                "Customer credit note reversed".to_owned()
+            } else {
+                "Customer additional charge reversed".to_owned()
+            },
+            debit: if credit {
+                parse_money(&total)
+            } else {
+                Decimal::ZERO
+            },
+            credit: if credit {
+                Decimal::ZERO
+            } else {
+                parse_money(&total)
+            },
+            journal_id: Some(journal_id),
+        });
+    }
+    let refunds = sqlx::query_as::<_, (Uuid, String, String, String, Uuid)>(
+        "SELECT id, document_number, refund_date::text, amount::text, journal_id
+         FROM customer_refunds
+         WHERE company_id = $1 AND ($4::uuid IS NULL OR organization_id = $4)
+           AND refund_date BETWEEN $2::date AND $3::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(from)
+    .bind(to)
+    .bind(organization_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, amount, journal_id) in refunds {
+        activity.push(Activity {
+            line_date: date,
+            kind: "refund",
+            document_id: id,
+            document_number: number,
+            description: "Customer refund".to_owned(),
+            debit: parse_money(&amount),
+            credit: Decimal::ZERO,
+            journal_id: Some(journal_id),
+        });
+    }
+    activity.sort_by(|left, right| {
+        (
+            left.line_date.as_str(),
+            kind_rank(left.kind),
+            left.document_id,
+        )
+            .cmp(&(
+                right.line_date.as_str(),
+                kind_rank(right.kind),
+                right.document_id,
+            ))
+    });
     Ok((
-        opening_invoices + opening_party - opening_receipts,
+        opening_invoices + opening_party + opening_charges + opening_refunds
+            - opening_receipts
+            - opening_credits,
         activity,
         outstanding,
     ))
@@ -534,11 +738,7 @@ async fn outstanding_rows(
 ) -> Result<Vec<((Uuid, String, String, String, String), Decimal)>, LedgerError> {
     let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
         "SELECT i.id, COALESCE(i.document_number, ''), i.invoice_date::text, i.due_date::text, i.total::text,
-                (i.total - COALESCE((
-                    SELECT SUM(a.amount) FROM receipt_allocations a
-                    WHERE a.invoice_id = i.id AND a.allocation_date <= $2::date
-                      AND (a.release_date IS NULL OR a.release_date > $2::date)
-                ), 0))::text
+                invoice_open_as_of(i.id, $2::date)::text
          FROM sales_invoices i
          WHERE i.company_id = $1 AND ($3::uuid IS NULL OR i.organization_id = $3)
            AND i.state = 'issued' AND i.invoice_date <= $2::date
@@ -606,11 +806,7 @@ async fn aging_rows(
         "SELECT i.organization_id,
                 CASE WHEN i.customer_name = '' THEN o.name ELSE i.customer_name END,
                 i.id, COALESCE(i.document_number, ''), i.invoice_date::text, i.due_date::text, i.total::text,
-                (i.total - COALESCE((
-                    SELECT SUM(a.amount) FROM receipt_allocations a
-                    WHERE a.invoice_id = i.id AND a.allocation_date <= $2::date
-                      AND (a.release_date IS NULL OR a.release_date > $2::date)
-                ), 0))::text
+                invoice_open_as_of(i.id, $2::date)::text
          FROM sales_invoices i
          INNER JOIN organizations o ON o.id = i.organization_id
          WHERE i.company_id = $1 AND ($3::uuid IS NULL OR i.organization_id = $3)
@@ -728,6 +924,12 @@ async fn unallocated(
         "SELECT COALESCE(SUM(r.amount - COALESCE((
                 SELECT SUM(a.amount) FROM receipt_allocations a
                 WHERE a.receipt_id = r.id AND a.allocation_date <= $2::date
+                  AND (a.release_date IS NULL OR a.release_date > $2::date)
+            ), 0) - COALESCE((
+                SELECT SUM(a.amount) FROM customer_refund_applications a
+                JOIN customer_refunds f ON f.id = a.refund_id
+                WHERE a.receipt_id = r.id AND f.refund_date <= $2::date
+                  AND (f.reversal_date IS NULL OR f.reversal_date > $2::date)
                   AND (a.release_date IS NULL OR a.release_date > $2::date)
             ), 0)), 0)::text
          FROM customer_receipts r
@@ -956,10 +1158,15 @@ fn kind_rank(kind: &str) -> u8 {
     match kind {
         "opening" => 0,
         "invoice" => 1,
-        "receipt" => 2,
-        "receipt_reversal" => 3,
-        "opening_reversal" => 4,
-        _ => 9,
+        "additional_charge" => 2,
+        "credit_note" => 3,
+        "receipt" => 4,
+        "refund" => 5,
+        "receipt_reversal" => 6,
+        "credit_note_reversal" => 7,
+        "additional_charge_reversal" => 8,
+        "opening_reversal" => 9,
+        _ => 10,
     }
 }
 

@@ -8,6 +8,7 @@ import 'connection_screen.dart';
 import 'ledger_api.dart';
 import 'work_context.dart';
 import 'workspace.dart';
+import 'zoom_design.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -28,6 +29,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _username = TextEditingController();
   final _password = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _setup = false;
   late final ContextPreferences _preferences =
       widget.preferences ?? MemoryContextPreferences();
   String? _token;
@@ -40,16 +43,32 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _administers = false;
   bool _busy = false;
   String? _error;
+  final _unsaved = UnsavedWork();
 
   /// Increases whenever the session or company changes, so a response that
   /// arrives for an earlier context is dropped.
   int _generation = 0;
 
   @override
+  void initState() {
+    super.initState();
+    _lookForSetup();
+  }
+
+  @override
   void dispose() {
     _username.dispose();
     _password.dispose();
+    _confirm.dispose();
     super.dispose();
+  }
+
+  Future<void> _lookForSetup() async {
+    final needed = await widget.authApi.setupNeeded();
+    if (!mounted || _token != null) {
+      return;
+    }
+    setState(() => _setup = needed);
   }
 
   AdminApi get _adminApi =>
@@ -57,6 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _clearSession(String? message) {
     _password.clear();
+    _unsaved.clear();
     setState(() {
       _generation += 1;
       _token = null;
@@ -70,6 +90,49 @@ class _HomeScreenState extends State<HomeScreen> {
       _busy = false;
       _error = message;
     });
+  }
+
+  Future<void> _createAdministrator() async {
+    if (_busy) {
+      return;
+    }
+    final username = _username.text.trim();
+    final password = _password.text;
+    if (password != _confirm.text) {
+      setState(() => _error = 'The passwords did not match.');
+      return;
+    }
+    if (password.length < 12 || password.length > 128) {
+      setState(() => _error = 'Passwords must be 12 to 128 characters.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.authApi.createAdministrator(username, password);
+      if (!mounted) {
+        return;
+      }
+      _confirm.clear();
+      setState(() {
+        _setup = false;
+        _busy = false;
+      });
+      await _login();
+    } on AuthException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+        if (error.message.contains('Sign in instead')) {
+          _setup = false;
+        }
+      });
+    }
   }
 
   Future<void> _login() async {
@@ -183,9 +246,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _changeScope(WorkScope scope) {
+  Future<void> _changeScope(WorkScope scope) async {
     final company = _selected;
     if (company == null) {
+      return;
+    }
+    if (!await confirmLeaveUnsaved(context, _unsaved) || !mounted) {
       return;
     }
     setState(() {
@@ -205,7 +271,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _preferences.write(username, choice);
   }
 
-  void _backToCompanies() {
+  Future<void> _backToCompanies() async {
+    if (!await confirmLeaveUnsaved(context, _unsaved) || !mounted) {
+      return;
+    }
     setState(() {
       _generation += 1;
       _selected = null;
@@ -217,6 +286,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _signOut() async {
     final token = _token;
     if (_busy) {
+      return;
+    }
+    if (!await confirmLeaveUnsaved(context, _unsaved) || !mounted) {
       return;
     }
     setState(() => _busy = true);
@@ -290,19 +362,22 @@ class _HomeScreenState extends State<HomeScreen> {
     final token = _token;
     final Widget page;
     if (selected != null && access != null && scope != null && token != null) {
-      page = AccountingWorkspace(
-        company: selected,
-        username: _usernameValue ?? '',
-        api: _ledgerApi(),
-        token: token,
-        access: access,
-        scope: scope,
-        onScope: _changeScope,
-        onCompanies: _backToCompanies,
-        onSignOut: _signOut,
-        onConnection: _connectionStatus,
-        onOverview: _companies.length > 1 ? _openOverview : null,
-        onAdministration: _administers ? _openAdministration : null,
+      page = UnsavedWorkScope(
+        work: _unsaved,
+        child: AccountingWorkspace(
+          company: selected,
+          username: _usernameValue ?? '',
+          api: _ledgerApi(),
+          token: token,
+          access: access,
+          scope: scope,
+          onScope: _changeScope,
+          onCompanies: _backToCompanies,
+          onSignOut: _signOut,
+          onConnection: _connectionStatus,
+          onOverview: _companies.length > 1 ? _openOverview : null,
+          onAdministration: _administers ? _openAdministration : null,
+        ),
       );
     } else if (token != null) {
       page = _CompanyListPage(
@@ -317,6 +392,16 @@ class _HomeScreenState extends State<HomeScreen> {
         onOverview: _companies.isEmpty ? null : _openOverview,
         onAdministration: _administers ? _openAdministration : null,
       );
+    } else if (_setup) {
+      page = _SetupPage(
+        username: _username,
+        password: _password,
+        confirm: _confirm,
+        busy: _busy,
+        error: _error,
+        onSubmit: _createAdministrator,
+        onConnection: _connectionStatus,
+      );
     } else {
       page = _LoginPage(
         username: _username,
@@ -328,6 +413,87 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     return page;
+  }
+}
+
+class _SetupPage extends StatelessWidget {
+  const _SetupPage({
+    required this.username,
+    required this.password,
+    required this.confirm,
+    required this.busy,
+    required this.error,
+    required this.onSubmit,
+    required this.onConnection,
+  });
+
+  final TextEditingController username;
+  final TextEditingController password;
+  final TextEditingController confirm;
+  final bool busy;
+  final String? error;
+  final VoidCallback onSubmit;
+  final VoidCallback onConnection;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Page(
+      children: [
+        const _Title('Create the administrator'),
+        const SizedBox(height: 8),
+        const Text(
+          'This copy already includes Zoom Group of Companies, its businesses, and their logos. The books are empty. You will sign in with this username and password.',
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 28),
+        TextField(
+          key: const Key('setup-username'),
+          controller: username,
+          enabled: !busy,
+          autocorrect: false,
+          decoration: const InputDecoration(labelText: 'Username'),
+          textInputAction: TextInputAction.next,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('setup-password'),
+          controller: password,
+          enabled: !busy,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Password'),
+          textInputAction: TextInputAction.next,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('setup-confirm'),
+          controller: confirm,
+          enabled: !busy,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Confirm password'),
+          onSubmitted: (_) => onSubmit(),
+        ),
+        if (error != null) ...[
+          const SizedBox(height: 16),
+          Text(
+            error!,
+            key: const Key('setup-error'),
+            style: const TextStyle(color: Color(0xFF8A2B2B)),
+          ),
+        ],
+        const SizedBox(height: 24),
+        FilledButton(
+          key: const Key('setup-submit'),
+          onPressed: busy ? null : onSubmit,
+          style: zoomPrimaryButtonStyle(),
+          child: Text(busy ? 'Creating...' : 'Create administrator'),
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: busy ? null : onConnection,
+          child: const Text('Connection status'),
+        ),
+      ],
+    );
   }
 }
 
@@ -388,7 +554,7 @@ class _LoginPage extends StatelessWidget {
         FilledButton(
           key: const Key('login-submit'),
           onPressed: busy ? null : onSubmit,
-          style: _buttonStyle(),
+          style: zoomPrimaryButtonStyle(),
           child: Text(busy ? 'Signing in...' : 'Sign in'),
         ),
         const SizedBox(height: 8),
@@ -506,7 +672,7 @@ class _CompanyListPage extends StatelessWidget {
         FilledButton(
           key: const Key('sign-out'),
           onPressed: busy ? null : onSignOut,
-          style: _buttonStyle(),
+          style: zoomPrimaryButtonStyle(),
           child: const Text('Sign out'),
         ),
         TextButton(
@@ -569,13 +735,4 @@ class _Title extends StatelessWidget {
       style: const TextStyle(color: zoomLightBlue, fontSize: 20),
     );
   }
-}
-
-ButtonStyle _buttonStyle() {
-  return FilledButton.styleFrom(
-    backgroundColor: zoomLightBlue,
-    foregroundColor: Colors.white,
-    disabledBackgroundColor: zoomLightBlue.withValues(alpha: 0.55),
-    padding: const EdgeInsets.symmetric(vertical: 16),
-  );
 }

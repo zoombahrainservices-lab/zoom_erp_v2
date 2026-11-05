@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'connection_api.dart';
+import 'zoom_design.dart';
 
 const zoomDarkBlue = Color(0xFF065274);
 const zoomLightBlue = Color(0xFF019CDF);
@@ -83,19 +84,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   FilledButton(
                     key: const Key('check-connection'),
                     onPressed: _checking ? null : _check,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: zoomLightBlue,
-                      disabledBackgroundColor: zoomLightBlue.withValues(
-                        alpha: 0.45,
-                      ),
-                      foregroundColor: Colors.white,
-                      disabledForegroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      textStyle: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    style: zoomPrimaryButtonStyle(),
                     child: Text(_checking ? 'Checking...' : 'Check connection'),
                   ),
                   const SizedBox(height: 20),

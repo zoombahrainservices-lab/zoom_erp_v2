@@ -1,2 +1,5 @@
 scripts/init-app-role.sh text eol=lf
 *.ps1 text eol=crlf
+backend/migrations/*.sql text eol=lf
+# Applied on 2 November 2026 with a trailing CRLF. Forcing LF changes its checksum.
+backend/migrations/0003_posting_functions.sql -text

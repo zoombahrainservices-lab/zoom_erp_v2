@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -9,13 +9,18 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
-    grant_membership, lazy_pool,
+    Config, PgProbe, VerticalGrant, api_router, create_company, create_user, grant_membership,
+    lazy_pool,
 };
 
 const ADMIN_PASSWORD: &str = "Test-Purchases-Admin-1";
 
 static GATE: Semaphore = Semaphore::const_new(1);
+static TEST_VERTICAL: Mutex<String> = Mutex::new(String::new());
+
+fn numbered_vertical() -> String {
+    TEST_VERTICAL.lock().unwrap().clone()
+}
 
 #[tokio::test]
 #[ignore]
@@ -162,6 +167,24 @@ async fn supplier_bills_payments_and_statements_post_once() {
     map_control(&app, &admin, company, "accounts_payable", &payable).await;
     map_control(&app, &admin, company, "employee_reimbursements", &employee).await;
     map_control(&app, &admin, company, "opening_balance_equity", &equity).await;
+    let events: Uuid = sqlx::query_scalar(
+        "INSERT INTO business_verticals (company_id, code, name)
+         VALUES ($1, 'EVN', 'Zoom Events')
+         RETURNING id",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    *TEST_VERTICAL.lock().unwrap() = events.to_string();
+    sqlx::query(
+        "SELECT initialize_reference_series($1, NULL, $2, false, 'JNL', 1, 'Test journal series')",
+    )
+    .bind(company)
+    .bind(events)
+    .execute(&migrator)
+    .await
+    .unwrap();
     for (kind, prefix) in [
         ("bill", "BILL"),
         ("payment", "PAY"),
@@ -213,6 +236,96 @@ async fn supplier_bills_payments_and_statements_post_once() {
     )
     .await;
     let supplier = party(&app, &admin, company, "Harbour Supplies", true).await;
+    let rejected_account = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/bills"),
+        Some(&admin),
+        Some(&bill(
+            &supplier,
+            &today,
+            "VAT-ACCOUNT",
+            plain["id"].as_str().unwrap(),
+            &output_vat,
+            "inventory",
+            false,
+            "10.000",
+        )),
+    )
+    .await;
+    assert_eq!(
+        rejected_account.0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        rejected_account.1
+    );
+    assert!(
+        rejected_account.1.contains("purchase_account"),
+        "{}",
+        rejected_account.1
+    );
+    assert!(
+        rejected_account.1.contains("lines[0].account_id"),
+        "{}",
+        rejected_account.1
+    );
+    let missing_reference = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/bills"),
+        Some(&admin),
+        Some(&bill(
+            &supplier,
+            &today,
+            "",
+            plain["id"].as_str().unwrap(),
+            &cost,
+            "expense",
+            false,
+            "10.000",
+        )),
+    )
+    .await;
+    assert_eq!(
+        missing_reference.0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        missing_reference.1
+    );
+    assert!(
+        missing_reference.1.contains("supplier_document_number"),
+        "{}",
+        missing_reference.1
+    );
+    let cleared = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/bills"),
+        &admin,
+        Some(&bill(
+            &supplier,
+            &today,
+            "CLEAR-RECOVERY",
+            plain["id"].as_str().unwrap(),
+            &stock,
+            "inventory",
+            true,
+            "10.000",
+        )),
+    )
+    .await;
+    assert_eq!(cleared["lines"][0]["recoverable"], false);
+    ok(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/bills/{}/cancel",
+            cleared["id"].as_str().unwrap()
+        ),
+        &admin,
+        Some(&json!({"version": cleared["version"]}).to_string()),
+    )
+    .await;
     let other = party(&app, &admin, company, "Other Supplier", true).await;
     let staff = party(&app, &admin, company, "Nora Employee", true).await;
     let standard_id = standard["id"].as_str().unwrap();
@@ -255,6 +368,12 @@ async fn supplier_bills_payments_and_statements_post_once() {
     )
     .await;
     assert_eq!(posted["journal_id"], retried["journal_id"]);
+    assert!(draft["document_number"].is_null(), "{draft}");
+    assert_eq!(posted["state"], "posted");
+    assert_eq!(posted["document_number"], "ZGC-EVN-BIL-2026-000001");
+    assert_eq!(posted["journal_reference"], "ZGC-EVN-JNL-2026-000001");
+    assert_eq!(retried["document_number"], posted["document_number"]);
+    assert_eq!(retried["journal_reference"], posted["journal_reference"]);
     assert_eq!(posted_journals(&migrator, company).await, 1);
     expect_balance(&app, &admin, company, &today, "5000", "100.000", "0.000").await;
     expect_balance(&app, &admin, company, &today, "1300", "10.000", "0.000").await;
@@ -389,12 +508,7 @@ async fn supplier_bills_payments_and_statements_post_once() {
         )),
     )
     .await;
-    assert_eq!(
-        too_much.0,
-        StatusCode::CONFLICT,
-        "{}",
-        too_much.1
-    );
+    assert_eq!(too_much.0, StatusCode::CONFLICT, "{}", too_much.1);
     assert_eq!(posted_journals(&migrator, company).await, 4);
 
     let other_bill = ok(
@@ -561,6 +675,7 @@ async fn supplier_bills_payments_and_statements_post_once() {
             &json!({
                 "organization_id": supplier,
                 "kind": "payable",
+                "vertical_id": numbered_vertical(),
                 "document_date": today,
                 "due_date": today,
                 "amount": "15.000",
@@ -701,6 +816,7 @@ fn bill(
 ) -> String {
     json!({
         "organization_id": supplier,
+        "vertical_id": numbered_vertical(),
         "bill_date": date,
         "supply_date": date,
         "due_date": date,
@@ -737,6 +853,7 @@ fn payment(
     };
     json!({
         "organization_id": supplier,
+        "vertical_id": numbered_vertical(),
         "payment_date": date,
         "cash_account_id": cash,
         "amount": amount,
@@ -760,6 +877,7 @@ fn expense(
 ) -> String {
     json!({
         "organization_id": supplier,
+        "vertical_id": numbered_vertical(),
         "settlement": settlement,
         "expense_date": date,
         "cash_account_id": cash,
@@ -909,16 +1027,15 @@ fn migrator_pool() -> PgPool {
 
 fn app(config: Config) -> axum::Router {
     let pool = lazy_pool(&config);
-    api_router(ApiState {
-        probe: Arc::new(PgProbe::new(
-            pool.clone(),
+    api_router(zoom_accounting_backend::isolated_api_state(
+        pool.clone(),
+        config.auth,
+        Arc::new(PgProbe::new(
+            pool,
             config.query_timeout,
             config.database.password().to_owned(),
         )),
-        pool,
-        auth: config.auth,
-        hashes: Arc::new(Semaphore::new(2)),
-    })
+    ))
 }
 
 async fn reset(pool: &PgPool) {

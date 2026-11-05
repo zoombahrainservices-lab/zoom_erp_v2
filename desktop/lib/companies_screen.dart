@@ -2,10 +2,93 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'connection_screen.dart';
+import 'ledger_api.dart';
 import 'verticals.dart';
 
-class CompaniesScreen extends StatelessWidget {
-  const CompaniesScreen({super.key});
+class CompaniesScreen extends StatefulWidget {
+  const CompaniesScreen({
+    super.key,
+    this.verticals,
+    this.api,
+    this.token,
+    this.companyId,
+  });
+
+  final List<Vertical>? verticals;
+  final LedgerApi? api;
+  final String? token;
+  final String? companyId;
+
+  @override
+  State<CompaniesScreen> createState() => _CompaniesScreenState();
+}
+
+class _CompaniesScreenState extends State<CompaniesScreen> {
+  Future<List<Vertical>>? _loaded;
+
+  @override
+  void initState() {
+    super.initState();
+    final api = widget.api;
+    final token = widget.token;
+    final companyId = widget.companyId;
+    if (widget.verticals == null && api != null && token != null && companyId != null) {
+      _loaded = _readRegistry(api, token, companyId);
+    }
+  }
+
+  Future<List<Vertical>> _readRegistry(
+    LedgerApi api,
+    String token,
+    String companyId,
+  ) async {
+    final rows = await api.referenceCodes(token, companyId);
+    return [
+      for (final row in rows)
+        () {
+          final code = '${row['code']}';
+          final presented = presentationForCode(code);
+          final name = row['name'];
+          return Vertical(
+            id: presented.id,
+            code: code,
+            name: name is String && name.isNotEmpty ? name : presented.name,
+            description: presented.description,
+            website: presented.website,
+            logoAsset: presented.logoAsset,
+          );
+        }(),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final supplied = widget.verticals;
+    if (supplied != null) {
+      return _CompaniesMatrix(verticals: supplied);
+    }
+    return FutureBuilder<List<Vertical>>(
+      future: _loaded,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const Text(
+            'The reference registry could not be loaded.',
+            style: TextStyle(color: Color(0xFF8C3A3A)),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Text('Loading reference codes.');
+        }
+        return _CompaniesMatrix(verticals: snapshot.data!);
+      },
+    );
+  }
+}
+
+class _CompaniesMatrix extends StatelessWidget {
+  const _CompaniesMatrix({required this.verticals});
+
+  final List<Vertical> verticals;
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +137,7 @@ class CompaniesScreen extends StatelessWidget {
                     _Head('Main content webpage'),
                   ],
                 ),
-                for (var index = 0; index < tradingVerticals.length; index += 1)
+                for (var index = 0; index < verticals.length; index += 1)
                   TableRow(
                     decoration: BoxDecoration(
                       color: index.isOdd
@@ -78,7 +161,7 @@ class CompaniesScreen extends StatelessWidget {
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
-                              tradingVerticals[index].code,
+                              verticals[index].code,
                               style: const TextStyle(
                                 color: zoomDarkBlue,
                                 fontWeight: FontWeight.w700,
@@ -91,7 +174,7 @@ class CompaniesScreen extends StatelessWidget {
                       ),
                       _Cell(
                         child: Text(
-                          tradingVerticals[index].name,
+                          verticals[index].name,
                           style: const TextStyle(
                             fontWeight: FontWeight.w600,
                             height: 1.3,
@@ -105,7 +188,7 @@ class CompaniesScreen extends StatelessWidget {
                             width: 168,
                             height: 32,
                             child: SvgPicture.asset(
-                              tradingVerticals[index].logoAsset,
+                              verticals[index].logoAsset,
                               fit: BoxFit.contain,
                               alignment: Alignment.centerLeft,
                             ),
@@ -114,7 +197,7 @@ class CompaniesScreen extends StatelessWidget {
                       ),
                       _Cell(
                         child: Text(
-                          tradingVerticals[index].description,
+                          verticals[index].description,
                           style: const TextStyle(
                             color: Color(0xFF3E4C53),
                             height: 1.35,
@@ -123,7 +206,7 @@ class CompaniesScreen extends StatelessWidget {
                       ),
                       _Cell(
                         child: Text(
-                          tradingVerticals[index].website.replaceFirst(
+                          verticals[index].website.replaceFirst(
                             RegExp(r'^https?://'),
                             '',
                           ),

@@ -11,6 +11,12 @@ pub enum LedgerError {
     Unavailable,
     Validation(&'static str, &'static str),
     Conflict(&'static str, &'static str),
+    Field {
+        conflict: bool,
+        code: &'static str,
+        message: &'static str,
+        field: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +43,7 @@ pub struct Account {
     pub account_type: String,
     pub reporting_category: String,
     pub active: bool,
+    pub cash_equivalent: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +57,7 @@ pub struct JournalLineInput {
 #[derive(Debug, Clone)]
 pub struct JournalDraft {
     pub vertical_id: Option<Uuid>,
+    pub group_numbering: bool,
     pub accounting_date: Option<String>,
     pub description: String,
     pub reference: Option<String>,
@@ -80,6 +88,7 @@ pub struct Journal {
     pub state: String,
     pub version: i64,
     pub posted_number: Option<i64>,
+    pub business_reference: Option<String>,
     pub reversal_of_journal_id: Option<Uuid>,
     pub reversed_by_journal_id: Option<Uuid>,
     pub reversal_reason: Option<String>,
@@ -96,6 +105,7 @@ pub struct JournalSummary {
     pub description: String,
     pub state: String,
     pub posted_number: Option<i64>,
+    pub business_reference: Option<String>,
 }
 
 pub async fn settings(pool: &PgPool, company_id: Uuid) -> Result<Settings, LedgerError> {
@@ -268,8 +278,8 @@ pub async fn close_period(
 }
 
 pub async fn accounts(pool: &PgPool, company_id: Uuid) -> Result<Vec<Account>, LedgerError> {
-    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, bool)>(
-        "SELECT id, code, name, account_type, reporting_category, active
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool)>(
+        "SELECT id, code, name, account_type, reporting_category, active, is_cash_equivalent
          FROM accounting_accounts
          WHERE company_id = $1
          ORDER BY lower(code), id",
@@ -281,13 +291,14 @@ pub async fn accounts(pool: &PgPool, company_id: Uuid) -> Result<Vec<Account>, L
     Ok(rows
         .into_iter()
         .map(
-            |(id, code, name, account_type, reporting_category, active)| Account {
+            |(id, code, name, account_type, reporting_category, active, cash_equivalent)| Account {
                 id,
                 code,
                 name,
                 account_type,
                 reporting_category,
                 active,
+                cash_equivalent,
             },
         )
         .collect())
@@ -306,11 +317,11 @@ pub async fn create_account(
     let name = clean_text(name, 1, 120, "account_name")?;
     validate_classification(account_type, reporting_category)?;
     let mut tx = pool.begin().await.map_err(database)?;
-    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool)>(
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool)>(
         "INSERT INTO accounting_accounts
             (company_id, code, name, account_type, reporting_category)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, code, name, account_type, reporting_category, active",
+         RETURNING id, code, name, account_type, reporting_category, active, is_cash_equivalent",
     )
     .bind(company_id)
     .bind(&code)
@@ -365,14 +376,15 @@ pub async fn create_starter_chart(
     for (code, name, account_type, category) in STARTER {
         sqlx::query(
             "INSERT INTO accounting_accounts
-                (company_id, code, name, account_type, reporting_category)
-             VALUES ($1, $2, $3, $4, $5)",
+                (company_id, code, name, account_type, reporting_category, is_cash_equivalent)
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(company_id)
         .bind(*code)
         .bind(*name)
         .bind(*account_type)
         .bind(*category)
+        .bind(*code == "1000")
         .execute(&mut *tx)
         .await
         .map_err(database)?;
@@ -400,11 +412,11 @@ pub async fn update_account(
 ) -> Result<Account, LedgerError> {
     let name = clean_text(name, 1, 120, "account_name")?;
     let mut tx = pool.begin().await.map_err(database)?;
-    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool)>(
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool)>(
         "UPDATE accounting_accounts
          SET name = $3, active = $4, updated_at = now()
          WHERE id = $1 AND company_id = $2
-         RETURNING id, code, name, account_type, reporting_category, active",
+         RETURNING id, code, name, account_type, reporting_category, active, is_cash_equivalent",
     )
     .bind(account_id)
     .bind(company_id)
@@ -569,10 +581,11 @@ pub async fn list_journals(
             Option<i64>,
             String,
             Option<Uuid>,
+            Option<String>,
         ),
     >(
         "SELECT id, accounting_date::text, description, state, posted_number, created_at::text,
-                vertical_id
+                vertical_id, business_reference
          FROM journals
          WHERE company_id = $1
            AND ($2::text IS NULL OR state = $2)
@@ -606,7 +619,16 @@ pub async fn list_journals(
     let summaries = rows
         .into_iter()
         .map(
-            |(id, accounting_date, description, state, posted_number, _created_at, vertical_id)| {
+            |(
+                id,
+                accounting_date,
+                description,
+                state,
+                posted_number,
+                _created_at,
+                vertical_id,
+                business_reference,
+            )| {
                 JournalSummary {
                     id,
                     vertical_id,
@@ -614,6 +636,7 @@ pub async fn list_journals(
                     description,
                     state,
                     posted_number,
+                    business_reference,
                 }
             },
         )
@@ -649,23 +672,24 @@ pub async fn journal_vertical(
 pub async fn post_journal(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     journal_id: Uuid,
     version: i64,
     idempotency_key: &str,
 ) -> Result<Journal, LedgerError> {
     validate_key(idempotency_key)?;
     let mut tx = pool.begin().await.map_err(database)?;
-    let posted =
-        sqlx::query_scalar::<_, Uuid>("SELECT journal_id FROM post_journal($1, $2, $3, $4, $5)")
-            .bind(company_id)
-            .bind(journal_id)
-            .bind(actor)
-            .bind(idempotency_key)
-            .bind(version)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(database)?;
+    let posted = sqlx::query_scalar::<_, Uuid>(
+        "SELECT journal_id FROM post_journal_as_session($1, $2, $3, $4, $5)",
+    )
+    .bind(company_id)
+    .bind(journal_id)
+    .bind(actor)
+    .bind(idempotency_key)
+    .bind(version)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database)?;
     let journal = load_journal(&mut tx, company_id, posted).await?;
     tx.commit().await.map_err(database)?;
     Ok(journal)
@@ -674,7 +698,7 @@ pub async fn post_journal(
 pub async fn reverse_journal(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     journal_id: Uuid,
     idempotency_key: &str,
     accounting_date: &str,
@@ -685,7 +709,7 @@ pub async fn reverse_journal(
     let reason = clean_text(reason, 1, 200, "reversal_reason")?;
     let mut tx = pool.begin().await.map_err(database)?;
     let reversal = sqlx::query_scalar::<_, Uuid>(
-        "SELECT journal_id FROM reverse_journal($1, $2, $3, $4, $5::date, $6)",
+        "SELECT journal_id FROM reverse_journal_as_session($1, $2, $3, $4, $5::date, $6)",
     )
     .bind(company_id)
     .bind(journal_id)
@@ -724,12 +748,19 @@ async fn write_draft(
         _ => None,
     };
     let prepared = prepare_lines(&draft.lines)?;
+    if draft.group_numbering && draft.vertical_id.is_some() {
+        return Err(LedgerError::Validation(
+            "numbering_context_conflict",
+            "A reference belongs to one vertical or to the group, not both.",
+        ));
+    }
     let updated = sqlx::query(
         "UPDATE journals
          SET accounting_date = $4::date,
              description = $5,
              reference = $6,
              vertical_id = $7,
+             group_numbering = $8,
              version = version + 1,
              updated_at = now()
          WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
@@ -741,6 +772,7 @@ async fn write_draft(
     .bind(description)
     .bind(reference)
     .bind(draft.vertical_id)
+    .bind(draft.group_numbering)
     .execute(&mut **tx)
     .await
     .map_err(database)?;
@@ -837,7 +869,7 @@ async fn load_journal(
         "SELECT journals.id, journals.vertical_id, verticals.code AS vertical_code,
                 verticals.name AS vertical_name, journals.accounting_date::text AS accounting_date,
                 journals.description, journals.reference, journals.state, journals.version,
-                journals.posted_number, journals.reversal_of_journal_id, journals.reversal_reason
+                journals.posted_number, journals.business_reference, journals.reversal_of_journal_id, journals.reversal_reason
          FROM journals
          LEFT JOIN business_verticals verticals ON verticals.id = journals.vertical_id
          WHERE journals.id = $1 AND journals.company_id = $2",
@@ -908,6 +940,7 @@ async fn load_journal(
         state: header.state,
         version: header.version,
         posted_number: header.posted_number,
+        business_reference: header.business_reference,
         reversal_of_journal_id: header.reversal_of_journal_id,
         reversed_by_journal_id: reversed_by,
         reversal_reason: header.reversal_reason,
@@ -929,6 +962,7 @@ struct HeaderRow {
     state: String,
     version: i64,
     posted_number: Option<i64>,
+    business_reference: Option<String>,
     reversal_of_journal_id: Option<Uuid>,
     reversal_reason: Option<String>,
 }
@@ -1016,7 +1050,7 @@ async fn record(
     Ok(())
 }
 
-fn account_from_row(row: (Uuid, String, String, String, String, bool)) -> Account {
+fn account_from_row(row: (Uuid, String, String, String, String, bool, bool)) -> Account {
     Account {
         id: row.0,
         code: row.1,
@@ -1024,6 +1058,7 @@ fn account_from_row(row: (Uuid, String, String, String, String, bool)) -> Accoun
         account_type: row.3,
         reporting_category: row.4,
         active: row.5,
+        cash_equivalent: row.6,
     }
 }
 
@@ -1176,11 +1211,23 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                     "This idempotency key was already used for a different request.",
                 );
             }
-            if constraint.contains("supplier_number") {
-                return LedgerError::Conflict(
-                    "duplicate_supplier_document",
-                    "This supplier already has a posted bill with that supplier invoice number.",
-                );
+            if constraint.contains("supplier_number")
+                || constraint == "supplier_bills_posted_reference_check"
+            {
+                return LedgerError::Field {
+                    conflict: constraint.contains("supplier_number"),
+                    code: if constraint.contains("supplier_number") {
+                        "duplicate_supplier_document"
+                    } else {
+                        "supplier_document_number"
+                    },
+                    message: if constraint.contains("supplier_number") {
+                        "This supplier invoice reference is already posted."
+                    } else {
+                        "Enter the supplier’s invoice reference."
+                    },
+                    field: "supplier_document_number".to_owned(),
+                };
             }
             return LedgerError::Conflict("already_exists", "That record already exists.");
         }
@@ -1256,6 +1303,12 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                 "journal_not_posted",
                 "Only a posted journal can be reversed.",
             ),
+            "authentication_required" => {
+                LedgerError::Validation("authentication_required", "Sign in again before posting.")
+            }
+            "forbidden" => {
+                LedgerError::Validation("forbidden", "Your role does not allow this action.")
+            }
             "not_found" => LedgerError::NotFound,
             "opening_one_side" => LedgerError::Validation(
                 "opening_one_side",
@@ -1295,17 +1348,82 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             ),
             "supplier_credit_required" => LedgerError::Conflict(
                 "supplier_credit_required",
-                "A posted supplier bill or expense cannot be edited or reversed. Cancel the draft, or reverse the payment.",
+                "A posted supplier bill stays in the books. Record a supplier credit or a supplier additional charge.",
             ),
-            "payable_required" | "employee_payable_required" => LedgerError::Validation(
-                "payable_required",
-                "Map the accounts payable or employee reimbursement control account before posting.",
+            "expense_correction_unconfigured" => LedgerError::Conflict(
+                "expense_correction_unconfigured",
+                "A posted expense was settled by cash or an employee reimbursement. Correcting it is unavailable until that policy is chosen. Employee reimbursements stay as they are.",
             ),
-            "not_supplier" => LedgerError::Validation("not_supplier", "Choose an active supplier."),
-            "purchase_account" => LedgerError::Validation(
-                "purchase_account",
-                "The line account must match its classification: an expense account, an inventory asset, or a non-cash asset.",
+            "credit_exceeds_remaining" => LedgerError::Conflict(
+                "credit_exceeds_remaining",
+                "The correction is larger than the quantity or amount still available on that line.",
             ),
+            "correction_before_source" => LedgerError::Validation(
+                "correction_before_source",
+                "The correction date cannot be before the original document date.",
+            ),
+            "correction_kind" | "correction_basis" => LedgerError::Validation(
+                "correction_kind",
+                "Choose a credit note or an additional charge, and correct each line by quantity or amount.",
+            ),
+            "source_not_posted" => LedgerError::Conflict(
+                "source_not_posted",
+                "Only a posted invoice or supplier bill can be corrected.",
+            ),
+            "duplicate_line" => LedgerError::Validation(
+                "duplicate_line",
+                "Correct each source line once in the same document.",
+            ),
+            "correction_text" => {
+                LedgerError::Validation("correction_text", "Shorten the reference or description.")
+            }
+            "correction_reversed" => LedgerError::Conflict(
+                "correction_reversed",
+                "This correction has already been reversed.",
+            ),
+            "not_credit" => LedgerError::Validation(
+                "not_credit",
+                "Only a posted credit note can be allocated or refunded. An additional charge is collected, not refunded as a credit.",
+            ),
+            "allocation_exceeds_credit" | "refund_exceeds_credit" => LedgerError::Conflict(
+                "refund_exceeds_credit",
+                "That amount is larger than the unapplied credit or unused advance.",
+            ),
+            "refund_applied" => LedgerError::Conflict(
+                "refund_applied",
+                "Reverse the cash refund before reversing the credit or the original receipt or payment.",
+            ),
+            "refund_target" => LedgerError::Validation(
+                "refund_target",
+                "Each refund line settles either one credit note or one unused advance.",
+            ),
+            "refund_account" => LedgerError::Validation(
+                "refund_account",
+                "The selected credits and advances do not post to the same control account.",
+            ),
+            "reimbursement_unchanged" => LedgerError::Validation(
+                "reimbursement_unchanged",
+                "Employee reimbursements stay on their current payable. A supplier refund does not settle them.",
+            ),
+            "correction_locked" => LedgerError::Conflict(
+                "correction_locked",
+                "A posted correction cannot be edited. Reverse it in an open period.",
+            ),
+            "payable_required" | "employee_payable_required" => {
+                LedgerError::Validation("payable_required", "Accounts payable is not set up.")
+            }
+            "not_supplier" => LedgerError::Field {
+                conflict: false,
+                code: "not_supplier",
+                message: "Choose a supplier.",
+                field: "organization_id".to_owned(),
+            },
+            "purchase_account" => LedgerError::Field {
+                conflict: false,
+                code: "purchase_account",
+                message: "Choose an account that matches the classification.",
+                field: "lines[0].account_id".to_owned(),
+            },
             "input_vat_required" | "input_vat_account" => LedgerError::Validation(
                 "input_vat_required",
                 "Recoverable input VAT needs an input VAT asset account on the tax code.",
@@ -1332,7 +1450,7 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             ),
             "credit_note_required" => LedgerError::Conflict(
                 "credit_note_required",
-                "A posted invoice cannot be edited, deleted, or reversed. Credit notes are not implemented.",
+                "A posted invoice stays in the books. Issue a customer credit note or an additional charge.",
             ),
             "quotation_locked" | "quotation_state" => LedgerError::Conflict(
                 "quotation_locked",
@@ -1366,10 +1484,12 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                 "contact_mismatch",
                 "That contact does not belong to the selected customer.",
             ),
-            "revenue_account" => LedgerError::Validation(
-                "revenue_account",
-                "Each invoice line needs an active income account owned by this company.",
-            ),
+            "revenue_account" => LedgerError::Field {
+                conflict: false,
+                code: "revenue_account",
+                message: "Choose a revenue account.",
+                field: "lines[0].revenue_account_id".to_owned(),
+            },
             "tax_code_required" | "tax_code_inactive" | "tax_treatment" | "tax_rate" => {
                 LedgerError::Validation(
                     "tax_code",
@@ -1449,6 +1569,61 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             "vertical_code_immutable" => LedgerError::Conflict(
                 "vertical_code_immutable",
                 "A business vertical's company and code cannot change.",
+            ),
+            "numbering_context_required" => LedgerError::Validation(
+                "numbering_context_required",
+                "Choose a business vertical with a registered code, or an explicit group reference. A missing vertical is not numbered as the group.",
+            ),
+            "numbering_context_conflict" => LedgerError::Validation(
+                "numbering_context_conflict",
+                "A reference belongs to one vertical or to the group, not both.",
+            ),
+            "vertical_unmapped" => LedgerError::Validation(
+                "vertical_unmapped",
+                "This business vertical is not bound to an official reference code.",
+            ),
+            "series_required" => LedgerError::Validation(
+                "series_required",
+                "Initialize the document series for this vertical and type before issuing.",
+            ),
+            "reference_series_exhausted" => LedgerError::Conflict(
+                "reference_series_exhausted",
+                "This document series has reached its maximum number.",
+            ),
+            "reference_type_not_implemented" => LedgerError::Validation(
+                "reference_type_not_implemented",
+                "That document type is registered but no workflow allocates it yet.",
+            ),
+            "document_date_required" => LedgerError::Validation(
+                "document_date_required",
+                "The document needs an official date before it can be numbered.",
+            ),
+            "reference_below_high_water" => LedgerError::Conflict(
+                "reference_below_high_water",
+                "The next number cannot start below the verified legacy high-water mark.",
+            ),
+            "reference_reason_required" => LedgerError::Validation(
+                "reference_reason_required",
+                "Give a reason of 8 to 200 characters.",
+            ),
+            "reference_immutable" => LedgerError::Conflict(
+                "reference_immutable",
+                "An issued reference cannot be changed.",
+            ),
+            "document_number_used" => LedgerError::Conflict(
+                "document_number_used",
+                "The next document number cannot move backward.",
+            ),
+            "admin_forbidden" => LedgerError::Validation(
+                "admin_forbidden",
+                "A company administrator needs to add this company.",
+            ),
+            "document_kind"
+            | "reference_year_invalid"
+            | "reference_number_invalid"
+            | "document_number" => LedgerError::Validation(
+                "document_number",
+                "The document type or next number is not valid.",
             ),
             _ => {
                 tracing::warn!("database request failed");

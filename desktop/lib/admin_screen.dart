@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'admin_api.dart';
 import 'connection_screen.dart';
 import 'ledger_api.dart';
+import 'zoom_design.dart';
 
 const _roles = {
   'company_administrator': 'Company Administrator',
@@ -795,6 +796,7 @@ class _GroupOverviewScreenState extends State<GroupOverviewScreen> {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: DataTable(
+                  border: TableBorder.all(color: ZoomColors.line),
                   columns: const [
                     DataColumn(label: Text('Company')),
                     DataColumn(label: Text('Group')),

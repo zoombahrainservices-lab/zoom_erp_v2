@@ -8,11 +8,15 @@ class LedgerException implements Exception {
     this.message, {
     this.statusCode = 0,
     this.uncertain = false,
+    this.code,
+    this.field,
   });
 
   final String message;
   final int statusCode;
   final bool uncertain;
+  final String? code;
+  final String? field;
 }
 
 class AccountingSettings {
@@ -51,6 +55,7 @@ class LedgerAccount {
     required this.accountType,
     required this.reportingCategory,
     required this.active,
+    this.cashEquivalent = false,
   });
 
   final String id;
@@ -59,6 +64,7 @@ class LedgerAccount {
   final String accountType;
   final String reportingCategory;
   final bool active;
+  final bool cashEquivalent;
 }
 
 class JournalLine {
@@ -265,7 +271,7 @@ class LedgerApi {
     return rows.map((row) => _account(row as Map<String, dynamic>)).toList();
   }
 
-  Future<void> createAccount(
+  Future<LedgerAccount> createAccount(
     String token,
     String companyId, {
     required String code,
@@ -284,7 +290,7 @@ class LedgerApi {
         'reporting_category': reportingCategory,
       }),
     );
-    _okMap(response);
+    return _account(_okMap(response));
   }
 
   Future<void> updateAccount(
@@ -416,6 +422,65 @@ class LedgerApi {
     _okMap(response);
   }
 
+  Future<Map<String, dynamic>> referenceRegistry(
+    String token,
+    String companyId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/reference-registry',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<List<Map<String, dynamic>>> referenceCodes(
+    String token,
+    String companyId,
+  ) async {
+    final rows = (await referenceRegistry(token, companyId))['codes'];
+    if (rows is! List) {
+      return const [];
+    }
+    return rows.whereType<Map<String, dynamic>>().toList();
+  }
+
+  Future<Map<String, dynamic>> referenceStatus(
+    String token,
+    String companyId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/reference-status',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> initializeReferenceSeries(
+    String token,
+    String companyId, {
+    required String documentType,
+    required int nextNumber,
+    required String reason,
+    String? verticalId,
+    bool groupContext = false,
+  }) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/reference-series',
+      token,
+      body: jsonEncode({
+        'document_type': documentType,
+        'next_number': nextNumber,
+        'reason': reason,
+        'vertical_id': verticalId,
+        'group_context': groupContext,
+      }),
+    );
+    return _okMap(response);
+  }
+
   Future<void> postOpeningBalance(
     String token,
     String companyId, {
@@ -458,7 +523,7 @@ class LedgerApi {
     return rows.cast<Map<String, dynamic>>();
   }
 
-  Future<void> createOrganization(
+  Future<Map<String, dynamic>> createOrganization(
     String token,
     String companyId,
     Map<String, Object> party,
@@ -469,7 +534,7 @@ class LedgerApi {
       token,
       body: jsonEncode(party),
     );
-    _okMap(response);
+    return _okMap(response);
   }
 
   Future<void> createContact(
@@ -592,6 +657,7 @@ class LedgerApi {
       accountType: json['account_type'] as String,
       reportingCategory: json['reporting_category'] as String,
       active: json['active'] == true,
+      cashEquivalent: json['is_cash_equivalent'] == true,
     );
   }
 
@@ -651,11 +717,15 @@ class LedgerApi {
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final message = decoded['message'];
+      final code = decoded['error'];
+      final field = decoded['field'];
       throw LedgerException(
         message is String && message.isNotEmpty
             ? message
             : 'The request was not accepted.',
         statusCode: response.statusCode,
+        code: code is String ? code : null,
+        field: field is String ? field : null,
       );
     }
     return decoded;

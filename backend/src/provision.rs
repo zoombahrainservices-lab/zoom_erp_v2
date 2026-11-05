@@ -364,6 +364,38 @@ pub async fn revoke_membership(
     .await
 }
 
+pub async fn setup_needed(pool: &PgPool) -> Result<bool, ProvisionError> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM users")
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)?;
+    Ok(count == 0)
+}
+
+/// Creates the first administrator and the Zoom company with its official businesses.
+/// A second call is refused once any user exists. The books themselves stay empty.
+pub async fn create_first_administrator(
+    pool: &PgPool,
+    username: &str,
+    password: &str,
+) -> Result<(), ProvisionError> {
+    let username = normalize_username(username).ok_or(ProvisionError::InvalidUsername)?;
+    let password = password.to_owned();
+    let password_hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| ProvisionError::Database)?
+        .map_err(password_error)?;
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    sqlx::query("SELECT public.create_first_administrator($1, $2)")
+        .bind(&username)
+        .bind(&password_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(setup_error)?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(())
+}
+
 pub async fn disable_user(pool: &PgPool, username: &str) -> Result<(), ProvisionError> {
     let username = normalize_username(username).ok_or(ProvisionError::InvalidUsername)?;
     let id = sqlx::query_scalar(
@@ -442,4 +474,24 @@ fn is_unique(error: &sqlx::Error) -> bool {
 fn database_error(_error: sqlx::Error) -> ProvisionError {
     tracing::warn!("database request failed");
     ProvisionError::Database
+}
+
+fn setup_error(error: sqlx::Error) -> ProvisionError {
+    let database = error.as_database_error();
+    let code = database.and_then(|db| db.code()).map(|code| code.to_string());
+    let message = database
+        .map(|db| db.message().to_string())
+        .unwrap_or_default();
+    match code.as_deref() {
+        Some("23505") => ProvisionError::AlreadyExists,
+        Some("23514") if message.contains("invalid_username") => ProvisionError::InvalidUsername,
+        Some("23514") if message.contains("invalid_password") => ProvisionError::InvalidPassword,
+        _ => {
+            tracing::warn!(
+                sqlstate = code.as_deref().unwrap_or(""),
+                "first administrator setup failed"
+            );
+            ProvisionError::Database
+        }
+    }
 }

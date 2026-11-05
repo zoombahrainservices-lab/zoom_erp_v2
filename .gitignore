@@ -6,6 +6,9 @@ backups/
 
 # Rust
 backend/target/
+backend/target-test/
+backend/target-check/
+backend/target-authority/
 
 # Flutter and Dart
 desktop/.dart_tool/
@@ -14,6 +17,10 @@ desktop/.flutter-plugins-dependencies
 desktop/build/
 desktop/.packages
 desktop/coverage/
+
+# Installer output and downloaded database binaries
+dist/
+packaging/cache/
 
 # Editors and operating system files
 .idea/

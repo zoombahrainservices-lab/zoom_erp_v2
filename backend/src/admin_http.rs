@@ -209,14 +209,14 @@ async fn admin_context(
         "SELECT * FROM (
             SELECT companies.id, companies.name, companies.business_group_id,
                    business_groups.name AS business_group_name,
-                   company_admin_authority($1, companies.id) AS authority
+                   company_admin_authority_as_session($1, companies.id) AS authority
             FROM companies
             LEFT JOIN business_groups ON business_groups.id = companies.business_group_id
          ) visible
          WHERE authority IS NOT NULL
          ORDER BY lower(name), id",
     )
-    .bind(account.id)
+    .bind(account.token_hash.as_slice())
     .fetch_all(&state.pool)
     .await
     .map_err(database)?;
@@ -263,8 +263,8 @@ async fn create_user(
             }
             PasswordError::Random | PasswordError::Hash => AdminError::Unavailable,
         })?;
-    let id = sqlx::query_scalar::<_, Uuid>("SELECT admin_create_user($1, $2, $3)")
-        .bind(account.id)
+    let id = sqlx::query_scalar::<_, Uuid>("SELECT admin_create_user_as_session($1, $2, $3)")
+        .bind(account.token_hash.as_slice())
         .bind(&username)
         .bind(hash)
         .fetch_one(&state.pool)
@@ -285,8 +285,8 @@ async fn create_group(
 ) -> Result<Json<CreatedBody>, AdminError> {
     let Json(body) = body.map_err(|_| AdminError::InvalidRequest)?;
     let name = valid_name(&body.name)?;
-    let id = sqlx::query_scalar::<_, Uuid>("SELECT admin_create_group($1, $2)")
-        .bind(account.id)
+    let id = sqlx::query_scalar::<_, Uuid>("SELECT admin_create_group_as_session($1, $2)")
+        .bind(account.token_hash.as_slice())
         .bind(name)
         .fetch_one(&state.pool)
         .await
@@ -306,8 +306,8 @@ async fn link_company(
     body: Result<Json<LinkBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode, AdminError> {
     let Json(body) = body.map_err(|_| AdminError::InvalidRequest)?;
-    sqlx::query("SELECT admin_link_company($1, $2, $3)")
-        .bind(account.id)
+    sqlx::query("SELECT admin_link_company_as_session($1, $2, $3)")
+        .bind(account.token_hash.as_slice())
         .bind(body.company_id)
         .bind(group_id)
         .execute(&state.pool)
@@ -330,8 +330,8 @@ async fn set_group_administrator(
 ) -> Result<StatusCode, AdminError> {
     let Json(body) = body.map_err(|_| AdminError::InvalidRequest)?;
     let target = user_id(&state.pool, &body.username).await?;
-    sqlx::query("SELECT admin_set_group_administrator($1, $2, $3, $4)")
-        .bind(account.id)
+    sqlx::query("SELECT admin_set_group_administrator_as_session($1, $2, $3, $4)")
+        .bind(account.token_hash.as_slice())
         .bind(group_id)
         .bind(target)
         .bind(body.grant)
@@ -354,8 +354,8 @@ async fn create_company(
 ) -> Result<Json<CreatedBody>, AdminError> {
     let Json(body) = body.map_err(|_| AdminError::InvalidRequest)?;
     let name = valid_name(&body.name)?;
-    let id = sqlx::query_scalar::<_, Uuid>("SELECT admin_create_company($1, $2, $3)")
-        .bind(account.id)
+    let id = sqlx::query_scalar::<_, Uuid>("SELECT admin_create_company_as_session($1, $2, $3)")
+        .bind(account.token_hash.as_slice())
         .bind(name)
         .bind(body.business_group_id)
         .fetch_one(&state.pool)
@@ -374,7 +374,8 @@ async fn admin_verticals(
     CurrentAccount(account): CurrentAccount,
     Path(company_id): Path<Uuid>,
 ) -> Result<Json<AdminVerticalsBody>, AdminError> {
-    let authority = require_authority(&state.pool, account.id, company_id).await?;
+    let authority =
+        require_authority(&state.pool, account.token_hash.as_slice(), company_id).await?;
     let verticals = sqlx::query_as::<_, Vertical>(
         "SELECT id, code, name, active FROM business_verticals
          WHERE company_id = $1
@@ -411,15 +412,16 @@ async fn create_vertical(
         "Vertical codes are 1-12 letters, digits, or hyphens.",
     ))?;
     let name = valid_name(&body.name)?;
-    let id =
-        sqlx::query_scalar::<_, Uuid>("SELECT admin_save_vertical($1, $2, NULL, $3, $4, true)")
-            .bind(account.id)
-            .bind(company_id)
-            .bind(code)
-            .bind(name)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(database)?;
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT admin_save_vertical_as_session($1, $2, NULL, $3, $4, true)",
+    )
+    .bind(account.token_hash.as_slice())
+    .bind(company_id)
+    .bind(code)
+    .bind(name)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(database)?;
     Ok(Json(CreatedBody { id }))
 }
 
@@ -437,8 +439,8 @@ async fn update_vertical(
 ) -> Result<StatusCode, AdminError> {
     let Json(body) = body.map_err(|_| AdminError::InvalidRequest)?;
     let name = valid_name(&body.name)?;
-    sqlx::query("SELECT admin_save_vertical($1, $2, $3, NULL, $4, $5)")
-        .bind(account.id)
+    sqlx::query("SELECT admin_save_vertical_as_session($1, $2, $3, NULL, $4, $5)")
+        .bind(account.token_hash.as_slice())
         .bind(company_id)
         .bind(vertical_id)
         .bind(name)
@@ -474,7 +476,8 @@ async fn list_members(
     CurrentAccount(account): CurrentAccount,
     Path(company_id): Path<Uuid>,
 ) -> Result<Json<MembersBody>, AdminError> {
-    let authority = require_authority(&state.pool, account.id, company_id).await?;
+    let authority =
+        require_authority(&state.pool, account.token_hash.as_slice(), company_id).await?;
     let rows = sqlx::query_as::<_, (Uuid, String, bool, String, bool, Vec<String>)>(
         "SELECT users.id, users.username, users.disabled_at IS NOT NULL,
                 memberships.role, memberships.all_verticals,
@@ -536,8 +539,8 @@ async fn set_membership(
 ) -> Result<StatusCode, AdminError> {
     let Json(body) = body.map_err(|_| AdminError::InvalidRequest)?;
     let target = user_id(&state.pool, &body.username).await?;
-    sqlx::query("SELECT admin_set_membership($1, $2, $3, $4, $5, $6)")
-        .bind(account.id)
+    sqlx::query("SELECT admin_set_membership_as_session($1, $2, $3, $4, $5, $6)")
+        .bind(account.token_hash.as_slice())
         .bind(target)
         .bind(company_id)
         .bind(body.role.trim())
@@ -554,8 +557,8 @@ async fn revoke_membership(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, target)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, AdminError> {
-    sqlx::query("SELECT admin_revoke_membership($1, $2, $3)")
-        .bind(account.id)
+    sqlx::query("SELECT admin_revoke_membership_as_session($1, $2, $3)")
+        .bind(account.token_hash.as_slice())
         .bind(target)
         .bind(company_id)
         .execute(&state.pool)
@@ -566,11 +569,11 @@ async fn revoke_membership(
 
 async fn require_authority(
     pool: &PgPool,
-    actor: Uuid,
+    token_hash: &[u8],
     company_id: Uuid,
 ) -> Result<String, AdminError> {
-    sqlx::query_scalar::<_, Option<String>>("SELECT company_admin_authority($1, $2)")
-        .bind(actor)
+    sqlx::query_scalar::<_, Option<String>>("SELECT company_admin_authority_as_session($1, $2)")
+        .bind(token_hash)
         .bind(company_id)
         .fetch_one(pool)
         .await

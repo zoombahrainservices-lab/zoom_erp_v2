@@ -9,6 +9,7 @@ use crate::access::{self, AccessError, ReportScope, Scope, View};
 use crate::company_setup::{self, OrganizationInput};
 use crate::extract::CurrentAccount;
 use crate::ledger::{self, LedgerError};
+use crate::numbering;
 use crate::reports;
 use crate::state::ApiState;
 use crate::statements;
@@ -92,6 +93,22 @@ pub fn routes() -> Router<ApiState> {
         .route(
             "/companies/{company_id}/document-sequences",
             get(list_sequences).put(save_sequence),
+        )
+        .route(
+            "/companies/{company_id}/reference-registry",
+            get(reference_registry),
+        )
+        .route(
+            "/companies/{company_id}/reference-status",
+            get(reference_status),
+        )
+        .route(
+            "/companies/{company_id}/reference-series",
+            post(initialize_reference_series),
+        )
+        .route(
+            "/companies/{company_id}/reference-bindings",
+            post(bind_reference_vertical),
         )
         .route(
             "/companies/{company_id}/opening-balances",
@@ -504,12 +521,83 @@ async fn save_sequence(
             &state.pool,
             company_id,
             account.id,
+            &account.token_hash,
             &body.document_kind,
             &body.prefix,
             body.next_number,
         )
         .await?,
     )))
+}
+
+async fn reference_registry(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<numbering::ReferenceRegistry>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(numbering::registry(&state.pool, company_id).await?))
+}
+
+async fn reference_status(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<numbering::ReferenceStatus>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    Ok(Json(numbering::status(&state.pool, company_id).await?))
+}
+
+async fn initialize_reference_series(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<ReferenceSeriesInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<numbering::ReferenceStatus>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let vertical_id = if body.group_context {
+        None
+    } else {
+        body.vertical_id
+    };
+    scope.require_writable(&state.pool, vertical_id).await?;
+    numbering::initialize_series(
+        &state.pool,
+        company_id,
+        &account.token_hash,
+        numbering::SeriesRequest {
+            vertical_id,
+            group_context: body.group_context,
+            document_type: &body.document_type,
+            next_number: body.next_number,
+            reason: &body.reason,
+        },
+    )
+    .await?;
+    Ok(Json(numbering::status(&state.pool, company_id).await?))
+}
+
+async fn bind_reference_vertical(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<ReferenceBindingInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<numbering::ReferenceRegistry>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "manage_accounting").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    scope
+        .require_writable(&state.pool, Some(body.vertical_id))
+        .await?;
+    numbering::bind_vertical(
+        &state.pool,
+        company_id,
+        account.id,
+        body.vertical_id,
+        &body.official_code,
+    )
+    .await?;
+    Ok(Json(numbering::registry(&state.pool, company_id).await?))
 }
 
 async fn post_opening_balance(
@@ -526,7 +614,7 @@ async fn post_opening_balance(
     let journal_id = company_setup::post_opening_balance(
         &state.pool,
         company_id,
-        account.id,
+        &account.token_hash,
         company_setup::OpeningDraft {
             account_id: body.account_id,
             accounting_date: &body.accounting_date,
@@ -548,11 +636,21 @@ async fn list_organizations(
     Path(company_id): Path<Uuid>,
 ) -> Result<Json<OrganizationList>, HttpError> {
     authorize(&state, &account, company_id, "read_ledger").await?;
+    let references = numbering::party_references(&state.pool, company_id).await?;
+    let mut by_party: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for (organization_id, reference) in references {
+        by_party.entry(organization_id).or_default().push(reference);
+    }
     Ok(Json(OrganizationList {
         organizations: company_setup::organizations(&state.pool, company_id)
             .await?
             .into_iter()
-            .map(OrganizationBody::from)
+            .map(|organization| {
+                let mut body = OrganizationBody::from(organization);
+                body.references = by_party.remove(&body.id).unwrap_or_default();
+                body
+            })
             .collect(),
     }))
 }
@@ -563,12 +661,21 @@ async fn create_organization(
     Path(company_id): Path<Uuid>,
     body: Result<Json<OrganizationInputBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<OrganizationBody>, HttpError> {
-    authorize(&state, &account, company_id, "manage_accounting").await?;
+    authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
-    Ok(Json(OrganizationBody::from(
-        company_setup::create_organization(&state.pool, company_id, account.id, body.as_input())
-            .await?,
-    )))
+    let (organization, reference) = company_setup::create_organization(
+        &state.pool,
+        company_id,
+        account.id,
+        &account.token_hash,
+        body.as_input(),
+    )
+    .await?;
+    let mut response = OrganizationBody::from(organization);
+    if let Some(reference) = reference {
+        response.references = vec![reference];
+    }
+    Ok(Json(response))
 }
 
 async fn update_organization(
@@ -615,21 +722,25 @@ async fn create_contact(
 ) -> Result<Json<ContactBody>, HttpError> {
     authorize(&state, &account, company_id, "manage_accounting").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
-    Ok(Json(ContactBody::from(
-        company_setup::create_contact(
-            &state.pool,
-            company_id,
-            account.id,
-            organization_id,
-            company_setup::ContactDraft {
-                name: &body.name,
-                email: &body.email,
-                phone: &body.phone,
-                job_title: &body.job_title,
-            },
-        )
-        .await?,
-    )))
+    let (contact, reference) = company_setup::create_contact(
+        &state.pool,
+        company_id,
+        account.id,
+        &account.token_hash,
+        organization_id,
+        company_setup::ContactDraft {
+            name: &body.name,
+            email: &body.email,
+            phone: &body.phone,
+            job_title: &body.job_title,
+            vertical_id: body.vertical_id,
+            group_context: body.group_context,
+        },
+    )
+    .await?;
+    let mut response = ContactBody::from(contact);
+    response.reference_text = reference;
+    Ok(Json(response))
 }
 
 async fn create_journal(
@@ -721,7 +832,7 @@ async fn post_journal(
         ledger::post_journal(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             journal_id,
             body.version,
             &body.idempotency_key,
@@ -743,7 +854,7 @@ async fn reverse_journal(
         ledger::reverse_journal(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             journal_id,
             &body.idempotency_key,
             &body.accounting_date,
@@ -796,6 +907,17 @@ impl From<LedgerError> for HttpError {
             LedgerError::Unavailable => Self::Unavailable,
             LedgerError::Validation(code, message) => Self::Validation { code, message },
             LedgerError::Conflict(code, message) => Self::Conflict { code, message },
+            LedgerError::Field {
+                conflict,
+                code,
+                message,
+                field,
+            } => Self::Field {
+                conflict,
+                code,
+                message,
+                field,
+            },
         }
     }
 }
@@ -811,6 +933,12 @@ enum HttpError {
     Conflict {
         code: &'static str,
         message: &'static str,
+    },
+    Field {
+        conflict: bool,
+        code: &'static str,
+        message: &'static str,
+        field: String,
     },
     Denied {
         code: &'static str,
@@ -836,6 +964,19 @@ impl axum::response::IntoResponse for HttpError {
             Self::Validation { code, message } => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({"error": code, "message": message}),
+            ),
+            Self::Field {
+                conflict,
+                code,
+                message,
+                field,
+            } => (
+                if conflict {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                },
+                serde_json::json!({"error": code, "message": message, "field": field}),
             ),
             Self::Conflict { code, message } => (
                 StatusCode::CONFLICT,
@@ -927,6 +1068,7 @@ struct AccountBody {
     account_type: String,
     reporting_category: String,
     active: bool,
+    is_cash_equivalent: bool,
 }
 
 impl From<ledger::Account> for AccountBody {
@@ -938,6 +1080,7 @@ impl From<ledger::Account> for AccountBody {
             account_type: account.account_type,
             reporting_category: account.reporting_category,
             active: account.active,
+            is_cash_equivalent: account.cash_equivalent,
         }
     }
 }
@@ -1192,6 +1335,7 @@ struct JournalSummaryBody {
     description: String,
     state: String,
     posted_number: Option<i64>,
+    business_reference: Option<String>,
 }
 
 impl From<ledger::JournalSummary> for JournalSummaryBody {
@@ -1203,6 +1347,7 @@ impl From<ledger::JournalSummary> for JournalSummaryBody {
             description: journal.description,
             state: journal.state,
             posted_number: journal.posted_number,
+            business_reference: journal.business_reference,
         }
     }
 }
@@ -1210,6 +1355,8 @@ impl From<ledger::JournalSummary> for JournalSummaryBody {
 #[derive(Deserialize)]
 struct JournalInput {
     vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_numbering: bool,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1220,6 +1367,8 @@ struct JournalInput {
 struct JournalUpdate {
     version: i64,
     vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_numbering: bool,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1238,6 +1387,7 @@ impl JournalInput {
     fn into_draft(self) -> Result<ledger::JournalDraft, HttpError> {
         draft(
             self.vertical_id,
+            self.group_numbering,
             self.accounting_date,
             self.description,
             self.reference,
@@ -1250,6 +1400,7 @@ impl JournalUpdate {
     fn into_draft(self) -> Result<ledger::JournalDraft, HttpError> {
         draft(
             self.vertical_id,
+            self.group_numbering,
             self.accounting_date,
             self.description,
             self.reference,
@@ -1260,6 +1411,7 @@ impl JournalUpdate {
 
 fn draft(
     vertical_id: Option<Uuid>,
+    group_numbering: bool,
     accounting_date: Option<String>,
     description: String,
     reference: Option<String>,
@@ -1267,6 +1419,7 @@ fn draft(
 ) -> Result<ledger::JournalDraft, HttpError> {
     Ok(ledger::JournalDraft {
         vertical_id,
+        group_numbering,
         accounting_date,
         description,
         reference,
@@ -1294,6 +1447,8 @@ struct JournalBody {
     state: String,
     version: i64,
     posted_number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    business_reference: Option<String>,
     reversal_of_journal_id: Option<Uuid>,
     reversed_by_journal_id: Option<Uuid>,
     reversal_reason: Option<String>,
@@ -1327,6 +1482,7 @@ impl From<ledger::Journal> for JournalBody {
             state: journal.state,
             version: journal.version,
             posted_number: journal.posted_number,
+            business_reference: journal.business_reference,
             reversal_of_journal_id: journal.reversal_of_journal_id,
             reversed_by_journal_id: journal.reversed_by_journal_id,
             reversal_reason: journal.reversal_reason,
@@ -1483,6 +1639,8 @@ struct OrganizationBody {
     phone: String,
     email: String,
     active: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<String>,
 }
 
 impl From<company_setup::Organization> for OrganizationBody {
@@ -1497,6 +1655,7 @@ impl From<company_setup::Organization> for OrganizationBody {
             phone: organization.phone,
             email: organization.email,
             active: organization.active,
+            references: Vec::new(),
         }
     }
 }
@@ -1510,6 +1669,12 @@ struct OrganizationInputBody {
     tax_identifier: String,
     phone: String,
     email: String,
+    #[serde(default)]
+    vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_context: bool,
+    #[serde(default)]
+    vertical_code: Option<String>,
 }
 
 impl OrganizationInputBody {
@@ -1522,6 +1687,9 @@ impl OrganizationInputBody {
             tax_identifier: &self.tax_identifier,
             phone: &self.phone,
             email: &self.email,
+            vertical_id: self.vertical_id,
+            group_context: self.group_context,
+            vertical_code: self.vertical_code.clone(),
         }
     }
 }
@@ -1546,6 +1714,8 @@ struct ContactBody {
     email: String,
     phone: String,
     job_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_text: Option<String>,
 }
 
 impl From<company_setup::Contact> for ContactBody {
@@ -1557,6 +1727,7 @@ impl From<company_setup::Contact> for ContactBody {
             email: contact.email,
             phone: contact.phone,
             job_title: contact.job_title,
+            reference_text: None,
         }
     }
 }
@@ -1570,4 +1741,24 @@ struct ContactInput {
     phone: String,
     #[serde(default)]
     job_title: String,
+    #[serde(default)]
+    vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_context: bool,
+}
+
+#[derive(Deserialize)]
+struct ReferenceSeriesInput {
+    vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_context: bool,
+    document_type: String,
+    next_number: i64,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct ReferenceBindingInput {
+    vertical_id: Uuid,
+    official_code: String,
 }

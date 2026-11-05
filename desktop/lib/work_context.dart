@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 import 'auth_api.dart';
 import 'ledger_api.dart';
@@ -195,4 +195,37 @@ class UnsavedWorkScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(UnsavedWorkScope oldWidget) => false;
+}
+
+/// Asks before a company, vertical, or page change throws away an open editor.
+/// Returns true when there is nothing unsaved or the user chooses to discard it.
+Future<bool> confirmLeaveUnsaved(
+  BuildContext context,
+  UnsavedWork? work,
+) async {
+  if (work == null || !work.any) {
+    return true;
+  }
+  final discard = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Unsaved adjustment'),
+      content: const Text(
+        'This adjustment has entries that are not saved. Stay on this screen to keep them.',
+      ),
+      actions: [
+        TextButton(
+          key: const Key('keep-unsaved-work'),
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Stay'),
+        ),
+        TextButton(
+          key: const Key('discard-unsaved-work'),
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Discard'),
+        ),
+      ],
+    ),
+  );
+  return discard == true;
 }

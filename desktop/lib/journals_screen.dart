@@ -6,6 +6,7 @@ import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'money.dart';
+import 'work_context.dart';
 
 class JournalsScreen extends StatefulWidget {
   const JournalsScreen({
@@ -32,11 +33,15 @@ class JournalsScreen extends StatefulWidget {
 }
 
 class _LineEditors {
-  _LineEditors()
+  _LineEditors(VoidCallback onChanged)
     : accountId = null,
       description = TextEditingController(),
       debit = TextEditingController(),
-      credit = TextEditingController();
+      credit = TextEditingController() {
+    description.addListener(onChanged);
+    debit.addListener(onChanged);
+    credit.addListener(onChanged);
+  }
 
   String? accountId;
   final TextEditingController description;
@@ -56,7 +61,10 @@ class _JournalsScreenState extends State<JournalsScreen> {
   final _date = TextEditingController();
   final _description = TextEditingController();
   final _reference = TextEditingController();
-  final List<_LineEditors> _lines = [_LineEditors(), _LineEditors()];
+  final List<_LineEditors> _lines = [];
+  UnsavedWork? _work;
+  var _silenceEdits = false;
+  var _shownDirty = false;
   List<JournalSummary> _journals = const [];
   List<LedgerAccount> _accounts = const [];
   final List<String?> _cursors = [null];
@@ -75,11 +83,45 @@ class _JournalsScreenState extends State<JournalsScreen> {
   bool get _canWrite =>
       widget.role == 'company_administrator' || widget.role == 'accountant';
 
+  bool get _dirty => _editing && _savedBody != _bodyFingerprint();
+
   @override
   void initState() {
     super.initState();
+    _lines.add(_LineEditors(_onEdit));
+    _lines.add(_LineEditors(_onEdit));
+    _date.addListener(_onEdit);
+    _description.addListener(_onEdit);
+    _reference.addListener(_onEdit);
     _loadList();
     _loadYear();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = UnsavedWorkScope.of(context);
+    if (!identical(next, _work)) {
+      _work?.report(this, false);
+      _work = next;
+    }
+    _publishUnsaved();
+  }
+
+  void _onEdit() {
+    if (_silenceEdits || !mounted) {
+      return;
+    }
+    final dirty = _dirty;
+    _work?.report(this, dirty);
+    if (dirty != _shownDirty) {
+      setState(() => _shownDirty = dirty);
+    }
+  }
+
+  void _publishUnsaved() {
+    _shownDirty = _dirty;
+    _work?.report(this, _shownDirty);
   }
 
   Future<void> _loadYear() async {
@@ -118,6 +160,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
 
   @override
   void dispose() {
+    _work?.report(this, false);
     _from.dispose();
     _to.dispose();
     _date.dispose();
@@ -194,6 +237,12 @@ class _JournalsScreenState extends State<JournalsScreen> {
     if (_busy) {
       return;
     }
+    if (_dirty && !await confirmLeaveUnsaved(context, _work)) {
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -211,13 +260,17 @@ class _JournalsScreenState extends State<JournalsScreen> {
       if (!mounted) {
         return;
       }
+      _silenceEdits = true;
       _fill(journal, accounts);
+      _savedBody = journal.state == 'draft' ? _bodyFingerprint() : null;
+      _silenceEdits = false;
       setState(() {
         _accounts = accounts;
         _open = journal;
         _editing = journal.state == 'draft';
         _busy = false;
       });
+      _publishUnsaved();
     } on LedgerException catch (error) {
       _fail(error);
     }
@@ -234,7 +287,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
       ..clear()
       ..addAll(
         journal.lines.map((line) {
-          final editors = _LineEditors()
+          final editors = _LineEditors(_onEdit)
             ..accountId = line.accountId
             ..description.text = line.description
             ..debit.text = line.debit
@@ -243,8 +296,8 @@ class _JournalsScreenState extends State<JournalsScreen> {
         }),
       );
     if (_lines.isEmpty) {
-      _lines.add(_LineEditors());
-      _lines.add(_LineEditors());
+      _lines.add(_LineEditors(_onEdit));
+      _lines.add(_LineEditors(_onEdit));
     }
     _accounts = accounts;
   }
@@ -265,23 +318,27 @@ class _JournalsScreenState extends State<JournalsScreen> {
       if (!mounted) {
         return;
       }
+      _silenceEdits = true;
       for (final line in _lines) {
         line.dispose();
       }
       _lines
         ..clear()
-        ..add(_LineEditors())
-        ..add(_LineEditors());
+        ..add(_LineEditors(_onEdit))
+        ..add(_LineEditors(_onEdit));
       _date.clear();
       _description.clear();
       _reference.clear();
       _postKey = null;
+      _savedBody = null;
+      _silenceEdits = false;
       setState(() {
         _accounts = accounts;
         _open = null;
         _editing = true;
         _busy = false;
       });
+      _publishUnsaved();
     } on LedgerException catch (error) {
       _fail(error);
     }
@@ -300,7 +357,11 @@ class _JournalsScreenState extends State<JournalsScreen> {
   }
 
   String _bodyFingerprint() {
-    return '${_date.text.trim()}|${_description.text.trim()}|${_reference.text.trim()}|${_payloadLines()}';
+    try {
+      return '${_date.text.trim()}|${_description.text.trim()}|${_reference.text.trim()}|${_payloadLines()}';
+    } on MoneyException {
+      return 'invalid|${_date.text}|${_description.text}|${_reference.text}|${[for (final line in _lines) '${line.accountId}|${line.description.text}|${line.debit.text}|${line.credit.text}']}';
+    }
   }
 
   Future<void> _save() async {
@@ -334,6 +395,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         _busy = false;
         _error = null;
       });
+      _publishUnsaved();
     } on LedgerException catch (error) {
       _fail(error);
     } on MoneyException catch (error) {
@@ -344,6 +406,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         _busy = false;
         _error = error.message;
       });
+      _publishUnsaved();
     }
   }
 
@@ -425,6 +488,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         _editing = false;
         _busy = false;
       });
+      _publishUnsaved();
     } on LedgerException catch (error) {
       if (!error.uncertain) {
         _postKey = null;
@@ -438,6 +502,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         _busy = false;
         _error = error.message;
       });
+      _publishUnsaved();
     }
   }
 
@@ -465,6 +530,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         _editing = false;
         _busy = false;
       });
+      _publishUnsaved();
       await _loadList();
     } on LedgerException catch (error) {
       _fail(error);
@@ -537,6 +603,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         _editing = false;
         _busy = false;
       });
+      _publishUnsaved();
     } on LedgerException catch (error) {
       if (!error.uncertain) {
         _reverseKey = null;
@@ -557,6 +624,27 @@ class _JournalsScreenState extends State<JournalsScreen> {
       _busy = false;
       _error = error.message;
     });
+    _publishUnsaved();
+  }
+
+  Future<void> _closeEditor() async {
+    if (_busy) {
+      return;
+    }
+    if (_dirty && !await confirmLeaveUnsaved(context, _work)) {
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _open = null;
+      _editing = false;
+      _error = null;
+      _savedBody = null;
+    });
+    _publishUnsaved();
+    await _loadList();
   }
 
   String _newKey() {
@@ -691,150 +779,158 @@ class _JournalsScreenState extends State<JournalsScreen> {
             _lines.any((line) => line.accountId == account.id))
           account,
     ];
-    return LedgerPage(
-      title: journal?.state == 'posted' ? 'Posted journal' : 'Journal draft',
-      embedded: widget.embedded,
-      children: [
-        if (journal?.postedNumber != null)
-          Text('Journal number ${journal!.postedNumber}'),
-        if (journal?.reversalOfJournalId != null)
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => _openJournal(journal!.reversalOfJournalId!),
-            child: const Text('Original journal'),
-          ),
-        if (journal?.reversedByJournalId != null)
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => _openJournal(journal!.reversedByJournalId!),
-            child: const Text('Reversal journal'),
-          ),
-        if (journal?.reversalReason != null)
-          Text('Reversal reason: ${journal!.reversalReason}'),
-        AccountingDateField(
-          controller: _date,
-          label: 'Accounting date',
-          enabled: !readOnly && !_busy,
-        ),
-        TextField(
-          controller: _description,
-          enabled: !readOnly && !_busy,
-          decoration: const InputDecoration(labelText: 'Description'),
-        ),
-        TextField(
-          controller: _reference,
-          enabled: !readOnly && !_busy,
-          decoration: const InputDecoration(labelText: 'Reference (optional)'),
-        ),
-        const SizedBox(height: 12),
-        for (var index = 0; index < _lines.length; index += 1) ...[
-          DropdownButton<String>(
-            value:
-                choices.any((account) => account.id == _lines[index].accountId)
-                ? _lines[index].accountId
-                : null,
-            hint: Text(readOnly ? _postedAccountLabel(index) : 'Account'),
-            items: [
-              for (final account in choices)
-                DropdownMenuItem(
-                  value: account.id,
-                  child: Text('${account.code} ${account.name}'),
-                ),
-            ],
-            onChanged: readOnly || _busy
-                ? null
-                : (value) => setState(() => _lines[index].accountId = value),
-          ),
-          TextField(
-            controller: _lines[index].description,
-            enabled: !readOnly && !_busy,
-            decoration: const InputDecoration(labelText: 'Line description'),
-          ),
-          TextField(
-            key: Key('debit-$index'),
-            controller: _lines[index].debit,
-            enabled: !readOnly && !_busy,
-            decoration: const InputDecoration(labelText: 'Debit'),
-            onChanged: (_) => setState(() {}),
-          ),
-          TextField(
-            key: Key('credit-$index'),
-            controller: _lines[index].credit,
-            enabled: !readOnly && !_busy,
-            decoration: const InputDecoration(labelText: 'Credit'),
-            onChanged: (_) => setState(() {}),
-          ),
-          if (!readOnly && _lines.length > 2)
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _closeEditor();
+        }
+      },
+      child: LedgerPage(
+        title: journal?.state == 'posted' ? 'Posted journal' : 'Journal draft',
+        embedded: widget.embedded,
+        children: [
+          if (journal?.postedNumber != null)
+            Text('Journal number ${journal!.postedNumber}'),
+          if (journal?.reversalOfJournalId != null)
             TextButton(
               onPressed: _busy
                   ? null
-                  : () {
-                      final removed = _lines.removeAt(index);
-                      removed.dispose();
-                      setState(() {});
-                    },
-              child: const Text('Remove line'),
+                  : () => _openJournal(journal!.reversalOfJournalId!),
+              child: const Text('Original journal'),
             ),
-          const Divider(),
-        ],
-        Text('Debit total ${totals.debit}', key: const Key('debit-total')),
-        Text('Credit total ${totals.credit}', key: const Key('credit-total')),
-        Text('Difference ${totals.difference}', key: const Key('difference')),
-        if (totals.error != null) LedgerErrorText(totals.error),
-        LedgerErrorText(_error),
-        const SizedBox(height: 12),
-        if (!readOnly && _canWrite) ...[
-          OutlinedButton(
-            onPressed: _busy
-                ? null
-                : () {
-                    setState(() => _lines.add(_LineEditors()));
-                  },
-            child: const Text('Add line'),
-          ),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _busy ? null : _save,
-            style: ledgerButtonStyle(),
-            child: const Text('Save draft'),
-          ),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _busy ? null : _post,
-            style: ledgerButtonStyle(),
-            child: const Text('Post'),
-          ),
-          if (journal != null)
+          if (journal?.reversedByJournalId != null)
             TextButton(
-              onPressed: _busy ? null : _cancelDraft,
-              child: const Text('Cancel draft'),
+              onPressed: _busy
+                  ? null
+                  : () => _openJournal(journal!.reversedByJournalId!),
+              child: const Text('Reversal journal'),
             ),
-        ],
-        if (readOnly &&
-            _canWrite &&
-            journal?.state == 'posted' &&
-            journal?.reversedByJournalId == null)
-          FilledButton(
-            onPressed: _busy ? null : _reverse,
-            style: ledgerButtonStyle(),
-            child: const Text('Reverse'),
+          if (journal?.reversalReason != null)
+            Text('Reversal reason: ${journal!.reversalReason}'),
+          AccountingDateField(
+            controller: _date,
+            label: 'Accounting date',
+            enabled: !readOnly && !_busy,
           ),
-        TextButton(
-          onPressed: _busy
-              ? null
-              : () {
-                  setState(() {
-                    _open = null;
-                    _editing = false;
-                    _error = null;
-                  });
-                  _loadList();
-                },
-          child: const Text('Back to list'),
-        ),
-      ],
+          TextField(
+            controller: _description,
+            enabled: !readOnly && !_busy,
+            decoration: const InputDecoration(labelText: 'Description'),
+          ),
+          TextField(
+            controller: _reference,
+            enabled: !readOnly && !_busy,
+            decoration: const InputDecoration(
+              labelText: 'Reference (optional)',
+            ),
+          ),
+          const SizedBox(height: 12),
+          for (var index = 0; index < _lines.length; index += 1) ...[
+            DropdownButton<String>(
+              value:
+                  choices.any(
+                    (account) => account.id == _lines[index].accountId,
+                  )
+                  ? _lines[index].accountId
+                  : null,
+              hint: Text(readOnly ? _postedAccountLabel(index) : 'Account'),
+              items: [
+                for (final account in choices)
+                  DropdownMenuItem(
+                    value: account.id,
+                    child: Text('${account.code} ${account.name}'),
+                  ),
+              ],
+              onChanged: readOnly || _busy
+                  ? null
+                  : (value) {
+                      setState(() => _lines[index].accountId = value);
+                      _publishUnsaved();
+                    },
+            ),
+            TextField(
+              controller: _lines[index].description,
+              enabled: !readOnly && !_busy,
+              decoration: const InputDecoration(labelText: 'Line description'),
+            ),
+            TextField(
+              key: Key('debit-$index'),
+              controller: _lines[index].debit,
+              enabled: !readOnly && !_busy,
+              decoration: const InputDecoration(labelText: 'Debit'),
+              onChanged: (_) => setState(() {}),
+            ),
+            TextField(
+              key: Key('credit-$index'),
+              controller: _lines[index].credit,
+              enabled: !readOnly && !_busy,
+              decoration: const InputDecoration(labelText: 'Credit'),
+              onChanged: (_) => setState(() {}),
+            ),
+            if (!readOnly && _lines.length > 2)
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () {
+                        final removed = _lines.removeAt(index);
+                        removed.dispose();
+                        setState(() {});
+                        _publishUnsaved();
+                      },
+                child: const Text('Remove line'),
+              ),
+            const Divider(),
+          ],
+          Text('Debit total ${totals.debit}', key: const Key('debit-total')),
+          Text('Credit total ${totals.credit}', key: const Key('credit-total')),
+          Text('Difference ${totals.difference}', key: const Key('difference')),
+          if (totals.error != null) LedgerErrorText(totals.error),
+          LedgerErrorText(_error),
+          const SizedBox(height: 12),
+          if (!readOnly && _canWrite) ...[
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () {
+                      setState(() => _lines.add(_LineEditors(_onEdit)));
+                      _publishUnsaved();
+                    },
+              child: const Text('Add line'),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              onPressed: _busy ? null : _save,
+              style: ledgerButtonStyle(),
+              child: const Text('Save draft'),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              onPressed: _busy ? null : _post,
+              style: ledgerButtonStyle(),
+              child: const Text('Post'),
+            ),
+            if (journal != null)
+              TextButton(
+                onPressed: _busy ? null : _cancelDraft,
+                child: const Text('Cancel draft'),
+              ),
+          ],
+          if (readOnly &&
+              _canWrite &&
+              journal?.state == 'posted' &&
+              journal?.reversedByJournalId == null)
+            FilledButton(
+              onPressed: _busy ? null : _reverse,
+              style: ledgerButtonStyle(),
+              child: const Text('Reverse'),
+            ),
+          TextButton(
+            onPressed: _busy ? null : _closeEditor,
+            child: const Text('Back to list'),
+          ),
+        ],
+      ),
     );
   }
 }

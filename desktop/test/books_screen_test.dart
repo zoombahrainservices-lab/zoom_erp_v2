@@ -96,6 +96,60 @@ void main() {
     final text = String.fromCharCodes(bytes);
     expect(text, contains('4000 Sales Revenue'));
     expect(text, contains('1111.000'));
+    expect(text, contains('FF065274'));
     expect(String.fromCharCodes(bytes.take(2)), 'PK');
+  });
+
+  test('a statement workbook has a title, balances, and an aging sheet', () {
+    final bytes = buildPartyStatementXlsx(
+      title: 'Supplier statement',
+      companyName: 'Zoom Real Estate',
+      partyLabel: 'Supplier',
+      partyName: 'Gulf Supplies',
+      from: '2026-01-01',
+      to: '2026-11-04',
+      opening: '0.000',
+      closing: '110.000',
+      lines: const [
+        {
+          'line_date': '2026-11-03',
+          'kind': 'bill',
+          'document_number': 'ZGC-REA-BIL-2026-000001',
+          'description': 'Materials',
+          'debit': '0.000',
+          'credit': '110.000',
+          'balance': '110.000',
+        },
+      ],
+      balanceKey: 'balance',
+      aging: const {
+        'as_of': '2026-11-04',
+        'current': '110.000',
+        'days_1_30': '0.000',
+        'days_31_60': '0.000',
+        'days_61_90': '0.000',
+        'days_over_90': '0.000',
+        'outstanding_total': '110.000',
+        'unallocated_payments': '0.000',
+        'rows': [
+          {
+            'document_number': 'ZGC-REA-BIL-2026-000001',
+            'supplier_name': 'Gulf Supplies',
+            'document_date': '2026-11-03',
+            'due_date': '2026-12-03',
+            'total': '110.000',
+            'outstanding': '110.000',
+            'bucket': 'current',
+          },
+        ],
+      },
+    );
+    final text = utf8.decode(bytes, allowMalformed: true);
+    expect(text, contains('Supplier statement'));
+    expect(text, contains('Gulf Supplies'));
+    expect(text, contains('Balance carried forward'));
+    expect(text, contains('ZGC-REA-BIL-2026-000001'));
+    expect(text, contains('name="Aging"'));
+    expect(text, contains('FF065274'));
   });
 }

@@ -37,6 +37,21 @@ function Read-DotEnv([string]$Path) {
     $map
 }
 
+function Add-SessionMacKey([string]$Path) {
+    $map = Read-DotEnv $Path
+    if ($map.ContainsKey('SESSION_MAC_KEY') -and $map['SESSION_MAC_KEY'] -match '^[0-9a-fA-F]{64}$' -and $map['SESSION_MAC_KEY'] -ne ('0' * 64)) {
+        return
+    }
+    $key = New-HexSecret
+    $suffix = @"
+
+SESSION_MAC_KEY=$key
+"@
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::AppendAllText($Path, $suffix.Replace("`r`n", "`n"), $utf8)
+    Write-Output 'Added the session mac key to .env. The key was not printed.'
+}
+
 function Add-MigratorCredentials([string]$Path) {
     $map = Read-DotEnv $Path
     if ($map.ContainsKey('DATABASE_MIGRATOR_PASSWORD') -and $map['DATABASE_MIGRATOR_PASSWORD']) {
@@ -67,6 +82,7 @@ function Invoke-AdminSql([string]$Database, [string]$Sql, [string]$Secret) {
 }
 
 Add-MigratorCredentials $EnvFile
+Add-SessionMacKey $EnvFile
 $map = Read-DotEnv $EnvFile
 $migratorPassword = $map['DATABASE_MIGRATOR_PASSWORD']
 if (-not $migratorPassword) {
@@ -109,6 +125,28 @@ GRANT USAGE, CREATE ON SCHEMA public TO zoom_migrator;
 Invoke-AdminSql 'zoom_accounting' $schemaSql $migratorPassword
 Invoke-AdminSql 'zoom_accounting_test' $schemaSql $migratorPassword
 
+$cryptoSql = @'
+CREATE SCHEMA IF NOT EXISTS app_private AUTHORIZATION zoom_migrator;
+DO $$
+DECLARE
+    installed text;
+BEGIN
+    SELECT n.nspname INTO installed
+    FROM pg_extension AS e
+    JOIN pg_namespace AS n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pgcrypto';
+    IF installed IS NULL THEN
+        CREATE EXTENSION pgcrypto WITH SCHEMA app_private;
+    ELSIF installed <> 'app_private' THEN
+        ALTER EXTENSION pgcrypto SET SCHEMA app_private;
+    END IF;
+END $$;
+GRANT USAGE ON SCHEMA app_private TO zoom_migrator;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA app_private TO zoom_migrator;
+'@
+Invoke-AdminSql 'zoom_accounting' $cryptoSql $migratorPassword
+Invoke-AdminSql 'zoom_accounting_test' $cryptoSql $migratorPassword
+
 $previousPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 $logs = docker logs zoom-accounting-postgres 2>&1 | Out-String
@@ -135,4 +173,15 @@ function Invoke-Migrate([string]$DatabaseName) {
 
 Invoke-Migrate 'zoom_accounting'
 Invoke-Migrate 'zoom_accounting_test'
-Write-Output 'Migrations applied. Existing database data was kept.'
+
+$sessionKey = $map['SESSION_MAC_KEY']
+if ($sessionKey -notmatch '^[0-9a-fA-F]{64}$' -or $sessionKey -eq ('0' * 64)) {
+    throw 'SESSION_MAC_KEY must be 64 hexadecimal characters and must not be all zeroes.'
+}
+$keySql = @"
+\set session_mac_key '$sessionKey'
+SELECT app_private.install_session_mac_key(decode(:'session_mac_key', 'hex'));
+"@
+Invoke-AdminSql 'zoom_accounting' $keySql $sessionKey
+Invoke-AdminSql 'zoom_accounting_test' $keySql $sessionKey
+Write-Output 'Migrations applied. The session mac key is installed. Existing database data was kept.'

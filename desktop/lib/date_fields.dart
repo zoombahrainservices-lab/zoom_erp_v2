@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
+import 'field_error.dart';
 
 final _apiDate = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 final _displayDate = RegExp(r'^(\d{2})/(\d{2})/(\d{4})$');
@@ -66,12 +67,18 @@ class AccountingDateField extends StatefulWidget {
     required this.controller,
     required this.label,
     this.enabled = true,
+    this.error,
+    this.focusNode,
+    this.onEdited,
     super.key,
   });
 
   final TextEditingController controller;
   final String label;
   final bool enabled;
+  final String? error;
+  final FocusNode? focusNode;
+  final VoidCallback? onEdited;
 
   @override
   State<AccountingDateField> createState() => _AccountingDateFieldState();
@@ -125,6 +132,7 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
     _writing = true;
     widget.controller.text = date == null ? value.trim() : dateToApi(date);
     _writing = false;
+    widget.onEdited?.call();
     setState(() {});
   }
 
@@ -145,6 +153,7 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
     widget.controller.text = dateToApi(local);
     _display.text = dateToDisplay(local);
     _writing = false;
+    widget.onEdited?.call();
     setState(() {});
   }
 
@@ -152,7 +161,13 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
   Widget build(BuildContext context) {
     final typed = _display.text.trim();
     final invalid = typed.isNotEmpty && _parseTyped(typed) == null;
-    return TextField(
+    final shown = widget.error ?? (invalid ? 'Use a real date.' : null);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FieldErrorText(shown),
+        TextField(
+      focusNode: widget.focusNode,
       controller: _display,
       enabled: widget.enabled,
       decoration: InputDecoration(
@@ -162,14 +177,19 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
         filled: true,
         fillColor: Colors.white,
         contentPadding: const EdgeInsets.fromLTRB(12, 14, 8, 14),
+        enabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(
+            color: shown == null ? const Color(0xFFD0D7DC) : fieldErrorColor,
+            width: shown == null ? 1 : 1.5,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderSide: BorderSide(
+            color: shown == null ? zoomLightBlue : fieldErrorColor,
+            width: 1.5,
+          ),
+        ),
         border: const OutlineInputBorder(),
-        enabledBorder: const OutlineInputBorder(
-          borderSide: BorderSide(color: Color(0xFFD0D7DC)),
-        ),
-        focusedBorder: const OutlineInputBorder(
-          borderSide: BorderSide(color: zoomLightBlue, width: 1.5),
-        ),
-        errorText: invalid ? 'Use a real date, such as 02/11/2026.' : null,
         suffixIcon: IconButton(
           tooltip: 'Choose date',
           onPressed: widget.enabled ? _pick : null,
@@ -177,6 +197,8 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
         ),
       ),
       onChanged: _typed,
+        ),
+      ],
     );
   }
 }

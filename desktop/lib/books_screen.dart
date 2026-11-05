@@ -2,11 +2,11 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-import 'connection_screen.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'report_excel.dart';
+import 'zoom_design.dart';
 
 class BooksScreen extends StatefulWidget {
   const BooksScreen({
@@ -148,7 +148,7 @@ class _BooksScreenState extends State<BooksScreen> {
           )
         else
           AccountingDateRange(from: _from, to: _to, enabled: !_busy),
-        const SizedBox(height: 12),
+        const SizedBox(height: ZoomSpace.button),
         Align(
           alignment: Alignment.centerLeft,
           child: Row(
@@ -156,37 +156,14 @@ class _BooksScreenState extends State<BooksScreen> {
               FilledButton(
                 key: const Key('books-run'),
                 onPressed: _busy ? null : _load,
-                style: FilledButton.styleFrom(
-                  backgroundColor: zoomLightBlue,
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: zoomLightBlue.withValues(
-                    alpha: 0.55,
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  minimumSize: const Size(0, 40),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                ),
+                style: zoomToolbarButtonStyle(),
                 child: const Text('Run report'),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: ZoomSpace.button),
               OutlinedButton(
                 key: const Key('books-excel'),
                 onPressed: _busy || result == null ? null : _downloadExcel,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: zoomDarkBlue,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  minimumSize: const Size(0, 40),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
+                style: zoomOutlineButtonStyle(),
                 child: const Text('Download Excel'),
               ),
             ],
@@ -221,8 +198,17 @@ class _BooksScreenState extends State<BooksScreen> {
       return;
     }
     final sheet = _sheet(result);
+    final asOf = _report == 'Trial balance' || _report == 'Balance sheet';
     final bytes = buildReportXlsx(
       sheetName: _report,
+      title: _report,
+      details: [
+        widget.companyName,
+        asOf
+            ? 'As of ${_to.text.trim()}'
+            : '${_from.text.trim()}  to  ${_to.text.trim()}',
+        'Amounts in BHD',
+      ],
       headers: sheet.headers,
       rows: [for (final row in sheet.rows) row.cells],
       boldRows: {
@@ -561,7 +547,7 @@ class _ReportTable extends StatelessWidget {
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFD5DEE3)),
+            border: Border.all(color: ZoomColors.line),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(8),
@@ -570,7 +556,7 @@ class _ReportTable extends StatelessWidget {
               defaultVerticalAlignment: TableCellVerticalAlignment.middle,
               children: [
                 TableRow(
-                  decoration: const BoxDecoration(color: Color(0xFFF4F8FA)),
+                  decoration: const BoxDecoration(color: ZoomColors.canvas),
                   children: [
                     for (var index = 0; index < headers.length; index += 1)
                       _cell(headers[index], index, header: true),
@@ -579,9 +565,9 @@ class _ReportTable extends StatelessWidget {
                 for (final row in rows)
                   TableRow(
                     decoration: BoxDecoration(
-                      color: row.bold ? const Color(0xFFF4F8FA) : Colors.white,
+                      color: row.bold ? ZoomColors.canvas : ZoomColors.surface,
                       border: const Border(
-                        top: BorderSide(color: Color(0xFFE4EAEE)),
+                        top: BorderSide(color: ZoomColors.lineSoft),
                       ),
                     ),
                     children: [
@@ -619,7 +605,7 @@ class _ReportTable extends StatelessWidget {
         style: TextStyle(
           fontWeight: header || bold ? FontWeight.w700 : FontWeight.w400,
           fontSize: 13,
-          color: header ? zoomDarkBlue : const Color(0xFF1C2B33),
+          color: header ? ZoomColors.ink : ZoomColors.body,
         ),
       ),
     );

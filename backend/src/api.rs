@@ -20,10 +20,14 @@ pub fn router(state: ApiState) -> Router {
     let sales = crate::sales_http::routes().layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
     let purchases = crate::purchases_http::routes()
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024));
+    let attachments = crate::attachments_http::routes();
+    let corrections =
+        crate::corrections_http::routes().layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
     let admin = crate::admin_http::routes().layer(axum::extract::DefaultBodyLimit::max(16 * 1024));
     Router::new()
         .route("/health", get(health))
         .route("/db-health", get(db_health))
+        .route("/setup", get(setup_status).post(setup_create))
         .route("/logout", post(logout))
         .route("/session", get(current_session))
         .route("/companies", get(list_companies))
@@ -32,6 +36,8 @@ pub fn router(state: ApiState) -> Router {
         .merge(ledger)
         .merge(sales)
         .merge(purchases)
+        .merge(attachments)
+        .merge(corrections)
         .merge(admin)
         .with_state(state)
 }
@@ -42,6 +48,29 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn db_health(State(state): State<ApiState>) -> (StatusCode, Json<serde_json::Value>) {
     database_health_response(state.probe.probe().await)
+}
+
+async fn setup_status(State(state): State<ApiState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let needed = crate::provision::setup_needed(&state.pool)
+        .await
+        .map_err(|_| ApiError::Unavailable)?;
+    Ok(Json(serde_json::json!({ "needed": needed })))
+}
+
+async fn setup_create(
+    State(state): State<ApiState>,
+    body: Result<Json<SetupBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    match crate::provision::create_first_administrator(&state.pool, &body.username, &body.password)
+        .await
+    {
+        Ok(()) => Ok(StatusCode::CREATED),
+        Err(crate::provision::ProvisionError::InvalidUsername) => Err(ApiError::InvalidUsername),
+        Err(crate::provision::ProvisionError::InvalidPassword) => Err(ApiError::InvalidPassword),
+        Err(crate::provision::ProvisionError::AlreadyExists) => Err(ApiError::SetupClosed),
+        Err(_) => Err(ApiError::Unavailable),
+    }
 }
 
 async fn login(
@@ -173,8 +202,17 @@ impl From<CompanyAccess> for CompanyBody {
     }
 }
 
+#[derive(Deserialize)]
+struct SetupBody {
+    username: String,
+    password: String,
+}
+
 enum ApiError {
     InvalidRequest,
+    InvalidUsername,
+    InvalidPassword,
+    SetupClosed,
     InvalidCredentials,
     AuthenticationRequired,
     NotFound,
@@ -196,6 +234,9 @@ impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         let (status, error) = match self {
             Self::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::InvalidUsername => (StatusCode::BAD_REQUEST, "invalid_username"),
+            Self::InvalidPassword => (StatusCode::BAD_REQUEST, "invalid_password"),
+            Self::SetupClosed => (StatusCode::CONFLICT, "already_configured"),
             Self::InvalidCredentials => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
             Self::AuthenticationRequired => (StatusCode::UNAUTHORIZED, "authentication_required"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
@@ -214,7 +255,6 @@ mod tests {
 
     use super::*;
     use crate::db::{PgProbe, lazy_pool};
-    use tokio::sync::Semaphore;
 
     async fn body_text(body: Body) -> String {
         let bytes = body.collect().await.expect("body").to_bytes();
@@ -233,21 +273,24 @@ mod tests {
             ),
             ("DATABASE_USER".to_owned(), "zoom_app".to_owned()),
             ("DATABASE_PASSWORD".to_owned(), password.to_owned()),
+            (
+                "SESSION_MAC_KEY".to_owned(),
+                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_owned(),
+            ),
             ("DATABASE_CONNECT_TIMEOUT_SECS".to_owned(), "1".to_owned()),
             ("DATABASE_QUERY_TIMEOUT_SECS".to_owned(), "1".to_owned()),
         ]);
         let config = crate::config::Config::from_map(&vars).unwrap();
         let pool = lazy_pool(&config);
-        let state = ApiState {
-            probe: std::sync::Arc::new(PgProbe::new(
-                pool.clone(),
+        let state = crate::isolated_api_state(
+            pool.clone(),
+            config.auth,
+            std::sync::Arc::new(PgProbe::new(
+                pool,
                 config.query_timeout,
                 password.to_owned(),
             )),
-            pool,
-            auth: config.auth,
-            hashes: std::sync::Arc::new(Semaphore::new(config.auth.hash_concurrency)),
-        };
+        );
         let response = router(state)
             .oneshot(
                 Request::builder()

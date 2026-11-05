@@ -16,6 +16,8 @@ class Vertical {
   final String logoAsset;
 }
 
+/// Logos, websites, and short descriptions for the official codes.
+/// The backend reference registry decides which codes exist. This list does not.
 const tradingVerticals = <Vertical>[
   Vertical(
     id: 'real-estate',
@@ -145,4 +147,20 @@ Vertical verticalForCompany(String companyName) {
     }
   }
   return verticalById('group');
+}
+
+Vertical presentationForCode(String code) {
+  for (final vertical in tradingVerticals) {
+    if (vertical.code == code) {
+      return vertical;
+    }
+  }
+  return Vertical(
+    id: code.toLowerCase(),
+    code: code,
+    name: code,
+    description: '',
+    website: '',
+    logoAsset: 'assets/logos/logo-group.svg',
+  );
 }

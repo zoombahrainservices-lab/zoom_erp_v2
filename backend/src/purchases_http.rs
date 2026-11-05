@@ -34,6 +34,10 @@ pub fn routes() -> Router<ApiState> {
         )
         .route("/companies/{company_id}/expenses", post(create_expense))
         .route(
+            "/companies/{company_id}/operations/{action}/{key}",
+            get(operation_status),
+        )
+        .route(
             "/companies/{company_id}/expenses/{expense_id}/post",
             post(post_expense),
         )
@@ -86,11 +90,26 @@ async fn create_bill(
 ) -> Result<Json<purchases::Bill>, HttpError> {
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let mut input = body.into_bill()?;
+    purchases::apply_bill_company(
+        &state.pool,
+        company_id,
+        &account.token_hash,
+        &mut input,
+    )
+    .await?;
     scope
-        .require_writable(&state.pool, body.vertical_id)
+        .require_writable(&state.pool, input.vertical_id)
         .await?;
     Ok(Json(
-        purchases::create_bill(&state.pool, company_id, account.id, body.into_bill()?).await?,
+        purchases::create_bill(
+            &state.pool,
+            company_id,
+            account.id,
+            &account.token_hash,
+            input,
+        )
+        .await?,
     ))
 }
 
@@ -111,6 +130,8 @@ async fn update_bill(
         purchases::update_bill(
             &state.pool,
             company_id,
+            account.id,
+            &account.token_hash,
             bill_id,
             body.version,
             body.bill.into_bill()?,
@@ -145,7 +166,7 @@ async fn post_bill(
         purchases::post_bill(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             bill_id,
             body.version,
             &body.idempotency_key,
@@ -170,6 +191,19 @@ async fn cancel_bill(
     ))
 }
 
+async fn operation_status(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, action, key)): Path<(Uuid, String, String)>,
+) -> Result<Json<purchases::RecoveredOperation>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let recovered = purchases::recover_operation(&state.pool, company_id, &action, &key).await?;
+    if recovered.recorded {
+        scope.require_visible(recovered.vertical_id)?;
+    }
+    Ok(Json(recovered))
+}
+
 async fn create_expense(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
@@ -182,8 +216,14 @@ async fn create_expense(
         .require_writable(&state.pool, body.vertical_id)
         .await?;
     Ok(Json(
-        purchases::create_expense(&state.pool, company_id, account.id, body.into_expense()?)
-            .await?,
+        purchases::create_expense(
+            &state.pool,
+            company_id,
+            account.id,
+            &account.token_hash,
+            body.into_expense()?,
+        )
+        .await?,
     ))
 }
 
@@ -203,7 +243,7 @@ async fn post_expense(
         purchases::post_expense(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             expense_id,
             body.version,
             &body.idempotency_key,
@@ -228,7 +268,7 @@ async fn post_payment(
         purchases::post_payment(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             &key,
             body.into_payment()?,
         )
@@ -263,7 +303,7 @@ async fn allocate_payment(
         purchases::allocate_payment(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             payment_id,
             &body.idempotency_key,
             &body.allocation_date,
@@ -292,7 +332,7 @@ async fn reverse_payment(
         purchases::reverse_payment(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             payment_id,
             &body.idempotency_key,
             &body.reversal_date,
@@ -317,7 +357,7 @@ async fn post_opening(
         purchases::post_party_opening(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             &body.idempotency_key,
             body.organization_id,
             &body.kind,
@@ -339,7 +379,7 @@ async fn statement(
     Query(query): Query<StatementQuery>,
 ) -> Result<Json<purchases::SupplierStatement>, HttpError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
-    let (filter, _) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let filter = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
     Ok(Json(
         purchases::supplier_statement(
             &state.pool,
@@ -360,7 +400,7 @@ async fn payables_aging(
     Query(query): Query<AgingQuery>,
 ) -> Result<Json<purchases::PayableAging>, HttpError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
-    let (filter, _) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let filter = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
     Ok(Json(
         purchases::payable_aging(
             &state.pool,
@@ -394,18 +434,24 @@ async fn save_attachment(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(body.content_base64.trim())
         .map_err(|_| HttpError::InvalidRequest)?;
-    let id = purchases::save_attachment(
+    let saved = crate::attachments::publish_bytes(
         &state.pool,
+        state.files.as_ref(),
+        state.max_attachment_bytes as u64,
         company_id,
         account.id,
         &body.source_kind,
         body.source_id,
         &body.file_name,
         &body.content_type,
+        "supporting",
+        None,
         &bytes,
     )
     .await?;
-    Ok(Json(json!({ "id": id })))
+    Ok(Json(
+        json!({ "id": saved.attachment.id, "duplicate": saved.duplicate }),
+    ))
 }
 
 async fn authorize(
@@ -439,6 +485,10 @@ struct AgingQuery {
 #[derive(Deserialize)]
 struct BillBody {
     vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_numbering: bool,
+    #[serde(default)]
+    vertical_code: Option<String>,
     organization_id: Uuid,
     contact_id: Option<Uuid>,
     bill_date: String,
@@ -448,6 +498,8 @@ struct BillBody {
     reference: Option<String>,
     description: Option<String>,
     lines: Vec<LineBody>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -461,6 +513,8 @@ impl BillBody {
     fn into_bill(self) -> Result<BillInput, HttpError> {
         Ok(BillInput {
             vertical_id: self.vertical_id,
+            group_numbering: self.group_numbering,
+            vertical_code: self.vertical_code,
             organization_id: self.organization_id,
             contact_id: self.contact_id,
             bill_date: self.bill_date,
@@ -470,6 +524,7 @@ impl BillBody {
             reference: self.reference.unwrap_or_default(),
             description: self.description.unwrap_or_default(),
             lines: self.lines.into_iter().map(LineBody::into_line).collect(),
+            idempotency_key: self.idempotency_key,
         })
     }
 }
@@ -514,6 +569,8 @@ struct ExpenseBody {
     description: Option<String>,
     supplier_document_number: Option<String>,
     lines: Vec<LineBody>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 impl ExpenseBody {
@@ -528,6 +585,7 @@ impl ExpenseBody {
             description: self.description.unwrap_or_default(),
             supplier_document_number: self.supplier_document_number.unwrap_or_default(),
             lines: self.lines.into_iter().map(LineBody::into_line).collect(),
+            idempotency_key: self.idempotency_key,
         })
     }
 }
@@ -640,6 +698,12 @@ enum HttpError {
         code: &'static str,
         message: &'static str,
     },
+    Field {
+        conflict: bool,
+        code: &'static str,
+        message: &'static str,
+        field: String,
+    },
     Denied {
         code: &'static str,
         message: &'static str,
@@ -653,6 +717,17 @@ impl From<LedgerError> for HttpError {
             LedgerError::Unavailable => Self::Unavailable,
             LedgerError::Validation(code, message) => Self::Validation { code, message },
             LedgerError::Conflict(code, message) => Self::Conflict { code, message },
+            LedgerError::Field {
+                conflict,
+                code,
+                message,
+                field,
+            } => Self::Field {
+                conflict,
+                code,
+                message,
+                field,
+            },
         }
     }
 }
@@ -692,6 +767,19 @@ impl axum::response::IntoResponse for HttpError {
             Self::Validation { code, message } => (
                 axum::http::StatusCode::UNPROCESSABLE_ENTITY,
                 json!({"error": code, "message": message}),
+            ),
+            Self::Field {
+                conflict,
+                code,
+                message,
+                field,
+            } => (
+                if conflict {
+                    axum::http::StatusCode::CONFLICT
+                } else {
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY
+                },
+                json!({"error": code, "message": message, "field": field}),
             ),
             Self::Conflict { code, message } => (
                 axum::http::StatusCode::CONFLICT,

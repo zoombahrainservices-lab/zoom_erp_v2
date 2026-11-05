@@ -1,13 +1,18 @@
 mod access;
 mod admin_http;
 mod api;
+mod attachments;
+mod attachments_http;
 mod company_setup;
 mod config;
+mod corrections;
+mod corrections_http;
 mod db;
 mod extract;
 mod ledger;
 mod ledger_http;
 mod money;
+mod numbering;
 mod password;
 mod provision;
 mod purchases;
@@ -26,9 +31,9 @@ mod token;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 
 pub use api::router as api_router;
+pub use attachments::{ManifestEntry, verify_restored_files};
 pub use config::{Config, ConfigError, DatabaseConfig};
 pub use db::{DatabaseProbe, DatabaseStatus, PgProbe, lazy_pool};
 pub use provision::{
@@ -36,7 +41,8 @@ pub use provision::{
     disable_user, grant_membership, link_company, migrate, revoke_membership,
 };
 pub use routes::router;
-pub use state::ApiState;
+pub use state::{ApiState, isolated_api_state};
+pub use token::hash_token;
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     init_tracing();
@@ -46,17 +52,36 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let pool = lazy_pool(&config);
+    if !session::mac_key_matches(&pool, &config.auth.session_mac_key)
+        .await
+        .map_err(|error| format!("session mac key check failed: {error:?}"))?
+    {
+        return Err(
+            "the session mac key is not installed for this database. Run scripts/Apply-Migrations.ps1"
+                .into(),
+        );
+    }
     let probe = Arc::new(PgProbe::new(
         pool.clone(),
         config.query_timeout,
         config.database.password().to_owned(),
     ));
-    let app = api::router(ApiState {
-        pool: pool.clone(),
-        auth: config.auth,
-        hashes: Arc::new(Semaphore::new(config.auth.hash_concurrency)),
-        probe,
-    });
+    let app = api::router(
+        ApiState::open(
+            pool.clone(),
+            config.auth,
+            probe,
+            &config.attachments.directory,
+            config.attachments.max_bytes,
+            config.attachments.upload_concurrency,
+        )
+        .map_err(|error| {
+            format!(
+                "attachment storage at {}: {error}",
+                config.attachments.directory.display()
+            )
+        })?,
+    );
     let listener = TcpListener::bind(config.bind).await?;
     tracing::info!(%config.bind, database = %config.database.name, "backend listening");
     axum::serve(listener, app)

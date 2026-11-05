@@ -59,6 +59,8 @@ cd C:\Users\DELL\Desktop\zoom-erp-v2\desktop
 flutter run -d windows
 ```
 
+The current Windows executable is `desktop\build\windows\x64\runner\Release\zoom_accounting.exe`. It was built on 4 November 2026. Opening that file starts the same application.
+
 The window title is Zoom Accounting. Sign in with a username and password. The sign-in token stays in memory only. Closing the application requires signing in again. **Connection status** still calls `http://127.0.0.1:8080/health` and `http://127.0.0.1:8080/db-health`. The client has no database credentials and does not store the token in a file or in preferences.
 
 Stop it with `q` in that terminal, or close the window.
@@ -96,16 +98,21 @@ The script adds `zoom_migrator` to `.env` the first time, creates that role if n
 
 Run this again after a new migration file is added. It does not reset data.
 
-## Back up the database
+## Back up the database and attachment files
 
-This writes a custom-format dump under `backups\` and checks that `pg_restore --list` can read it. The folder is gitignored. The script does not print passwords and does not restore over the business database.
+This writes a custom-format dump under `backups\` and checks that `pg_restore --list` can read it. When attachment files are stored on disk, it also writes `backups\<dump>.attachments.json` and copies those files to `backups\<dump>.files`. The copy includes the SHA-256 checksum. A database dump by itself does not contain those files. Older attachments stored inside the database are already inside the dump. The folder is gitignored. The script does not print passwords and does not restore over the business database or the live attachment directory.
 
 ```powershell
 cd C:\Users\DELL\Desktop\zoom-erp-v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Backup-Database.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\Verify-Restore.ps1
 ```
 
-A readable dump was taken on 3 November 2026 at `backups\zoom_accounting-20261103-162642.dump`. Restore into a separate database has not been tested.
+Restore verification loads the dump into `zoom_accounting_restore_verify` and, when a manifest is present, checks the copied files in `backups\restore-verify-files`. A missing file or a checksum mismatch stops the script.
+
+On 4 November 2026 the dump `backups\zoom_accounting-20261104-095505.dump` was restored into `zoom_accounting_restore_verify`. Counts matched, including 14 migrations, and the attachment manifest had 0 filesystem files because no payment proof had been uploaded to the live company yet. The check wrote `attachment_restore_verified=0` and did not change the live attachment directory. The integration test copies files into a temporary directory and checks the same checksum rules there.
+
+Uploaded payment proof is stored under `%LOCALAPPDATA%\ZoomAccounting\attachments` unless `ATTACHMENT_DIR` in `.env` names another absolute directory outside this project. The running API reads that setting only when it is listed in `scripts\Import-BackendEnv.ps1`, which it is. Each file may be a PDF, JPEG, or PNG up to 20 MB. Company administrators and accountants upload and review. Viewers preview and download. Only a company administrator archives or replaces a file. Adding a file does not mark an invoice paid.
 
 ## Create the first administrator
 
@@ -279,21 +286,31 @@ Restart is not required if the API is already running. Open the Windows app, sig
 2. Open Chart of accounts. Create `1000` Cash, type asset. Create `3000` Owner Capital, type equity.
 3. Open Journal entries. Choose New journal. Set the accounting date inside the open period. Enter a description.
 4. On the first line choose Cash, debit `100.000`, and leave credit blank. On the second line choose Owner Capital, credit `100.000`, and leave debit blank. The debit total, credit total, and difference should read `100.000`, `100.000`, and `0.000`.
-5. Choose Save draft, then Post, and confirm. The posted journal shows a journal number and the lines are read-only.
+5. Choose Save draft, then Post, and confirm. The posted journal keeps its company day-book number. When its vertical is bound and the journal series has been initialized, it also keeps a separate business reference such as `ZGC-EVN-JNL-2026-000001`. The two numbers are not the same series.
 6. Choose Reverse. Enter a later open date and a reason. Open both the original and the reversal. Both stay posted, and each keeps its own accounting date.
 
 7. Open Books. Run the day book, general ledger, and trial balance for the posted dates. A draft does not appear. A reversal appears on its own date and does not remove the original from an earlier date.
 
-This does not certify the books. Sales quotations, customer invoices, customer receipts, allocations, statements, and receivables aging are in this version. Purchases, expenses, supplier payments, credit notes, banking, payroll, VAT returns, profit and loss, and the balance sheet are not.
+This does not certify the books. Sales, purchases, expenses, supplier payments, customer and supplier corrections, refunds, and the management statements are in this version. Banking, cheques, payroll, VAT returns, foreign currency, stock quantities, fixed assets, consolidation, and year-end closing journals are not. Document references are described in `docs\NUMBERING.md`. The accounting position is in `docs\ACCOUNTING_STATUS.md`.
 
 ### Sales invoice and receipt test
 
 Use another disposable company. Do not post this example into `zoomrealestate`.
 
 1. Configure BHD and an open 2026 period. Create Cash `1000` (asset), Accounts receivable `1200` (asset), and Sales `4000` (income).
-2. In Records, map Accounts receivable to `1200`. Set invoice prefix `INV` and receipt prefix `RCT`, both starting at 1.
+2. In Records, map Accounts receivable to `1200`. Create a business vertical whose code is an official code, for example `EVN`. Initialize the `INV` and `RCT` series for that vertical, starting at 1, with a short reason. A displayed next candidate is not reserved.
 3. In Parties, add a customer. In Sales, as a company administrator, save an out-of-scope tax code named `NOTAX` at rate `0.000`. Do not leave the tax code blank.
-4. Choose New invoice. Select the customer, invoice date, due date, quantity `1`, unit price `100.000`, discount `0`, tax code `NOTAX`, and Sales. Save the draft, then Issue and confirm. The invoice number is allocated at issue. Receivables and sales should each move by `100.000`.
+4. Choose New invoice. Select the customer, invoice date, due date, quantity `1`, unit price `100.000`, discount `0`, tax code `NOTAX`, and Sales. Save the draft. The draft has no final number. Issue and confirm. The invoice receives the stored reference, for example `ZGC-EVN-INV-2026-000001`. Receivables and sales should each move by `100.000`.
 5. Choose New receipt. Enter `40.000`, Cash, and allocate `40.000` to the invoice. Post it. Cash increases by `40.000`, receivables become `60.000`, and sales stays `100.000`.
 6. Post a second receipt for the remaining `60.000` and allocate it. The invoice shows paid and receivables return to zero.
 7. Open the statement for dates that cover the invoice and both receipts. The closing balance is zero. Save PDF on the invoice and a receipt and check the stored amounts.
+
+### Correction and refund test
+
+Use a disposable company. Do not post this example into `zoomrealestate`. Restart the backend after pulling these changes so the correction routes are loaded. In Records, initialize the `CRN`, `DBN`, and `CRF` series for the same vertical. Customer and supplier additional charges share the `DBN` counter.
+
+1. Issue an out-of-scope invoice for `100.000` and leave it unpaid. In Sale, open Corrections, choose that invoice, choose Credit, enter quantity `1`, and post. Sales and receivables should return to zero on the correction date. A statement that ends the day before the credit should still show `100.000`.
+2. Issue another `100.000` invoice, receive `40.000`, then credit the whole invoice. The unapplied amount should be `40.000`. Refund that `40.000` from Cash. Sales should stay at the post-credit figure, and cash should return to its balance before the receipt.
+3. Save the credit-note PDF from Corrections and confirm the document number and total.
+
+A supplier credit uses the same Corrections area under Purchase, against a posted bill. It reduces cost and the payable. A later cash refund does not reduce cost again.

@@ -92,6 +92,10 @@ mod tests {
             ("DATABASE_NAME".to_owned(), "zoom_accounting".to_owned()),
             ("DATABASE_USER".to_owned(), "zoom_app".to_owned()),
             ("DATABASE_PASSWORD".to_owned(), "app-secret".to_owned()),
+            (
+                "SESSION_MAC_KEY".to_owned(),
+                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_owned(),
+            ),
             ("DATABASE_CONNECT_TIMEOUT_SECS".to_owned(), "1".to_owned()),
             ("DATABASE_QUERY_TIMEOUT_SECS".to_owned(), "2".to_owned()),
         ]);

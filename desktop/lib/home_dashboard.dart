@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 
-import 'connection_screen.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
-import 'ledger_page.dart';
 import 'money.dart';
 import 'sales_api.dart';
+import 'zoom_design.dart';
 
 class HomeDashboard extends StatefulWidget {
   const HomeDashboard({
@@ -221,26 +220,20 @@ class _HomeDashboardState extends State<HomeDashboard> {
             const Expanded(
               child: Text(
                 'Home',
-                style: TextStyle(
-                  color: zoomDarkBlue,
-                  fontSize: 26,
-                  fontWeight: FontWeight.w700,
-                ),
+                overflow: TextOverflow.ellipsis,
+                style: ZoomType.pageTitle,
               ),
             ),
-            FilledButton(
+            const SizedBox(width: ZoomSpace.button),
+            ZoomPrimaryButton(
+              label: '+ Add Sale',
               onPressed: () => widget.onAction('sale'),
-              style: ledgerButtonStyle(),
-              child: const Text('+ Add Sale'),
             ),
           ],
         ),
         const SizedBox(height: 4),
-        Text(
-          widget.companyName,
-          style: const TextStyle(color: Color(0xFF5C6B73)),
-        ),
-        const SizedBox(height: 16),
+        Text(widget.companyName, style: ZoomType.muted),
+        const SizedBox(height: ZoomSpace.section),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -253,13 +246,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
               width: 220,
               child: AccountingDateField(controller: _to, label: 'To'),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: ZoomSpace.button),
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
-              child: FilledButton(
+              child: ZoomPrimaryButton(
+                label: 'Apply',
                 onPressed: _busy ? null : _load,
-                style: ledgerButtonStyle(),
-                child: const Text('Apply'),
               ),
             ),
           ],
@@ -333,14 +325,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             ),
           ], columns: 2),
           const SizedBox(height: 16),
-          const Text(
-            'Recent transactions',
-            style: TextStyle(
-              color: zoomDarkBlue,
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+          const Text('Recent transactions', style: ZoomType.sectionTitle),
           if (period.isEmpty)
             const Text('No invoices in this period.')
           else
@@ -355,18 +340,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 onTap: () => widget.onAction('invoices'),
               ),
           const SizedBox(height: 16),
-          const Text(
-            'Shortcuts',
-            style: TextStyle(
-              color: zoomDarkBlue,
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
+          const Text('Shortcuts', style: ZoomType.sectionTitle),
+          const SizedBox(height: ZoomSpace.chip),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: ZoomSpace.chip,
+            runSpacing: ZoomSpace.chip,
             children: [
               for (final shortcut in const [
                 ('sale', '+ Add Sale'),
@@ -379,13 +357,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 ('journal', 'Journal entry'),
                 ('parties', 'Parties'),
               ])
-                OutlinedButton(
+                ZoomOutlineButton(
+                  label: shortcut.$2,
                   onPressed: () => widget.onAction(shortcut.$1),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: zoomDarkBlue,
-                    side: const BorderSide(color: Color(0xFFD0D7DC)),
-                  ),
-                  child: Text(shortcut.$2),
                 ),
             ],
           ),
@@ -423,19 +397,16 @@ class _Panel extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: ZoomColors.surface,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFD0D7DC)),
+        border: Border.all(color: ZoomColors.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             title,
-            style: const TextStyle(
-              color: zoomDarkBlue,
-              fontWeight: FontWeight.w700,
-            ),
+            style: ZoomType.sectionTitle,
           ),
           const SizedBox(height: 8),
           Text(body),
@@ -462,19 +433,19 @@ class _SummaryCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: ZoomColors.surface,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFD0D7DC)),
+        border: Border.all(color: ZoomColors.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: const TextStyle(color: Color(0xFF5C6B73))),
-          const SizedBox(height: 8),
+          Text(label, style: ZoomType.muted),
+          const SizedBox(height: ZoomSpace.chip),
           Text(
             value,
             style: const TextStyle(
-              color: zoomDarkBlue,
+              color: ZoomColors.ink,
               fontSize: 20,
               fontWeight: FontWeight.w700,
             ),

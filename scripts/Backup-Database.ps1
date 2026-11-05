@@ -78,3 +78,88 @@ Write-Output "backup=$destination"
 Write-Output "bytes=$bytes"
 Write-Output "tables=$tableCount"
 Write-Output "readable=pg_restore --list"
+
+$baseName = [System.IO.Path]::GetFileNameWithoutExtension($destination)
+$manifestPath = Join-Path $directory "$baseName.attachments.json"
+$filesCopy = Join-Path $directory "$baseName.files"
+$column = docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $database --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'document_attachments' AND column_name = 'storage_key';"
+if ($LASTEXITCODE -ne 0) {
+    throw 'The attachment column check failed. The database dump was kept.'
+}
+if ($column.Trim() -eq '0') {
+    Write-Output 'attachment_files=legacy-bytea-inside-dump'
+    return
+}
+
+$stored = docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $database --no-password --tuples-only --no-align --field-separator '|' --command "SELECT id::text, company_id::text, checksum_sha256, byte_size::text, storage_key FROM document_attachments WHERE storage_mode = 'filesystem' ORDER BY id::text;"
+if ($LASTEXITCODE -ne 0) {
+    throw 'The attachment metadata query failed. The database dump was kept.'
+}
+$databaseMode = docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $database --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM document_attachments WHERE storage_mode = 'database';"
+if ($LASTEXITCODE -ne 0) {
+    throw 'The legacy attachment count failed. The database dump was kept.'
+}
+
+$root = $map['ATTACHMENT_DIR']
+if ([string]::IsNullOrWhiteSpace($root)) {
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    if ([string]::IsNullOrWhiteSpace($local)) {
+        $root = Join-Path $HOME 'ZoomAccounting\attachments'
+    } else {
+        $root = Join-Path $local 'ZoomAccounting\attachments'
+    }
+}
+$rootFull = [System.IO.Path]::GetFullPath($root)
+$filesRoot = [System.IO.Path]::GetFullPath((Join-Path $rootFull 'files'))
+$keyPattern = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+$entries = @()
+if (Test-Path -LiteralPath $filesCopy) {
+    Remove-Item -LiteralPath $filesCopy -Recurse -Force
+}
+foreach ($row in @($stored)) {
+    if ([string]::IsNullOrWhiteSpace($row)) { continue }
+    $parts = $row.Split('|')
+    if ($parts.Count -lt 5) { throw "Attachment row could not be read: $row" }
+    $id = $parts[0].Trim()
+    $companyId = $parts[1].Trim()
+    $checksum = $parts[2].Trim().ToLowerInvariant()
+    $size = [int64]$parts[3].Trim()
+    $key = $parts[4].Trim()
+    if ($key -notmatch $keyPattern -or $key -ne "$companyId/$id") {
+        throw "Refusing attachment key $id. The database dump was kept and no file was copied."
+    }
+    $source = Join-Path $filesRoot ($key.Replace('/', '\'))
+    $sourceFull = [System.IO.Path]::GetFullPath($source)
+    if (-not $sourceFull.StartsWith($filesRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Attachment $id is outside the storage root."
+    }
+    if (-not (Test-Path -LiteralPath $sourceFull)) {
+        throw "Missing attachment file for $id. The database dump was kept."
+    }
+    $item = Get-Item -LiteralPath $sourceFull -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to follow a link for attachment $id."
+    }
+    $hash = (Get-FileHash -LiteralPath $sourceFull -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne $checksum -or $item.Length -ne $size) {
+        throw "Attachment $id does not match its checksum. The database dump was kept."
+    }
+    $target = Join-Path $filesCopy ("files\" + $key.Replace('/', '\'))
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    Copy-Item -LiteralPath $sourceFull -Destination $target
+    $entries += [ordered]@{
+        id = $id
+        company_id = $companyId
+        checksum_sha256 = $checksum
+        byte_size = $size
+        storage_key = $key
+    }
+}
+$manifest = [ordered]@{
+    database_mode_attachments = [int]$databaseMode.Trim()
+    files = @($entries)
+}
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+Write-Output "attachment_manifest=$manifestPath"
+Write-Output "attachment_files=$($entries.Count)"
+Write-Output "database_mode_attachments=$($databaseMode.Trim())"

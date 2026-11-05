@@ -1,6 +1,7 @@
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -25,6 +26,8 @@ pub struct PurchaseLineInput {
 #[derive(Debug, Clone)]
 pub struct BillInput {
     pub vertical_id: Option<Uuid>,
+    pub group_numbering: bool,
+    pub vertical_code: Option<String>,
     pub organization_id: Uuid,
     pub contact_id: Option<Uuid>,
     pub bill_date: String,
@@ -34,6 +37,7 @@ pub struct BillInput {
     pub reference: String,
     pub description: String,
     pub lines: Vec<PurchaseLineInput>,
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +51,7 @@ pub struct ExpenseInput {
     pub description: String,
     pub supplier_document_number: String,
     pub lines: Vec<PurchaseLineInput>,
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +75,7 @@ pub struct PurchaseLine {
 pub struct Bill {
     pub id: Uuid,
     pub vertical_id: Option<Uuid>,
+    pub group_numbering: bool,
     pub organization_id: Uuid,
     pub state: String,
     pub version: i64,
@@ -87,6 +93,7 @@ pub struct Bill {
     pub outstanding: String,
     pub supplier_name: String,
     pub journal_id: Option<Uuid>,
+    pub journal_reference: Option<String>,
     pub lines: Vec<PurchaseLine>,
 }
 
@@ -213,10 +220,40 @@ pub async fn create_bill(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
-    input: BillInput,
+    session: &[u8],
+    mut input: BillInput,
 ) -> Result<Bill, LedgerError> {
+    if let Some(key) = input.idempotency_key.as_deref() {
+        ledger::validate_key(key)?;
+    }
+    apply_bill_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    if let Some(existing) = reserved_purchase(
+        &mut tx,
+        company_id,
+        session,
+        "create_bill",
+        &input.idempotency_key,
+        &bill_fingerprint(&input),
+        input.vertical_id,
+    )
+    .await?
+    {
+        let bill = load_bill(&mut tx, company_id, existing).await?;
+        tx.commit().await.map_err(ledger::database)?;
+        return Ok(bill);
+    }
     let id = insert_bill(&mut tx, company_id, actor, &input).await?;
+    remember_purchase(
+        &mut tx,
+        company_id,
+        session,
+        "create_bill",
+        &input.idempotency_key,
+        &bill_fingerprint(&input),
+        id,
+    )
+    .await?;
     let bill = load_bill(&mut tx, company_id, id).await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(bill)
@@ -225,20 +262,25 @@ pub async fn create_bill(
 pub async fn update_bill(
     pool: &PgPool,
     company_id: Uuid,
+    _actor: Uuid,
+    session: &[u8],
     bill_id: Uuid,
     version: i64,
-    input: BillInput,
+    mut input: BillInput,
 ) -> Result<Bill, LedgerError> {
+    apply_bill_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    require_supplier(&mut tx, company_id, input.organization_id).await?;
+    let supplier_document = supplier_invoice_reference(&input.supplier_document_number)?;
     let prepared = prepare_lines(&mut tx, company_id, &input.lines).await?;
     let dates = bill_dates(&input)?;
     let updated = sqlx::query(
         "UPDATE supplier_bills
-         SET organization_id = $4, contact_id = $5, vertical_id = $6, bill_date = $7::date,
-             supply_date = $8::date, due_date = $9::date, supplier_document_number = $10,
-             reference = $11, description = $12, subtotal = $13::numeric,
-             discount_total = $14::numeric, tax_total = $15::numeric, total = $16::numeric,
-             version = version + 1, updated_at = now()
+         SET organization_id = $4, contact_id = $5, vertical_id = $6, group_numbering = $7,
+             bill_date = $8::date, supply_date = $9::date, due_date = $10::date,
+             supplier_document_number = $11, reference = $12, description = $13,
+             subtotal = $14::numeric, discount_total = $15::numeric, tax_total = $16::numeric,
+             total = $17::numeric, version = version + 1, updated_at = now()
          WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
     )
     .bind(bill_id)
@@ -247,10 +289,11 @@ pub async fn update_bill(
     .bind(input.organization_id)
     .bind(input.contact_id)
     .bind(input.vertical_id)
+    .bind(input.group_numbering)
     .bind(&dates.0)
     .bind(dates.1)
     .bind(&dates.2)
-    .bind(limited(&input.supplier_document_number, 40)?)
+    .bind(supplier_document)
     .bind(limited(&input.reference, 40)?)
     .bind(limited(&input.description, 200)?)
     .bind(format_money(prepared.1.subtotal))
@@ -301,21 +344,55 @@ pub async fn cancel_bill(
 pub async fn post_bill(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     bill_id: Uuid,
     version: i64,
     key: &str,
 ) -> Result<Bill, LedgerError> {
     ledger::validate_key(key)?;
-    sqlx::query_scalar::<_, Uuid>("SELECT bill_id FROM post_supplier_bill($1, $2, $3, $4, $5)")
-        .bind(company_id)
-        .bind(bill_id)
-        .bind(actor)
-        .bind(key)
-        .bind(version)
-        .fetch_one(pool)
-        .await
-        .map_err(ledger::database)?;
+    {
+        let mut conn = pool.acquire().await.map_err(ledger::database)?;
+        let existing = load_bill(&mut conn, company_id, bill_id).await?;
+        if existing.state == "draft" {
+            if existing.supplier_document_number.trim().is_empty() {
+                return Err(field_error(
+                    "supplier_document_number",
+                    "Enter the supplier’s invoice reference.",
+                    "supplier_document_number",
+                ));
+            }
+            for (index, line) in existing.lines.iter().enumerate() {
+                ensure_purchase_account(
+                    &mut conn,
+                    company_id,
+                    line.account_id,
+                    &line.classification,
+                    index,
+                )
+                .await?;
+            }
+            crate::numbering::ensure_series_if_absent(
+                pool,
+                company_id,
+                actor,
+                existing.vertical_id,
+                existing.group_numbering,
+                &["BIL", "JNL"],
+            )
+            .await?;
+        }
+    }
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT bill_id FROM post_supplier_bill_as_session($1, $2, $3, $4, $5)",
+    )
+    .bind(company_id)
+    .bind(bill_id)
+    .bind(actor)
+    .bind(key)
+    .bind(version)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| bill_post_error(ledger::database(error)))?;
     let mut conn = pool.acquire().await.map_err(ledger::database)?;
     load_bill(&mut conn, company_id, bill_id).await
 }
@@ -390,6 +467,7 @@ pub async fn create_expense(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
+    session: &[u8],
     input: ExpenseInput,
 ) -> Result<Expense, LedgerError> {
     if !matches!(input.settlement.as_str(), "paid" | "employee") {
@@ -398,7 +476,25 @@ pub async fn create_expense(
             "An expense is paid immediately or owed to a person for reimbursement.",
         ));
     }
+    if let Some(key) = input.idempotency_key.as_deref() {
+        ledger::validate_key(key)?;
+    }
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    if let Some(existing) = reserved_purchase(
+        &mut tx,
+        company_id,
+        session,
+        "create_expense",
+        &input.idempotency_key,
+        &expense_fingerprint(&input),
+        input.vertical_id,
+    )
+    .await?
+    {
+        let expense = load_expense(&mut tx, company_id, existing).await?;
+        tx.commit().await.map_err(ledger::database)?;
+        return Ok(expense);
+    }
     let prepared = prepare_lines(&mut tx, company_id, &input.lines).await?;
     let expense_date = ledger::parse_date(&input.expense_date)?;
     let id = sqlx::query_scalar::<_, Uuid>(
@@ -429,6 +525,16 @@ pub async fn create_expense(
     .await
     .map_err(ledger::database)?;
     replace_expense_lines(&mut tx, id, &prepared.0).await?;
+    remember_purchase(
+        &mut tx,
+        company_id,
+        session,
+        "create_expense",
+        &input.idempotency_key,
+        &expense_fingerprint(&input),
+        id,
+    )
+    .await?;
     let expense = load_expense(&mut tx, company_id, id).await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(expense)
@@ -437,21 +543,23 @@ pub async fn create_expense(
 pub async fn post_expense(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     expense_id: Uuid,
     version: i64,
     key: &str,
 ) -> Result<Expense, LedgerError> {
     ledger::validate_key(key)?;
-    sqlx::query_scalar::<_, Uuid>("SELECT expense_id FROM post_direct_expense($1, $2, $3, $4, $5)")
-        .bind(company_id)
-        .bind(expense_id)
-        .bind(actor)
-        .bind(key)
-        .bind(version)
-        .fetch_one(pool)
-        .await
-        .map_err(ledger::database)?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT expense_id FROM post_direct_expense_as_session($1, $2, $3, $4, $5)",
+    )
+    .bind(company_id)
+    .bind(expense_id)
+    .bind(actor)
+    .bind(key)
+    .bind(version)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
     let mut conn = pool.acquire().await.map_err(ledger::database)?;
     load_expense(&mut conn, company_id, expense_id).await
 }
@@ -459,7 +567,7 @@ pub async fn post_expense(
 pub async fn post_payment(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     key: &str,
     input: PaymentInput,
 ) -> Result<Payment, LedgerError> {
@@ -468,7 +576,7 @@ pub async fn post_payment(
     let amount = money::parse_amount(&input.amount).map_err(|_| amount_error())?;
     let payload = allocation_payload(&input.allocations)?;
     let payment_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT payment_id FROM post_supplier_payment_in_vertical($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10, $11::jsonb, $12)",
+        "SELECT payment_id FROM post_supplier_payment_in_vertical_as_session($1, $2, $3, $4, $5::date, $6, $7::numeric, $8, $9, $10, $11::jsonb, $12)",
     )
     .bind(company_id)
     .bind(actor)
@@ -491,7 +599,7 @@ pub async fn post_payment(
 pub async fn allocate_payment(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     payment_id: Uuid,
     key: &str,
     allocation_date: &str,
@@ -501,7 +609,7 @@ pub async fn allocate_payment(
     let allocation_date = ledger::parse_date(allocation_date)?;
     let payload = allocation_payload(&allocations)?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT allocate_supplier_payment($1, $2, $3, $4, $5::date, $6::jsonb)",
+        "SELECT allocate_supplier_payment_as_session($1, $2, $3, $4, $5::date, $6::jsonb)",
     )
     .bind(company_id)
     .bind(payment_id)
@@ -518,7 +626,7 @@ pub async fn allocate_payment(
 pub async fn reverse_payment(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     payment_id: Uuid,
     key: &str,
     reversal_date: &str,
@@ -528,7 +636,7 @@ pub async fn reverse_payment(
     let reversal_date = ledger::parse_date(reversal_date)?;
     let reason = required(reason, 200)?;
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT payment_id FROM reverse_supplier_payment($1, $2, $3, $4, $5::date, $6)",
+        "SELECT payment_id FROM reverse_supplier_payment_as_session($1, $2, $3, $4, $5::date, $6)",
     )
     .bind(company_id)
     .bind(payment_id)
@@ -604,7 +712,7 @@ pub async fn payment(
 pub async fn post_party_opening(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     key: &str,
     organization_id: Uuid,
     kind: &str,
@@ -621,7 +729,7 @@ pub async fn post_party_opening(
     let amount = money::parse_amount(amount).map_err(|_| amount_error())?;
     let row = sqlx::query_as::<_, (Uuid, Uuid, String)>(
         "SELECT opening_id, journal_id, document_number
-         FROM post_party_opening_in_vertical($1, $2, $3, $4, $5, $6::date, $7::date, $8::numeric, $9, $10, $11)",
+         FROM post_party_opening_in_vertical_as_session($1, $2, $3, $4, $5, $6::date, $7::date, $8::numeric, $9, $10, $11)",
     )
     .bind(company_id)
     .bind(actor)
@@ -733,69 +841,315 @@ pub async fn document_vertical(
         .ok_or(LedgerError::NotFound)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn save_attachment(
+pub(crate) async fn apply_bill_company(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
-    source_kind: &str,
-    source_id: Uuid,
-    file_name: &str,
-    content_type: &str,
-    content: &[u8],
-) -> Result<Uuid, LedgerError> {
-    if !matches!(
-        source_kind,
-        "supplier_bill" | "direct_expense" | "supplier_payment"
-    ) {
-        return Err(LedgerError::Validation(
-            "attachment_kind",
-            "Attach the file to a supplier bill, expense, or payment.",
-        ));
-    }
-    if !matches!(
-        content_type,
-        "application/pdf" | "image/jpeg" | "image/png" | "image/webp"
-    ) {
-        return Err(LedgerError::Validation(
-            "attachment_type",
-            "Attachments must be PDF, JPEG, PNG, or WebP.",
-        ));
-    }
-    if content.is_empty() || content.len() > 4_000_000 {
-        return Err(LedgerError::Validation(
-            "attachment_size",
-            "An attachment must be between 1 byte and 4 MB.",
-        ));
-    }
-    let _vertical = document_vertical(
+    actor: &[u8],
+    input: &mut BillInput,
+) -> Result<(), LedgerError> {
+    let (vertical_id, group_numbering) = crate::numbering::apply_company(
         pool,
         company_id,
-        match source_kind {
-            "supplier_bill" => "bill",
-            "direct_expense" => "expense",
-            _ => "payment",
-        },
-        source_id,
+        actor,
+        input.group_numbering,
+        input.vertical_id,
+        input.vertical_code.as_deref(),
     )
     .await?;
-    sqlx::query_scalar(
-        "INSERT INTO document_attachments (
-            company_id, source_kind, source_id, file_name, content_type, byte_size, content, created_by
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id",
+    input.vertical_id = vertical_id;
+    input.group_numbering = group_numbering;
+    Ok(())
+}
+
+async fn reserved_purchase(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    session: &[u8],
+    action: &str,
+    key: &Option<String>,
+    fingerprint: &str,
+    vertical_id: Option<Uuid>,
+) -> Result<Option<Uuid>, LedgerError> {
+    let Some(key) = key.as_deref() else {
+        return Ok(None);
+    };
+    sqlx::query_scalar("SELECT reserve_purchase_idempotency_as_session($1, $2, $3, $4, $5, $6)")
+        .bind(company_id)
+        .bind(session)
+        .bind(action)
+        .bind(key)
+        .bind(fingerprint)
+        .bind(vertical_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(ledger::database)
+}
+
+async fn remember_purchase(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    session: &[u8],
+    action: &str,
+    key: &Option<String>,
+    fingerprint: &str,
+    document_id: Uuid,
+) -> Result<(), LedgerError> {
+    let Some(key) = key.as_deref() else {
+        return Ok(());
+    };
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT store_purchase_idempotency_as_session($1, $2, $3, $4, $5, $6)",
     )
     .bind(company_id)
-    .bind(source_kind)
-    .bind(source_id)
-    .bind(required(file_name, 160)?)
-    .bind(content_type)
-    .bind(content.len() as i32)
-    .bind(content)
-    .bind(actor)
-    .fetch_one(pool)
+    .bind(session)
+    .bind(action)
+    .bind(key)
+    .bind(fingerprint)
+    .bind(document_id)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(ledger::database)
+    .map_err(ledger::database)?;
+    Ok(())
+}
+
+fn request_fingerprint(parts: &[String]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0xff]);
+    }
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        encoded.push(HEX[usize::from(byte >> 4)] as char);
+        encoded.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    encoded
+}
+
+fn bill_fingerprint(input: &BillInput) -> String {
+    let mut parts = vec![
+        input.organization_id.to_string(),
+        input
+            .vertical_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        input.group_numbering.to_string(),
+        input
+            .contact_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        input.bill_date.trim().to_owned(),
+        input.supply_date.clone().unwrap_or_default(),
+        input.due_date.trim().to_owned(),
+        input.supplier_document_number.trim().to_owned(),
+        input.reference.trim().to_owned(),
+        input.description.trim().to_owned(),
+    ];
+    for line in &input.lines {
+        parts.extend([
+            line.description.trim().to_owned(),
+            line.quantity.trim().to_owned(),
+            line.unit_price.trim().to_owned(),
+            line.discount_kind.trim().to_owned(),
+            line.discount_value.trim().to_owned(),
+            line.tax_code_id.to_string(),
+            line.account_id.to_string(),
+            line.classification.trim().to_owned(),
+            line.recoverable.to_string(),
+        ]);
+    }
+    request_fingerprint(&parts)
+}
+
+fn expense_fingerprint(input: &ExpenseInput) -> String {
+    let mut parts = vec![
+        input
+            .organization_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        input
+            .vertical_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        input.settlement.trim().to_owned(),
+        input.expense_date.trim().to_owned(),
+        input
+            .cash_account_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        input.reference.trim().to_owned(),
+        input.description.trim().to_owned(),
+        input.supplier_document_number.trim().to_owned(),
+    ];
+    for line in &input.lines {
+        parts.extend([
+            line.description.trim().to_owned(),
+            line.quantity.trim().to_owned(),
+            line.unit_price.trim().to_owned(),
+            line.discount_kind.trim().to_owned(),
+            line.discount_value.trim().to_owned(),
+            line.tax_code_id.to_string(),
+            line.account_id.to_string(),
+            line.classification.trim().to_owned(),
+            line.recoverable.to_string(),
+        ]);
+    }
+    request_fingerprint(&parts)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoveredOperation {
+    pub recorded: bool,
+    pub document_id: Option<Uuid>,
+    pub vertical_id: Option<Uuid>,
+    pub state: Option<String>,
+    pub document_number: Option<String>,
+    pub version: Option<i64>,
+}
+
+pub async fn recover_operation(
+    pool: &PgPool,
+    company_id: Uuid,
+    action: &str,
+    key: &str,
+) -> Result<RecoveredOperation, LedgerError> {
+    ledger::validate_key(key)?;
+    let purchase = matches!(
+        action,
+        "create_bill"
+            | "create_expense"
+            | "post_bill"
+            | "post_payment"
+            | "allocate_payment"
+            | "reverse_payment"
+            | "post_expense"
+            | "post_party_opening"
+            | "allocate_opening"
+    );
+    let correction = matches!(
+        action,
+        "post_customer_correction"
+            | "allocate_customer_credit"
+            | "reverse_customer_correction"
+            | "post_customer_refund"
+            | "reverse_customer_refund"
+            | "apply_customer_receipt"
+            | "post_supplier_correction"
+            | "allocate_supplier_credit"
+            | "reverse_supplier_correction"
+            | "post_supplier_refund"
+            | "reverse_supplier_refund"
+            | "apply_supplier_payment"
+    );
+    if !purchase && !correction {
+        return Err(LedgerError::NotFound);
+    }
+    let document_id = if purchase {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT document_id FROM purchase_idempotency_keys WHERE company_id = $1 AND action = $2 AND idempotency_key = $3",
+        )
+        .bind(company_id)
+        .bind(action)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+    } else {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT document_id FROM correction_idempotency_keys WHERE company_id = $1 AND action = $2 AND idempotency_key = $3",
+        )
+        .bind(company_id)
+        .bind(action)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+    }
+    .map_err(ledger::database)?;
+    let Some(document_id) = document_id else {
+        return Ok(RecoveredOperation {
+            recorded: false,
+            document_id: None,
+            vertical_id: None,
+            state: None,
+            document_number: None,
+            version: None,
+        });
+    };
+    let (sql, kind_vertical) = recovery_lookup(action);
+    let row = sqlx::query_as::<_, RecoveryRow>(sql)
+        .bind(document_id)
+        .bind(company_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ledger::database)?
+        .ok_or(LedgerError::NotFound)?;
+    let _ = kind_vertical;
+    Ok(RecoveredOperation {
+        recorded: true,
+        document_id: Some(document_id),
+        vertical_id: row.vertical_id,
+        state: Some(row.state),
+        document_number: row.document_number,
+        version: row.version,
+    })
+}
+
+fn recovery_lookup(action: &str) -> (&'static str, &'static str) {
+    match action {
+        "create_bill" | "post_bill" => (
+            "SELECT vertical_id, state, document_number, version FROM supplier_bills WHERE id = $1 AND company_id = $2",
+            "bill",
+        ),
+        "create_expense" | "post_expense" => (
+            "SELECT vertical_id, state, document_number, version FROM direct_expenses WHERE id = $1 AND company_id = $2",
+            "expense",
+        ),
+        "post_payment" | "allocate_payment" | "reverse_payment" | "apply_supplier_payment" => (
+            "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM supplier_payments WHERE id = $1 AND company_id = $2",
+            "payment",
+        ),
+        "post_party_opening" | "allocate_opening" => (
+            "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM party_openings WHERE id = $1 AND company_id = $2",
+            "opening",
+        ),
+        "post_customer_correction" | "allocate_customer_credit" | "reverse_customer_correction" => {
+            (
+                "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM customer_corrections WHERE id = $1 AND company_id = $2",
+                "customer_correction",
+            )
+        }
+        "post_supplier_correction" | "allocate_supplier_credit" | "reverse_supplier_correction" => {
+            (
+                "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM supplier_corrections WHERE id = $1 AND company_id = $2",
+                "supplier_correction",
+            )
+        }
+        "post_customer_refund" | "reverse_customer_refund" => (
+            "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM customer_refunds WHERE id = $1 AND company_id = $2",
+            "customer_refund",
+        ),
+        "post_supplier_refund" | "reverse_supplier_refund" => (
+            "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM supplier_refunds WHERE id = $1 AND company_id = $2",
+            "supplier_refund",
+        ),
+        "apply_customer_receipt" => (
+            "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM customer_receipts WHERE id = $1 AND company_id = $2",
+            "receipt",
+        ),
+        _ => (
+            "SELECT NULL::uuid, ''::text, NULL::text, NULL::bigint WHERE false",
+            "unknown",
+        ),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct RecoveryRow {
+    vertical_id: Option<Uuid>,
+    state: String,
+    document_number: Option<String>,
+    version: Option<i64>,
 }
 
 async fn insert_bill(
@@ -804,16 +1158,18 @@ async fn insert_bill(
     actor: Uuid,
     input: &BillInput,
 ) -> Result<Uuid, LedgerError> {
+    require_supplier(&mut *tx, company_id, input.organization_id).await?;
+    let supplier_document = supplier_invoice_reference(&input.supplier_document_number)?;
     let prepared = prepare_lines(tx, company_id, &input.lines).await?;
     let dates = bill_dates(input)?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO supplier_bills (
             company_id, organization_id, contact_id, vertical_id, bill_date, supply_date, due_date,
             supplier_document_number, reference, description, subtotal, discount_total, tax_total,
-            total, created_by
+            total, created_by, group_numbering
          ) VALUES (
             $1, $2, $3, $4, $5::date, $6::date, $7::date, $8, $9, $10,
-            $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15
+            $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15, $16
          ) RETURNING id",
     )
     .bind(company_id)
@@ -823,7 +1179,7 @@ async fn insert_bill(
     .bind(&dates.0)
     .bind(dates.1)
     .bind(&dates.2)
-    .bind(limited(&input.supplier_document_number, 40)?)
+    .bind(&supplier_document)
     .bind(limited(&input.reference, 40)?)
     .bind(limited(&input.description, 200)?)
     .bind(format_money(prepared.1.subtotal))
@@ -831,6 +1187,7 @@ async fn insert_bill(
     .bind(format_money(prepared.1.tax))
     .bind(format_money(prepared.1.total))
     .bind(actor)
+    .bind(input.group_numbering)
     .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
@@ -851,61 +1208,88 @@ async fn prepare_lines(
     }
     let mut prepared = Vec::new();
     let mut amounts = Vec::new();
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
+        let field = |name: &str| format!("lines[{index}].{name}");
         if !matches!(
             line.classification.as_str(),
             "expense" | "inventory" | "asset"
         ) {
-            return Err(LedgerError::Validation(
+            return Err(field_error(
                 "purchase_account",
-                "Classify each line as expense, inventory, or asset.",
+                "Choose expense, inventory, or fixed asset.",
+                &field("classification"),
             ));
         }
+        ensure_purchase_account(tx, company_id, line.account_id, &line.classification, index)
+            .await?;
         let quantity = sales_math::parse_quantity(&line.quantity).map_err(|_| {
-            LedgerError::Validation(
+            field_error(
                 "quantity_invalid",
-                "Quantity must be greater than zero and use at most four decimal places.",
+                "Quantity must be greater than zero.",
+                &field("quantity"),
             )
         })?;
-        let unit_price = money::parse_amount(&line.unit_price).map_err(|_| amount_error())?;
+        let unit_price = money::parse_amount(&line.unit_price).map_err(|_| {
+            field_error(
+                "amount_invalid",
+                "Enter the unit price.",
+                &field("unit_price"),
+            )
+        })?;
         let discount_value = if line.discount_kind == "percent" {
             sales_math::parse_percent(&line.discount_value).map_err(|_| {
-                LedgerError::Validation(
+                field_error(
                     "discount_invalid",
-                    "The discount must be a percentage from 0 to 100 or an amount that does not exceed the line.",
+                    "Enter a discount from 0 to 100 percent.",
+                    &field("discount_value"),
                 )
             })?
         } else {
             money::parse_amount(&line.discount_value).map_err(|_| {
-                LedgerError::Validation(
+                field_error(
                     "discount_invalid",
-                    "The discount must be a percentage from 0 to 100 or an amount that does not exceed the line.",
+                    "Enter the discount amount.",
+                    &field("discount_value"),
                 )
             })?
         };
-        let tax_rate = sqlx::query_scalar::<_, String>(
-            "SELECT rate::text FROM tax_codes WHERE id = $1 AND company_id = $2 AND active",
+        let tax = sqlx::query_as::<_, (String, String, Option<Uuid>)>(
+            "SELECT treatment, rate::text, input_account_id
+             FROM tax_codes WHERE id = $1 AND company_id = $2 AND active",
         )
         .bind(line.tax_code_id)
         .bind(company_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(ledger::database)?
-        .ok_or(LedgerError::Validation(
-            "tax_code",
-            "Choose an active tax code. A missing code is not zero-rated.",
-        ))?;
+        .ok_or_else(|| field_error("tax_code", "Choose a tax code.", &field("tax_code_id")))?;
+        let recoverable = recoverable_for_tax(line.recoverable, &tax.0, &tax.1);
+        if recoverable && tax.2.is_none() {
+            return Err(field_error(
+                "input_vat_required",
+                "This tax code has no input VAT account.",
+                &field("tax_code_id"),
+            ));
+        }
         let priced = sales_math::price_line(
             quantity,
             unit_price,
             &line.discount_kind,
             discount_value,
-            parse_money(&tax_rate),
+            parse_money(&tax.1),
         )
-        .map_err(|_| amount_error())?;
+        .map_err(|_| {
+            field_error(
+                "amount_invalid",
+                "Enter a valid price and discount.",
+                &field("unit_price"),
+            )
+        })?;
+        let description = required(&line.description, 200)
+            .map_err(|_| field_error("description", "Enter a description.", "description"))?;
         amounts.push(priced.clone());
         prepared.push(Prepared {
-            description: required(&line.description, 200)?,
+            description,
             quantity,
             unit_price,
             discount_kind: line.discount_kind.clone(),
@@ -913,7 +1297,7 @@ async fn prepare_lines(
             tax_code_id: line.tax_code_id,
             account_id: line.account_id,
             classification: line.classification.clone(),
-            recoverable: line.recoverable,
+            recoverable,
             amounts: priced,
         });
     }
@@ -1031,6 +1415,8 @@ struct BillRow {
     total: String,
     supplier_name: String,
     journal_id: Option<Uuid>,
+    journal_reference: Option<String>,
+    group_numbering: bool,
 }
 
 async fn load_bill(
@@ -1045,7 +1431,10 @@ async fn load_bill(
                 CASE WHEN supplier_name = '' THEN (
                     SELECT name FROM organizations WHERE id = supplier_bills.organization_id
                 ) ELSE supplier_name END AS supplier_name,
-                journal_id
+                journal_id,
+                (SELECT business_reference FROM journals WHERE journals.id = supplier_bills.journal_id)
+                    AS journal_reference,
+                group_numbering
          FROM supplier_bills WHERE id = $1 AND company_id = $2",
     )
     .bind(bill_id)
@@ -1089,6 +1478,8 @@ async fn load_bill(
         outstanding: canonical(&outstanding)?,
         supplier_name: row.supplier_name,
         journal_id: row.journal_id,
+        journal_reference: row.journal_reference,
+        group_numbering: row.group_numbering,
         lines,
     })
 }
@@ -1288,7 +1679,43 @@ async fn supplier_opening(
         filter,
     )
     .await?;
-    Ok(bills + openings + employee - payments)
+    let credits = scalar_sum(
+        pool,
+        "SELECT COALESCE(SUM(total), 0)::text FROM supplier_corrections
+         WHERE company_id = $1 AND organization_id = $2 AND kind = 'credit'
+           AND correction_date < $3::date AND (reversal_date IS NULL OR reversal_date >= $3::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+        company_id,
+        organization_id,
+        from,
+        filter,
+    )
+    .await?;
+    let charges = scalar_sum(
+        pool,
+        "SELECT COALESCE(SUM(total), 0)::text FROM supplier_corrections
+         WHERE company_id = $1 AND organization_id = $2 AND kind = 'additional_charge'
+           AND correction_date < $3::date AND (reversal_date IS NULL OR reversal_date >= $3::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+        company_id,
+        organization_id,
+        from,
+        filter,
+    )
+    .await?;
+    let refunds = scalar_sum(
+        pool,
+        "SELECT COALESCE(SUM(amount), 0)::text FROM supplier_refunds
+         WHERE company_id = $1 AND organization_id = $2 AND refund_date < $3::date
+           AND (reversal_date IS NULL OR reversal_date >= $3::date)
+           AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))",
+        company_id,
+        organization_id,
+        from,
+        filter,
+    )
+    .await?;
+    Ok(bills + openings + employee + charges + refunds - payments - credits)
 }
 
 async fn push_supplier_lines(
@@ -1449,6 +1876,74 @@ async fn push_supplier_lines(
             "Employee expense".to_owned(),
         ));
     }
+    let corrections = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT correction_date::text, document_number, total::text, kind FROM supplier_corrections
+         WHERE company_id = $1 AND organization_id = $2
+           AND correction_date BETWEEN $3::date AND $4::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(organization_id)
+    .bind(from)
+    .bind(to)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for row in corrections {
+        let credit_note = row.3 == "credit";
+        lines.push((
+            row.0,
+            (if credit_note {
+                "supplier_credit"
+            } else {
+                "supplier_charge"
+            })
+            .to_owned(),
+            row.1,
+            if credit_note {
+                Decimal::ZERO
+            } else {
+                parse_money(&row.2)
+            },
+            if credit_note {
+                parse_money(&row.2)
+            } else {
+                Decimal::ZERO
+            },
+            if credit_note {
+                "Supplier credit".to_owned()
+            } else {
+                "Supplier additional charge".to_owned()
+            },
+        ));
+    }
+    let refunds = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT refund_date::text, document_number, amount::text FROM supplier_refunds
+         WHERE company_id = $1 AND organization_id = $2
+           AND refund_date BETWEEN $3::date AND $4::date
+           AND ($5::uuid[] IS NULL OR vertical_id = ANY($5::uuid[]) OR ($6::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(organization_id)
+    .bind(from)
+    .bind(to)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    for row in refunds {
+        lines.push((
+            row.0,
+            "supplier_refund".to_owned(),
+            row.1,
+            parse_money(&row.2),
+            Decimal::ZERO,
+            "Supplier refund".to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -1489,11 +1984,7 @@ pub async fn payable_aging(
     let bills = sqlx::query_as::<_, (Uuid, String, Uuid, String, String, String, String, String)>(
         "SELECT b.organization_id, CASE WHEN b.supplier_name = '' THEN o.name ELSE b.supplier_name END,
                 b.id, COALESCE(b.document_number, ''), b.bill_date::text, b.due_date::text, b.total::text,
-                (b.total - COALESCE((
-                    SELECT SUM(a.amount) FROM supplier_payment_allocations a
-                    WHERE a.bill_id = b.id AND a.allocation_date <= $2::date
-                      AND (a.release_date IS NULL OR a.release_date > $2::date)
-                ), 0))::text
+                bill_open_as_of(b.id, $2::date)::text
          FROM supplier_bills b
          INNER JOIN organizations o ON o.id = b.organization_id
          WHERE b.company_id = $1 AND ($3::uuid IS NULL OR b.organization_id = $3)
@@ -1564,6 +2055,12 @@ pub async fn payable_aging(
         "SELECT COALESCE(SUM(p.amount - COALESCE((
                 SELECT SUM(a.amount) FROM supplier_payment_allocations a
                 WHERE a.payment_id = p.id AND a.allocation_date <= $2::date
+                  AND (a.release_date IS NULL OR a.release_date > $2::date)
+            ), 0) - COALESCE((
+                SELECT SUM(a.amount) FROM supplier_refund_applications a
+                JOIN supplier_refunds f ON f.id = a.refund_id
+                WHERE a.payment_id = p.id AND f.refund_date <= $2::date
+                  AND (f.reversal_date IS NULL OR f.reversal_date > $2::date)
                   AND (a.release_date IS NULL OR a.release_date > $2::date)
             ), 0)), 0)::text
          FROM supplier_payments p
@@ -1688,19 +2185,178 @@ fn allocation_payload(allocations: &[AllocationInput]) -> Result<Value, LedgerEr
 }
 
 fn bill_dates(input: &BillInput) -> Result<(String, Option<String>, String), LedgerError> {
-    let bill_date = ledger::parse_date(&input.bill_date)?;
-    let due_date = ledger::parse_date(&input.due_date)?;
+    let bill_date = ledger::parse_date(&input.bill_date)
+        .map_err(|_| field_error("accounting_date", "Enter the bill date.", "bill_date"))?;
+    let due_date = ledger::parse_date(&input.due_date)
+        .map_err(|_| field_error("accounting_date", "Enter the due date.", "due_date"))?;
     if due_date < bill_date {
-        return Err(LedgerError::Validation(
+        return Err(field_error(
             "due_before_invoice",
             "The due date cannot be before the bill date.",
+            "due_date",
         ));
     }
     let supply_date = match input.supply_date.as_deref() {
-        Some(value) if !value.trim().is_empty() => Some(ledger::parse_date(value)?),
+        Some(value) if !value.trim().is_empty() => {
+            Some(ledger::parse_date(value).map_err(|_| {
+                field_error("accounting_date", "Enter the supply date.", "supply_date")
+            })?)
+        }
         _ => None,
     };
     Ok((bill_date, supply_date, due_date))
+}
+
+fn field_error(code: &'static str, message: &'static str, field: &str) -> LedgerError {
+    LedgerError::Field {
+        conflict: false,
+        code,
+        message,
+        field: field.to_owned(),
+    }
+}
+
+fn supplier_invoice_reference(value: &str) -> Result<String, LedgerError> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Err(field_error(
+            "supplier_document_number",
+            "Enter the supplier’s invoice reference.",
+            "supplier_document_number",
+        ));
+    }
+    if text.chars().count() > 40 {
+        return Err(field_error(
+            "supplier_document_number",
+            "Shorten the supplier invoice reference.",
+            "supplier_document_number",
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+async fn require_supplier(
+    conn: &mut sqlx::PgConnection,
+    company_id: Uuid,
+    organization_id: Uuid,
+) -> Result<(), LedgerError> {
+    let supplier = sqlx::query_scalar::<_, bool>(
+        "SELECT active AND is_supplier FROM organizations WHERE id = $1 AND company_id = $2",
+    )
+    .bind(organization_id)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    if supplier == Some(true) {
+        Ok(())
+    } else {
+        Err(field_error(
+            "not_supplier",
+            "Choose a supplier.",
+            "organization_id",
+        ))
+    }
+}
+
+pub(crate) fn account_matches(
+    classification: &str,
+    account_type: &str,
+    category: &str,
+    cash: bool,
+    control: bool,
+) -> bool {
+    if cash || control {
+        return false;
+    }
+    match classification {
+        "expense" => {
+            account_type == "expense"
+                && matches!(
+                    category,
+                    "cost_of_sales"
+                        | "operating_expense"
+                        | "other_expense"
+                        | "finance_cost"
+                        | "income_tax"
+                )
+        }
+        "inventory" => account_type == "asset" && category == "inventory",
+        "asset" => account_type == "asset" && category == "asset",
+        _ => false,
+    }
+}
+
+fn account_message(classification: &str) -> &'static str {
+    match classification {
+        "inventory" => "Choose an inventory account.",
+        "asset" => "Choose an asset account.",
+        _ => "Choose an expense account.",
+    }
+}
+
+fn recoverable_for_tax(requested: bool, treatment: &str, rate: &str) -> bool {
+    requested && treatment == "standard" && parse_money(rate) > Decimal::ZERO
+}
+
+async fn ensure_purchase_account(
+    conn: &mut sqlx::PgConnection,
+    company_id: Uuid,
+    account_id: Uuid,
+    classification: &str,
+    index: usize,
+) -> Result<(), LedgerError> {
+    let row = sqlx::query_as::<_, (String, String, bool, bool, bool)>(
+        "SELECT a.account_type, a.reporting_category, a.active, a.is_cash_equivalent,
+                EXISTS (
+                    SELECT 1 FROM control_accounts c
+                    WHERE c.company_id = a.company_id
+                      AND c.account_id = a.id
+                      AND c.role IN (
+                        'accounts_receivable', 'accounts_payable', 'opening_balance_equity',
+                        'sales_revenue', 'vat_output', 'vat_input', 'default_cash',
+                        'default_bank', 'employee_reimbursements'
+                      )
+                )
+         FROM accounting_accounts a
+         WHERE a.id = $1 AND a.company_id = $2",
+    )
+    .bind(account_id)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    let allowed = match row {
+        Some((account_type, category, true, cash, control)) => {
+            account_matches(classification, &account_type, &category, cash, control)
+        }
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(field_error(
+            "purchase_account",
+            account_message(classification),
+            &format!("lines[{index}].account_id"),
+        ))
+    }
+}
+
+fn bill_post_error(error: LedgerError) -> LedgerError {
+    match error {
+        LedgerError::Validation("period_not_open", _) => field_error(
+            "period_not_open",
+            "That date is in a closed period.",
+            "bill_date",
+        ),
+        LedgerError::Validation("payable_required", _) => field_error(
+            "payable_required",
+            "Accounts payable is not set up.",
+            "payable",
+        ),
+        other => other,
+    }
 }
 
 fn limited(value: &str, max: usize) -> Result<String, LedgerError> {
@@ -1737,4 +2393,58 @@ fn canonical(value: &str) -> Result<String, LedgerError> {
 
 fn parse_money(value: &str) -> Decimal {
     money::parse_amount(value.trim()).unwrap_or(Decimal::ZERO)
+}
+
+#[cfg(test)]
+mod eligibility_tests {
+    use super::account_matches;
+
+    #[test]
+    fn classification_uses_type_and_category() {
+        assert!(account_matches(
+            "inventory",
+            "asset",
+            "inventory",
+            false,
+            false
+        ));
+        assert!(!account_matches(
+            "inventory",
+            "liability",
+            "liability",
+            false,
+            false
+        ));
+        assert!(!account_matches(
+            "inventory",
+            "liability",
+            "liability",
+            false,
+            true
+        ));
+        assert!(!account_matches("expense", "asset", "asset", false, false));
+        assert!(account_matches(
+            "expense",
+            "expense",
+            "operating_expense",
+            false,
+            false
+        ));
+        assert!(account_matches("asset", "asset", "asset", false, false));
+        assert!(!account_matches("asset", "asset", "asset", true, false));
+        assert!(!account_matches("asset", "asset", "asset", false, true));
+        assert!(!account_matches(
+            "expense", "income", "revenue", false, false
+        ));
+        assert!(!account_matches(
+            "expense", "equity", "equity", false, false
+        ));
+        assert!(!account_matches(
+            "inventory",
+            "asset",
+            "inventory",
+            true,
+            false
+        ));
+    }
 }

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'connection_screen.dart';
+import 'zoom_design.dart';
 
 class LedgerPage extends StatelessWidget {
   const LedgerPage({
@@ -19,15 +19,8 @@ class LedgerPage extends StatelessWidget {
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          title,
-          style: const TextStyle(
-            color: zoomDarkBlue,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 16),
+        Text(title, style: ZoomType.pageTitle),
+        const SizedBox(height: ZoomSpace.section),
         ...children,
       ],
     );
@@ -53,17 +46,13 @@ class LedgerPage extends StatelessWidget {
                   const Text(
                     'Zoom Accounting',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: zoomDarkBlue,
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: ZoomType.brand,
                   ),
                   const SizedBox(height: 8),
                   Text(
                     title,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: zoomLightBlue, fontSize: 20),
+                    style: ZoomType.subtitle,
                   ),
                   const SizedBox(height: 24),
                   ...children,
@@ -77,14 +66,11 @@ class LedgerPage extends StatelessWidget {
   }
 }
 
-ButtonStyle ledgerButtonStyle() {
-  return FilledButton.styleFrom(
-    backgroundColor: zoomLightBlue,
-    foregroundColor: Colors.white,
-    disabledBackgroundColor: zoomLightBlue.withValues(alpha: 0.55),
-    padding: const EdgeInsets.symmetric(vertical: 16),
-  );
-}
+ButtonStyle ledgerButtonStyle() => zoomPrimaryButtonStyle();
+
+ButtonStyle statementActionStyle() => zoomToolbarButtonStyle();
+
+ButtonStyle statementOutlineStyle() => zoomOutlineButtonStyle();
 
 class LedgerErrorText extends StatelessWidget {
   const LedgerErrorText(this.message, {super.key});

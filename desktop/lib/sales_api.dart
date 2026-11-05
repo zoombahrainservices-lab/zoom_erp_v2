@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 import 'ledger_api.dart';
 
@@ -73,7 +75,11 @@ class SalesApi {
       payload['version'] = version;
     }
     if (id == null) {
-      payload['vertical_id'] = scope.verticalId;
+      if (payload['vertical_code'] == null &&
+          payload['group_numbering'] != true &&
+          scope.verticalId != null) {
+        payload['vertical_id'] = scope.verticalId;
+      }
       return _json(
         'POST',
         'companies/$companyId/$collection',
@@ -125,6 +131,128 @@ class SalesApi {
     _reject(response, write: false);
   }
 
+  Future<List<Map<String, dynamic>>> attachments(
+    String token,
+    String companyId,
+    String sourceKind,
+    String sourceId,
+  ) async {
+    final json = await _json(
+      'GET',
+      'companies/$companyId/documents/$sourceKind/$sourceId/attachments',
+      token,
+    );
+    return _rows(json['attachments'], 'The attachment list was incomplete.');
+  }
+
+  Future<Map<String, dynamic>> uploadAttachment(
+    String token,
+    String companyId, {
+    required String sourceKind,
+    required String sourceId,
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    required String category,
+    String? description,
+    String? replacementId,
+    void Function(int sent, int total)? onProgress,
+    bool Function()? cancelled,
+  }) async {
+    final path = replacementId == null
+        ? 'companies/$companyId/documents/$sourceKind/$sourceId/attachments'
+        : 'companies/$companyId/attachments/$replacementId/replacement';
+    final request = http.MultipartRequest(
+      'POST',
+      scopedUri(baseUri, 'POST', path, scope),
+    );
+    request.headers['authorization'] = 'Bearer $token';
+    request.fields['category'] = category;
+    if (description != null && description.trim().isNotEmpty) {
+      request.fields['description'] = description.trim();
+    }
+    request.files.add(
+      http.MultipartFile(
+        'file',
+        _progressBytes(bytes, onProgress, cancelled),
+        bytes.length,
+        filename: fileName,
+        contentType: MediaType.parse(contentType),
+      ),
+    );
+    final response = await client
+        .send(request)
+        .timeout(const Duration(minutes: 2))
+        .then(http.Response.fromStream)
+        .onError((error, _) {
+          if (error is LedgerException) {
+            throw error;
+          }
+          throw LedgerException(
+            writeMessage(true),
+            statusCode: 503,
+            uncertain: true,
+          );
+        });
+    return _okMap(response, write: true);
+  }
+
+  Future<List<int>> attachmentBytes(
+    String token,
+    String companyId,
+    String attachmentId, {
+    required bool inline,
+  }) async {
+    final request = http.Request(
+      'GET',
+      scopedUri(
+        baseUri,
+        'GET',
+        'companies/$companyId/attachments/$attachmentId/content',
+        scope,
+      ),
+    );
+    request.headers['authorization'] = 'Bearer $token';
+    request.headers['x-zoom-disposition'] = inline ? 'inline' : 'attachment';
+    final response = await client
+        .send(request)
+        .timeout(const Duration(minutes: 2))
+        .then(http.Response.fromStream)
+        .onError((_, _) {
+          throw const LedgerException(
+            'The attachment could not be opened.',
+            statusCode: 503,
+          );
+        });
+    if (response.statusCode == 200) {
+      return response.bodyBytes;
+    }
+    _reject(response, write: false);
+  }
+
+  Stream<List<int>> _progressBytes(
+    List<int> bytes,
+    void Function(int sent, int total)? onProgress,
+    bool Function()? cancelled,
+  ) async* {
+    const size = 16 * 1024;
+    var sent = 0;
+    if (bytes.isEmpty) {
+      onProgress?.call(0, 0);
+      return;
+    }
+    for (var offset = 0; offset < bytes.length; offset += size) {
+      if (cancelled?.call() == true) {
+        throw const LedgerException('Upload cancelled.');
+      }
+      final end = offset + size < bytes.length ? offset + size : bytes.length;
+      final chunk = bytes.sublist(offset, end);
+      sent += chunk.length;
+      onProgress?.call(sent, bytes.length);
+      yield chunk;
+    }
+  }
+
   Future<Map<String, dynamic>> statement(
     String token,
     String companyId,
@@ -142,11 +270,15 @@ class SalesApi {
   Future<Map<String, dynamic>> aging(
     String token,
     String companyId,
-    String asOf,
-  ) {
+    String asOf, {
+    String? organizationId,
+  }) {
+    final party = organizationId == null || organizationId.isEmpty
+        ? ''
+        : '&organization_id=$organizationId';
     return _json(
       'GET',
-      'companies/$companyId/reports/receivables-aging?as_of=$asOf',
+      'companies/$companyId/reports/receivables-aging?as_of=$asOf$party',
       token,
     );
   }
@@ -180,7 +312,7 @@ class SalesApi {
     String path,
     String token, {
     Map<String, Object?>? body,
-  }) {
+  }) async {
     final request = http.Request(
       method,
       scopedUri(baseUri, method, path, scope),
@@ -190,17 +322,27 @@ class SalesApi {
       request.headers['content-type'] = 'application/json';
       request.body = jsonEncode(body);
     }
-    return client
-        .send(request)
-        .timeout(timeout)
-        .then(http.Response.fromStream)
-        .onError((_, _) {
-          throw LedgerException(
-            writeMessage(body != null),
-            statusCode: 503,
-            uncertain: body != null,
-          );
-        });
+    final write = body != null;
+    try {
+      final streamed = await client.send(request).timeout(timeout);
+      return await http.Response.fromStream(streamed);
+    } on TimeoutException {
+      throw LedgerException(
+        write
+            ? 'The result is uncertain. Retry this action.'
+            : 'The local service did not respond in time.',
+        statusCode: 503,
+        uncertain: write,
+      );
+    } on http.ClientException {
+      throw LedgerException(
+        write
+            ? 'The result is uncertain. Retry this action.'
+            : 'The information could not be loaded.',
+        statusCode: write ? 503 : 0,
+        uncertain: write,
+      );
+    }
   }
 
   Map<String, dynamic> _okMap(http.Response response, {required bool write}) {
@@ -240,10 +382,20 @@ class SalesApi {
       decoded = null;
     }
     final message = decoded?['message'];
+    final code = decoded?['error'];
+    final field = decoded?['field'];
     throw LedgerException(
-      message is String && message.isNotEmpty ? message : writeMessage(write),
+      message is String && message.isNotEmpty
+          ? message
+          : response.statusCode == 503
+          ? writeMessage(write)
+          : write
+          ? 'The request was not accepted.'
+          : 'The information could not be loaded.',
       statusCode: response.statusCode,
       uncertain: write && response.statusCode == 503,
+      code: code is String ? code : null,
+      field: field is String ? field : null,
     );
   }
 

@@ -109,6 +109,55 @@ class AuthApi {
   final Uri baseUri;
   final Duration timeout;
 
+  Future<bool> setupNeeded() async {
+    try {
+      final response = await _send('GET', 'setup');
+      if (response.statusCode != 200) {
+        return false;
+      }
+      return _json(response.body)['needed'] == true;
+    } on AuthException {
+      return false;
+    }
+  }
+
+  Future<void> createAdministrator(String username, String password) async {
+    final response = await _send(
+      'POST',
+      'setup',
+      body: jsonEncode({'username': username, 'password': password}),
+    );
+    if (response.statusCode == 201) {
+      return;
+    }
+    final code = _errorCode(response.body);
+    if (response.statusCode == 409 || code == 'already_configured') {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'An administrator already exists. Sign in instead.',
+      );
+    }
+    if (code == 'invalid_username') {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'Usernames must be 1-64 characters: letters, digits, dots, underscores, or hyphens.',
+      );
+    }
+    if (code == 'invalid_password') {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'Passwords must be 12 to 128 characters.',
+      );
+    }
+    if (response.statusCode == 503) {
+      throw const AuthException(
+        AuthFailure.unavailable,
+        'The administrator could not be saved. Close Zoom Accounting and open it again.',
+      );
+    }
+    throw _status(response.statusCode);
+  }
+
   Future<SignedInUser> login(String username, String password) async {
     final response = await _send(
       'POST',
@@ -258,6 +307,14 @@ class AuthApi {
         AuthFailure.unavailable,
         'The local service is not running.',
       );
+    }
+  }
+
+  String? _errorCode(String body) {
+    try {
+      return _json(body)['error'] as String?;
+    } on AuthException {
+      return null;
     }
   }
 

@@ -1,0 +1,34 @@
+Zoom Accounting
+Windows setup for one computer
+
+This setup runs Zoom Accounting on this computer only. It includes the window,
+the local service, and a private database. Docker, Rust, and Flutter are not
+required on the computer that uses the installed copy.
+
+Install ZoomAccounting-Setup.exe. Windows may say the publisher is unknown
+because the file is not signed. Choose More info, then Run anyway.
+
+The first time the program opens, the window asks for an administrator
+username and a password of 12 to 128 characters. Type the password twice.
+Zoom Group of Companies, its businesses, and their logos are already included.
+The books are empty. They are not a copy of the sender's invoices or balances.
+
+Closing the Zoom Accounting window stops the local database. The first start
+shows a short Zoom Accounting message while this computer is prepared.
+
+The books and uploaded files stay in:
+%LOCALAPPDATA%\ZoomAccounting
+
+Uninstalling the program removes the program and keeps those books.
+
+The database accepts connections only from this computer, on 127.0.0.1.
+Do not open a firewall port for it. If Windows asks whether the program may
+use the network, allow private networks only.
+
+This is a local accounting program for the computer it is installed on. It is
+not a certified set of accounts, and two computers do not share one live set
+of books.
+
+If you received a zip instead of the setup program, extract the whole folder,
+then double-click "Start Zoom Accounting.vbs". "Create Shortcuts.cmd" adds a
+Start menu and desktop icon for that extracted folder.

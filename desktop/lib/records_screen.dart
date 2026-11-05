@@ -34,7 +34,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
   final _tax = TextEditingController();
   final _phone = TextEditingController();
   final _email = TextEditingController();
-  final _prefix = TextEditingController(text: 'INV');
+  final _reason = TextEditingController();
   final _nextNumber = TextEditingController(text: '1');
   final _date = TextEditingController();
   final _debit = TextEditingController();
@@ -43,7 +43,11 @@ class _RecordsScreenState extends State<RecordsScreen> {
   String? _controlAccountId;
   String? _openingAccountId;
   var _roleName = 'opening_balance_equity';
-  var _documentKind = 'invoice';
+  var _documentKind = 'INV';
+  var _groupContext = false;
+  Map<String, dynamic>? _numbering;
+  List<Map<String, dynamic>> _bindings = const [];
+  String? _bindingId;
   var _busy = false;
   String? _error;
   String? _openingKey;
@@ -63,7 +67,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
     _tax.dispose();
     _phone.dispose();
     _email.dispose();
-    _prefix.dispose();
+    _reason.dispose();
     _nextNumber.dispose();
     _date.dispose();
     _debit.dispose();
@@ -77,6 +81,24 @@ class _RecordsScreenState extends State<RecordsScreen> {
         widget.token,
         widget.companyId,
       );
+      Map<String, dynamic>? numbering;
+      List<Map<String, dynamic>> bindings = const [];
+      try {
+        numbering = await widget.api.referenceStatus(
+          widget.token,
+          widget.companyId,
+        );
+        final registry = await widget.api.referenceRegistry(
+          widget.token,
+          widget.companyId,
+        );
+        final rows = registry['bindings'];
+        if (rows is List) {
+          bindings = rows.whereType<Map<String, dynamic>>().toList();
+        }
+      } on LedgerException {
+        numbering = null;
+      }
       if (!mounted) {
         return;
       }
@@ -84,6 +106,9 @@ class _RecordsScreenState extends State<RecordsScreen> {
         _accounts = accounts.where((account) => account.active).toList();
         _controlAccountId ??= _accounts.isEmpty ? null : _accounts.first.id;
         _openingAccountId ??= _accounts.isEmpty ? null : _accounts.first.id;
+        _numbering = numbering;
+        _bindings = bindings;
+        _bindingId ??= bindings.isEmpty ? null : '${bindings.first['vertical_id']}';
       });
     } on LedgerException catch (error) {
       _fail(error);
@@ -117,23 +142,59 @@ class _RecordsScreenState extends State<RecordsScreen> {
     );
   }
 
+  String _numberingText() {
+    final status = _numbering;
+    if (status == null) {
+      return 'Series status is not loaded. Issued legacy numbers stay as they were stored.';
+    }
+    final series = status['series'];
+    final gaps = status['gaps'];
+    final lines = <String>[
+      'Year policy: ${status['year_policy'] ?? 'continuous, no reset'}.',
+      'Largest number: ${status['maximum_number']}. A committed number is never reused.',
+    ];
+    if (series is List && series.isEmpty) {
+      lines.add('No series is initialized for this workspace yet.');
+    }
+    if (series is List) {
+      for (final row in series) {
+        if (row is! Map) {
+          continue;
+        }
+        final vertical = row['vertical_code'] == ''
+            ? 'group'
+            : row['vertical_code'];
+        lines.add(
+          '$vertical ${row['document_type']}: last ${row['last_allocated_reference'] ?? 'none'}, next candidate ${row['example']} (not reserved). ${row['allocation_event']}',
+        );
+      }
+    }
+    if (gaps is List && gaps.isNotEmpty) {
+      lines.add('Unresolved cutover items: ${gaps.length}. They were not guessed.');
+    }
+    return lines.join('\n');
+  }
+
   Future<void> _saveSequence() async {
     final nextNumber = int.tryParse(_nextNumber.text.trim());
-    if (nextNumber == null) {
+    if (nextNumber == null || nextNumber < 1) {
       setState(
         () => _error = 'The next document number must be a whole number.',
       );
       return;
     }
-    await _run(
-      () => widget.api.saveSequence(
+    await _run(() async {
+      final status = await widget.api.initializeReferenceSeries(
         widget.token,
         widget.companyId,
-        documentKind: _documentKind,
-        prefix: _prefix.text.trim(),
+        documentType: _documentKind,
         nextNumber: nextNumber,
-      ),
-    );
+        reason: _reason.text.trim(),
+        verticalId: _groupContext ? null : _bindingId,
+        groupContext: _groupContext,
+      );
+      _numbering = status;
+    });
   }
 
   Future<void> _postOpening() async {
@@ -300,33 +361,50 @@ class _RecordsScreenState extends State<RecordsScreen> {
             child: const Text('Save control account'),
           ),
           const SizedBox(height: 16),
+          const Text(
+            'Document numbers are continuous. The year is shown and does not restart the series. The next candidate is informational and is not reserved.',
+          ),
+          const SizedBox(height: 8),
+          Text(_numberingText()),
+          if (_bindings.isNotEmpty)
+            DropdownButtonFormField<String>(
+              key: ValueKey('binding-$_bindingId'),
+              initialValue: _bindingId,
+              decoration: const InputDecoration(labelText: 'Vertical series'),
+              items: [
+                for (final binding in _bindings)
+                  DropdownMenuItem(
+                    value: '${binding['vertical_id']}',
+                    child: Text(
+                      '${binding['official_code']} ${binding['vertical_name']}',
+                    ),
+                  ),
+              ],
+              onChanged: _busy || _groupContext
+                  ? null
+                  : (value) => setState(() => _bindingId = value),
+            ),
           DropdownButtonFormField<String>(
             key: ValueKey('kind-$_documentKind'),
             initialValue: _documentKind,
             decoration: const InputDecoration(labelText: 'Document type'),
             items: const [
-              DropdownMenuItem(value: 'quotation', child: Text('Quotation')),
-              DropdownMenuItem(value: 'invoice', child: Text('Invoice')),
-              DropdownMenuItem(value: 'receipt', child: Text('Receipt')),
-              DropdownMenuItem(value: 'bill', child: Text('Supplier bill')),
-              DropdownMenuItem(value: 'payment', child: Text('Payment')),
-              DropdownMenuItem(value: 'expense', child: Text('Expense')),
-              DropdownMenuItem(
-                value: 'customer_credit',
-                child: Text('Customer credit'),
-              ),
-              DropdownMenuItem(
-                value: 'supplier_credit',
-                child: Text('Supplier credit'),
-              ),
-              DropdownMenuItem(
-                value: 'receivable_opening',
-                child: Text('Customer opening'),
-              ),
-              DropdownMenuItem(
-                value: 'payable_opening',
-                child: Text('Supplier opening'),
-              ),
+              DropdownMenuItem(value: 'QTN', child: Text('Quotation QTN')),
+              DropdownMenuItem(value: 'INV', child: Text('Invoice INV')),
+              DropdownMenuItem(value: 'RCT', child: Text('Receipt RCT')),
+              DropdownMenuItem(value: 'BIL', child: Text('Supplier bill BIL')),
+              DropdownMenuItem(value: 'PAY', child: Text('Payment PAY')),
+              DropdownMenuItem(value: 'EXP', child: Text('Expense EXP')),
+              DropdownMenuItem(value: 'CRN', child: Text('Customer credit CRN')),
+              DropdownMenuItem(value: 'DBN', child: Text('Additional charge DBN')),
+              DropdownMenuItem(value: 'CRF', child: Text('Customer refund CRF')),
+              DropdownMenuItem(value: 'SCN', child: Text('Supplier credit SCN')),
+              DropdownMenuItem(value: 'SRF', child: Text('Supplier refund SRF')),
+              DropdownMenuItem(value: 'JNL', child: Text('Journal JNL')),
+              DropdownMenuItem(value: 'PTY', child: Text('Party PTY')),
+              DropdownMenuItem(value: 'CON', child: Text('Contact CON')),
+              DropdownMenuItem(value: 'ROP', child: Text('Customer opening ROP')),
+              DropdownMenuItem(value: 'POP', child: Text('Supplier opening POP')),
             ],
             onChanged: _busy
                 ? null
@@ -336,20 +414,33 @@ class _RecordsScreenState extends State<RecordsScreen> {
                     }
                   },
           ),
-          TextField(
-            controller: _prefix,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Number prefix'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Explicit group reference'),
+            subtitle: const Text('Uses ZGC-TYPE-YEAR-NUMBER. It does not invent a vertical.'),
+            value: _groupContext,
+            onChanged: _busy || !_canManage
+                ? null
+                : (value) => setState(() => _groupContext = value),
           ),
           TextField(
             controller: _nextNumber,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Next number'),
+            enabled: !_busy && _canManage,
+            decoration: const InputDecoration(
+              labelText: 'Next number to initialize or advance',
+            ),
+          ),
+          TextField(
+            controller: _reason,
+            enabled: !_busy && _canManage,
+            decoration: const InputDecoration(
+              labelText: 'Reason, 8 to 200 characters',
+            ),
           ),
           FilledButton(
-            onPressed: _busy ? null : _saveSequence,
+            onPressed: _busy || !_canManage ? null : _saveSequence,
             style: ledgerButtonStyle(),
-            child: const Text('Save numbering'),
+            child: const Text('Initialize or advance series'),
           ),
           const SizedBox(height: 16),
           _accountPicker(

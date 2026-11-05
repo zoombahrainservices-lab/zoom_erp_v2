@@ -15,15 +15,38 @@ pub struct Config {
     pub connect_timeout: Duration,
     pub query_timeout: Duration,
     pub auth: AuthSettings,
+    pub attachments: AttachmentSettings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachmentSettings {
+    pub directory: std::path::PathBuf,
+    pub max_bytes: usize,
+    pub upload_concurrency: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AuthSettings {
     pub login_max_failures: u32,
     pub login_window: Duration,
     pub session_idle: Duration,
     pub session_absolute: Duration,
     pub hash_concurrency: usize,
+    pub session_mac_key: [u8; 32],
+}
+
+impl std::fmt::Debug for AuthSettings {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthSettings")
+            .field("login_max_failures", &self.login_max_failures)
+            .field("login_window", &self.login_window)
+            .field("session_idle", &self.session_idle)
+            .field("session_absolute", &self.session_absolute)
+            .field("hash_concurrency", &self.hash_concurrency)
+            .field("session_mac_key", &"[redacted]")
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -50,6 +73,7 @@ impl std::fmt::Debug for Config {
             .field("connect_timeout", &self.connect_timeout)
             .field("query_timeout", &self.query_timeout)
             .field("auth", &self.auth)
+            .field("attachments", &self.attachments.directory)
             .finish()
     }
 }
@@ -128,6 +152,7 @@ impl Config {
             connect_timeout: timeout(vars, "DATABASE_CONNECT_TIMEOUT_SECS")?,
             query_timeout: timeout(vars, "DATABASE_QUERY_TIMEOUT_SECS")?,
             auth: AuthSettings::from_map(vars)?,
+            attachments: AttachmentSettings::from_map(vars)?,
         })
     }
 
@@ -162,6 +187,66 @@ impl Config {
     }
 }
 
+impl AttachmentSettings {
+    fn from_map(vars: &HashMap<String, String>) -> Result<Self, ConfigError> {
+        let directory = match optional(vars, "ATTACHMENT_DIR") {
+            Some(value) => std::path::PathBuf::from(value),
+            None => default_attachment_dir()?,
+        };
+        if directory.is_relative() {
+            return Err(ConfigError::Invalid {
+                name: "ATTACHMENT_DIR",
+                reason: "must be an absolute directory outside the application source",
+            });
+        }
+        if directory_is_inside_source(&directory) {
+            return Err(ConfigError::Invalid {
+                name: "ATTACHMENT_DIR",
+                reason: "must be outside the application source, build, and public directories",
+            });
+        }
+        let max_bytes = usize::try_from(bounded_u64(
+            vars,
+            "ATTACHMENT_MAX_BYTES",
+            20 * 1024 * 1024,
+            1,
+            20 * 1024 * 1024,
+        )?)
+        .map_err(|_| ConfigError::Invalid {
+            name: "ATTACHMENT_MAX_BYTES",
+            reason: "must be a whole number inside the allowed range",
+        })?;
+        let upload_concurrency =
+            usize::try_from(bounded_u64(vars, "ATTACHMENT_UPLOAD_CONCURRENCY", 2, 1, 8)?).map_err(
+                |_| ConfigError::Invalid {
+                    name: "ATTACHMENT_UPLOAD_CONCURRENCY",
+                    reason: "must be a whole number from 1 to 8",
+                },
+            )?;
+        Ok(Self {
+            directory,
+            max_bytes,
+            upload_concurrency,
+        })
+    }
+}
+
+fn default_attachment_dir() -> Result<std::path::PathBuf, ConfigError> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or(ConfigError::Missing("ATTACHMENT_DIR"))?;
+    Ok(std::path::PathBuf::from(base)
+        .join("ZoomAccounting")
+        .join("attachments"))
+}
+
+fn directory_is_inside_source(path: &std::path::Path) -> bool {
+    path.ancestors().any(|dir| {
+        dir.join("backend").join("Cargo.toml").is_file()
+            || (dir.join("pubspec.yaml").is_file() && dir.join("lib").is_dir())
+    })
+}
+
 impl AuthSettings {
     fn from_map(vars: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let session_idle = bounded_secs(vars, "SESSION_IDLE_SECS", 30 * 60, 1, 86_400)?;
@@ -179,8 +264,35 @@ impl AuthSettings {
             session_idle,
             session_absolute,
             hash_concurrency: bounded_u32(vars, "PASSWORD_HASH_CONCURRENCY", 2, 1, 8)? as usize,
+            session_mac_key: session_mac_key(vars)?,
         })
     }
+}
+
+fn session_mac_key(vars: &HashMap<String, String>) -> Result<[u8; 32], ConfigError> {
+    let text = required(vars, "SESSION_MAC_KEY")?;
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ConfigError::Invalid {
+            name: "SESSION_MAC_KEY",
+            reason: "must be 64 hexadecimal characters",
+        });
+    }
+    let mut key = [0u8; 32];
+    for index in 0..32 {
+        key[index] = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).map_err(|_| {
+            ConfigError::Invalid {
+                name: "SESSION_MAC_KEY",
+                reason: "must be 64 hexadecimal characters",
+            }
+        })?;
+    }
+    if key.iter().all(|byte| *byte == 0) {
+        return Err(ConfigError::Invalid {
+            name: "SESSION_MAC_KEY",
+            reason: "must not be all zeroes",
+        });
+    }
+    Ok(key)
 }
 
 fn reject_privileged_runtime_credentials(
@@ -349,6 +461,10 @@ mod tests {
                 "POSTGRES_ADMIN_PASSWORD".to_owned(),
                 "admin-secret".to_owned(),
             ),
+            (
+                "SESSION_MAC_KEY".to_owned(),
+                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_owned(),
+            ),
         ])
     }
 
@@ -363,6 +479,7 @@ mod tests {
         assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("app-secret"));
         assert!(!rendered.contains("admin-secret"));
+        assert!(!rendered.contains("00112233"));
     }
 
     #[test]

@@ -5,12 +5,11 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
-    create_vertical, grant_membership, lazy_pool,
+    Config, PgProbe, VerticalGrant, api_router, create_company, create_user, create_vertical,
+    grant_membership, lazy_pool,
 };
 
 const PASSWORD: &str = "Test-Access-Pass-1";
@@ -500,6 +499,27 @@ async fn company_and_vertical_scope_is_enforced_on_the_server() {
         )
         .await;
     }
+    sqlx::query(
+        "INSERT INTO reference_vertical_bindings (company_id, vertical_id, official_code, explicit)
+         SELECT company_id, id, CASE code WHEN 'NORTH' THEN 'EVN' ELSE 'REA' END, true
+         FROM business_verticals
+         WHERE company_id = $1 AND code IN ('NORTH', 'SOUTH')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(alpha)
+    .execute(&migrator)
+    .await
+    .unwrap();
+    sqlx::query(
+        "SELECT initialize_reference_series(verticals.company_id, NULL, verticals.id, false, types.code, 1, 'Test series start')
+         FROM business_verticals verticals
+         JOIN reference_document_types types ON types.legacy_kind IN ('invoice', 'receipt')
+         WHERE verticals.company_id = $1 AND verticals.code IN ('NORTH', 'SOUTH')",
+    )
+    .bind(alpha)
+    .execute(&migrator)
+    .await
+    .unwrap();
     let customer = ok(
         &app,
         "POST",
@@ -1089,16 +1109,15 @@ fn migrator_pool() -> PgPool {
 
 fn app(config: Config) -> axum::Router {
     let pool = lazy_pool(&config);
-    api_router(ApiState {
-        probe: Arc::new(PgProbe::new(
-            pool.clone(),
+    api_router(zoom_accounting_backend::isolated_api_state(
+        pool.clone(),
+        config.auth,
+        Arc::new(PgProbe::new(
+            pool,
             config.query_timeout,
             config.database.password().to_owned(),
         )),
-        pool,
-        auth: config.auth,
-        hashes: Arc::new(Semaphore::new(2)),
-    })
+    ))
 }
 
 async fn reset(pool: &PgPool) {

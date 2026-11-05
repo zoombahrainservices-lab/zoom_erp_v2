@@ -4,9 +4,9 @@ import 'package:http/http.dart' as http;
 
 import 'auth_api.dart';
 import 'connection_api.dart';
-import 'connection_screen.dart';
 import 'home_screen.dart';
 import 'work_context.dart';
+import 'zoom_design.dart';
 
 void main() {
   final client = http.Client();
@@ -49,11 +49,7 @@ class ZoomAccountingApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       supportedLocales: const [Locale('en', 'GB')],
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF4F8FA),
-        colorScheme: ColorScheme.fromSeed(seedColor: zoomDarkBlue),
-      ),
+      theme: zoomTheme(),
       home: HomeScreen(
         connectionApi: connectionApi,
         authApi: authApi,

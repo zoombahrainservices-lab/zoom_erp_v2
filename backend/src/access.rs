@@ -6,7 +6,7 @@ use crate::password::allows;
 
 pub const UNASSIGNED_POLICY: &str = "Records without a vertical are company-level records, including everything recorded before verticals existed. Only members granted all verticals can see, change, or report on them.";
 pub const ALLOCATION_POLICY: &str = "A receipt can only be allocated to invoices in the same vertical. An unassigned receipt can only be allocated to unassigned invoices. Moving money between verticals needs a journal by someone with access to both.";
-pub const MASTER_DATA_POLICY: &str = "Accounts, tax codes, customers, suppliers, fiscal periods, document numbers, and company details are shared by every vertical in the company.";
+pub const MASTER_DATA_POLICY: &str = "Accounts, tax codes, customers, suppliers, fiscal periods, and company details are shared by every vertical in the company. A document reference is allocated per workspace, vertical, and type. It does not grant access to another company or vertical.";
 const COMPANY_NOTE: &str =
     "Complete company books: every vertical and every unassigned company-level record.";
 const VERTICAL_NOTE: &str = "One vertical only. This is not a complete set of company statements: other verticals and unassigned company-level records are excluded.";

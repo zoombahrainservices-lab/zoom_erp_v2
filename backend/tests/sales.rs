@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -9,8 +9,8 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
-    grant_membership, lazy_pool,
+    Config, PgProbe, VerticalGrant, api_router, create_company, create_user, grant_membership,
+    lazy_pool,
 };
 
 const ADMIN_PASSWORD: &str = "Test-Sales-Admin-1";
@@ -18,6 +18,11 @@ const ACCOUNTANT_PASSWORD: &str = "Test-Sales-Accountant-1";
 const VIEWER_PASSWORD: &str = "Test-Sales-Viewer-1";
 
 static GATE: Semaphore = Semaphore::const_new(1);
+static TEST_VERTICAL: Mutex<String> = Mutex::new(String::new());
+
+fn numbered_vertical() -> String {
+    TEST_VERTICAL.lock().unwrap().clone()
+}
 
 #[tokio::test]
 #[ignore]
@@ -185,6 +190,24 @@ async fn sales_receipts_statements_and_aging_post_once() {
     map_control(&app, &admin, company, "accounts_receivable", &receivable).await;
     map_control(&app, &admin, company, "opening_balance_equity", &equity).await;
     map_control(&app, &admin, company, "vat_output", &vat).await;
+    let events: Uuid = sqlx::query_scalar(
+        "INSERT INTO business_verticals (company_id, code, name)
+         VALUES ($1, 'EVN', 'Zoom Events')
+         RETURNING id",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    *TEST_VERTICAL.lock().unwrap() = events.to_string();
+    sqlx::query(
+        "SELECT initialize_reference_series($1, NULL, $2, false, 'JNL', 1, 'Test journal series')",
+    )
+    .bind(company)
+    .bind(events)
+    .execute(&migrator)
+    .await
+    .unwrap();
     for (kind, prefix) in [("quotation", "Q"), ("invoice", "INV"), ("receipt", "RCT")] {
         ok(
             &app,
@@ -320,7 +343,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         Some(&json!({"version": 1, "idempotency_key": "quote-issue-001"}).to_string()),
     )
     .await;
-    assert_eq!(issued_quote["document_number"], "Q-1");
+    assert_eq!(issued_quote["document_number"], "ZGC-EVN-QTN-2026-000001");
     assert_eq!(issued_quote["state"], "issued");
     assert_eq!(issued_quote["customer_name"], "North Customer");
     assert_eq!(issued_quote["contact_name"], "Noor Ali");
@@ -335,7 +358,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         Some(&json!({"version": 1, "idempotency_key": "quote-issue-001"}).to_string()),
     )
     .await;
-    assert_eq!(repeated_quote["document_number"], "Q-1");
+    assert_eq!(repeated_quote["document_number"], "ZGC-EVN-QTN-2026-000001");
     assert_eq!(sequence_number(&migrator, company, "quotation").await, 2);
     ok(
         &app,
@@ -356,7 +379,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
     .await;
     assert_eq!(quote_pdf.0, StatusCode::OK, "{}", quote_pdf.1);
     assert!(quote_pdf.1.contains("%PDF-1.4"));
-    assert!(quote_pdf.1.contains("Q-1"));
+    assert!(quote_pdf.1.contains("ZGC-EVN-QTN-2026-000001"));
     assert!(quote_pdf.1.contains("100.000"));
     assert!(quote_pdf.1.contains("Sales Test W.L.L."));
 
@@ -379,7 +402,10 @@ async fn sales_receipts_statements_and_aging_post_once() {
     .await;
     let invoice_id = converted["id"].as_str().unwrap().to_owned();
     assert_eq!(converted["state"], "draft");
-    assert_eq!(converted["source_quotation_number"], "Q-1");
+    assert_eq!(
+        converted["source_quotation_number"],
+        "ZGC-EVN-QTN-2026-000001"
+    );
     assert_eq!(converted["total"], "100.000");
     assert_eq!(converted["tax_total"], "0.000");
     assert_eq!(converted["lines"][0]["description"], "Advisory services");
@@ -434,7 +460,8 @@ async fn sales_receipts_statements_and_aging_post_once() {
         Some(&json!({"version": 1, "idempotency_key": "invoice-issue-001"}).to_string()),
     )
     .await;
-    assert_eq!(issued["document_number"], "INV-1");
+    assert_eq!(issued["document_number"], "ZGC-EVN-INV-2026-000001");
+    assert_eq!(issued["journal_reference"], "ZGC-EVN-JNL-2026-000001");
     assert_eq!(issued["state"], "issued");
     assert_eq!(issued["settlement"], "unpaid");
     assert_eq!(issued["total"], "100.000");
@@ -453,7 +480,11 @@ async fn sales_receipts_statements_and_aging_post_once() {
         Some(&json!({"version": 1, "idempotency_key": "invoice-issue-001"}).to_string()),
     )
     .await;
-    assert_eq!(issued_again["document_number"], "INV-1");
+    assert_eq!(issued_again["document_number"], "ZGC-EVN-INV-2026-000001");
+    assert_eq!(
+        issued_again["journal_reference"],
+        issued["journal_reference"]
+    );
     assert_eq!(issued_again["journal_id"], issued["journal_id"]);
     assert_eq!(posted_journals(&migrator, company).await, 1);
     expect_balance(
@@ -565,7 +596,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
     )
     .await;
     assert_eq!(invoice_pdf.0, StatusCode::OK);
-    assert!(invoice_pdf.1.contains("INV-1"));
+    assert!(invoice_pdf.1.contains("ZGC-EVN-INV-2026-000001"));
     assert!(invoice_pdf.1.contains("100.000"));
     assert!(invoice_pdf.1.contains("North Customer"));
     assert!(invoice_pdf.1.contains("Sales Test W.L.L."));
@@ -587,7 +618,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
     )
     .await;
     let first_receipt_id = first_receipt["id"].as_str().unwrap().to_owned();
-    assert_eq!(first_receipt["document_number"], "RCT-1");
+    assert_eq!(first_receipt["document_number"], "ZGC-EVN-RCT-2026-000001");
     assert_eq!(first_receipt["amount"], "40.000");
     assert_eq!(first_receipt["allocated_total"], "40.000");
     assert_eq!(first_receipt["unallocated_amount"], "0.000");
@@ -659,7 +690,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         None,
     )
     .await;
-    assert!(receipt_pdf.1.contains("RCT-1"));
+    assert!(receipt_pdf.1.contains("ZGC-EVN-RCT-2026-000001"));
     assert!(receipt_pdf.1.contains("40.000"));
     assert!(receipt_pdf.1.contains("on account"));
 
@@ -679,7 +710,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
         )),
     )
     .await;
-    assert_eq!(second_receipt["document_number"], "RCT-2");
+    assert_eq!(second_receipt["document_number"], "ZGC-EVN-RCT-2026-000002");
     let paid = ok(
         &app,
         "GET",
@@ -870,7 +901,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
     )
     .await;
     assert_eq!(exported.0, StatusCode::OK, "{}", exported.1);
-    assert!(exported.1.contains("INV-1"));
+    assert!(exported.1.contains("ZGC-EVN-INV-2026-000001"));
     assert!(
         exported
             .1
@@ -993,12 +1024,21 @@ async fn sales_receipts_statements_and_aging_post_once() {
     .await;
     assert_eq!(viewer_write.0, StatusCode::FORBIDDEN, "{}", viewer_write.1);
 
+    let other_vertical: Uuid = sqlx::query_scalar(
+        "INSERT INTO business_verticals (company_id, code, name)
+         VALUES ($1, 'EVN', 'Zoom Events')
+         RETURNING id",
+    )
+    .bind(other)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
     let foreign = call(
         &app,
         "POST",
         &format!("/companies/{other}/invoices"),
         Some(&admin),
-        Some(&document(
+        Some(&document_for(
             &customer_id,
             None,
             "2026-03-01",
@@ -1006,6 +1046,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
             "X",
             "Wrong company",
             "",
+            &other_vertical.to_string(),
             vec![line(
                 "Blocked",
                 "1.0000",
@@ -1516,6 +1557,31 @@ fn document(
     operation: &str,
     lines: Vec<Value>,
 ) -> String {
+    document_for(
+        organization_id,
+        contact_id,
+        date,
+        secondary,
+        reference,
+        description,
+        operation,
+        &numbered_vertical(),
+        lines,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn document_for(
+    organization_id: &str,
+    contact_id: Option<&str>,
+    date: &str,
+    secondary: Option<&str>,
+    reference: &str,
+    description: &str,
+    operation: &str,
+    vertical_id: &str,
+    lines: Vec<Value>,
+) -> String {
     json!({
         "organization_id": organization_id,
         "contact_id": contact_id,
@@ -1524,6 +1590,7 @@ fn document(
         "reference": reference,
         "description": description,
         "operation_reference": operation,
+        "vertical_id": vertical_id,
         "lines": lines
     })
     .to_string()
@@ -1546,6 +1613,7 @@ fn receipt(
         "amount": amount,
         "reference": reference,
         "description": reference,
+        "vertical_id": numbered_vertical(),
         "allocations": allocations.into_iter().map(|(invoice_id, amount)| json!({
             "invoice_id": invoice_id,
             "amount": amount
@@ -1746,7 +1814,11 @@ async fn posted_journals(pool: &PgPool, company: Uuid) -> i64 {
 
 async fn sequence_number(pool: &PgPool, company: Uuid, kind: &str) -> i64 {
     sqlx::query_scalar(
-        "SELECT next_number FROM document_sequences WHERE company_id = $1 AND document_kind = $2",
+        "SELECT series.next_number
+         FROM reference_series series
+         JOIN reference_document_types types ON types.code = series.document_type
+         JOIN companies ON COALESCE(companies.business_group_id, companies.id) = series.workspace_id
+         WHERE companies.id = $1 AND types.legacy_kind = $2 AND series.vertical_code = 'EVN'",
     )
     .bind(company)
     .bind(kind)
@@ -1794,16 +1866,15 @@ fn migrator_pool() -> PgPool {
 
 fn app(config: Config) -> axum::Router {
     let pool = lazy_pool(&config);
-    api_router(ApiState {
-        probe: Arc::new(PgProbe::new(
-            pool.clone(),
+    api_router(zoom_accounting_backend::isolated_api_state(
+        pool.clone(),
+        config.auth,
+        Arc::new(PgProbe::new(
+            pool,
             config.query_timeout,
             config.database.password().to_owned(),
         )),
-        pool,
-        auth: config.auth,
-        hashes: Arc::new(Semaphore::new(2)),
-    })
+    ))
 }
 
 async fn reset(pool: &PgPool) {

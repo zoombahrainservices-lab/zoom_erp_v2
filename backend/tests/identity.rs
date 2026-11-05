@@ -6,11 +6,11 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::Value;
 use sqlx::PgPool;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use tower::ServiceExt;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
-    grant_membership, lazy_pool, revoke_membership,
+    Config, PgProbe, VerticalGrant, api_router, create_company, create_user, grant_membership,
+    lazy_pool, revoke_membership,
 };
 
 static GATE: Mutex<()> = Mutex::const_new(());
@@ -374,16 +374,15 @@ fn app(config: Config) -> axum::Router {
     auth.session_idle = Duration::from_secs(60);
     auth.session_absolute = Duration::from_secs(3600);
     let pool = lazy_pool(&config);
-    api_router(ApiState {
-        probe: Arc::new(PgProbe::new(
-            pool.clone(),
+    api_router(zoom_accounting_backend::isolated_api_state(
+        pool.clone(),
+        auth,
+        Arc::new(PgProbe::new(
+            pool,
             config.query_timeout,
             config.database.password().to_owned(),
         )),
-        pool,
-        auth,
-        hashes: Arc::new(Semaphore::new(config.auth.hash_concurrency)),
-    })
+    ))
 }
 
 async fn reset(pool: &PgPool) {

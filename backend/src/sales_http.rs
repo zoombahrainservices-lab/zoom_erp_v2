@@ -200,7 +200,14 @@ async fn create_quotation(
         .require_writable(&state.pool, body.vertical_id)
         .await?;
     Ok(Json(
-        sales::create_quotation(&state.pool, company_id, account.id, body.into_input()?).await?,
+        sales::create_quotation(
+            &state.pool,
+            company_id,
+            account.id,
+            &account.token_hash,
+            body.into_input()?,
+        )
+        .await?,
     ))
 }
 
@@ -232,6 +239,8 @@ async fn update_quotation(
         sales::update_quotation(
             &state.pool,
             company_id,
+            account.id,
+            &account.token_hash,
             quotation_id,
             body.version,
             body.document.into_input()?,
@@ -253,7 +262,7 @@ async fn issue_quotation(
         sales::issue_quotation(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             quotation_id,
             body.version,
             &body.idempotency_key,
@@ -308,7 +317,7 @@ async fn convert_quotation(
         sales::convert_quotation(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             quotation_id,
             &body.idempotency_key,
             &body.invoice_date,
@@ -374,7 +383,14 @@ async fn create_invoice(
         .require_writable(&state.pool, body.vertical_id)
         .await?;
     Ok(Json(
-        sales::create_invoice(&state.pool, company_id, account.id, body.into_input()?).await?,
+        sales::create_invoice(
+            &state.pool,
+            company_id,
+            account.id,
+            &account.token_hash,
+            body.into_input()?,
+        )
+        .await?,
     ))
 }
 
@@ -406,6 +422,8 @@ async fn update_invoice(
         sales::update_invoice(
             &state.pool,
             company_id,
+            account.id,
+            &account.token_hash,
             invoice_id,
             body.version,
             body.document.into_input()?,
@@ -427,7 +445,7 @@ async fn issue_invoice(
         sales::issue_invoice(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             invoice_id,
             body.version,
             &body.idempotency_key,
@@ -510,7 +528,14 @@ async fn post_receipt(
         .await?;
     let key = body.idempotency_key.clone();
     Ok(Json(
-        sales::post_receipt(&state.pool, company_id, account.id, &key, body.into_input()).await?,
+        sales::post_receipt(
+            &state.pool,
+            company_id,
+            &account.token_hash,
+            &key,
+            body.into_input(),
+        )
+        .await?,
     ))
 }
 
@@ -538,7 +563,7 @@ async fn allocate_receipt(
         sales::allocate_receipt(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             receipt_id,
             &body.idempotency_key,
             &body.allocation_date,
@@ -564,7 +589,7 @@ async fn reverse_receipt(
         sales::reverse_receipt(
             &state.pool,
             company_id,
-            account.id,
+            &account.token_hash,
             receipt_id,
             &body.idempotency_key,
             &body.reversal_date,
@@ -823,6 +848,10 @@ impl ListQuery {
 #[derive(Deserialize)]
 struct DocumentBody {
     vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_numbering: bool,
+    #[serde(default)]
+    vertical_code: Option<String>,
     organization_id: Uuid,
     contact_id: Option<Uuid>,
     document_date: String,
@@ -855,6 +884,8 @@ impl DocumentBody {
     fn into_input(self) -> Result<DocumentInput, HttpError> {
         Ok(DocumentInput {
             vertical_id: self.vertical_id,
+            group_numbering: self.group_numbering,
+            vertical_code: self.vertical_code,
             organization_id: self.organization_id,
             contact_id: self.contact_id,
             document_date: self.document_date,
@@ -902,6 +933,8 @@ struct ConvertBody {
 struct ReceiptBody {
     idempotency_key: String,
     vertical_id: Option<Uuid>,
+    #[serde(default)]
+    group_numbering: bool,
     organization_id: Uuid,
     receipt_date: String,
     cash_account_id: Uuid,
@@ -965,6 +998,7 @@ impl ReceiptBody {
     fn into_input(self) -> ReceiptInput {
         ReceiptInput {
             vertical_id: self.vertical_id,
+            group_numbering: self.group_numbering,
             organization_id: self.organization_id,
             receipt_date: self.receipt_date,
             cash_account_id: self.cash_account_id,
@@ -1002,6 +1036,12 @@ enum HttpError {
         code: &'static str,
         message: &'static str,
     },
+    Field {
+        conflict: bool,
+        code: &'static str,
+        message: &'static str,
+        field: String,
+    },
     Denied {
         code: &'static str,
         message: &'static str,
@@ -1015,6 +1055,17 @@ impl From<LedgerError> for HttpError {
             LedgerError::Unavailable => Self::Unavailable,
             LedgerError::Validation(code, message) => Self::Validation { code, message },
             LedgerError::Conflict(code, message) => Self::Conflict { code, message },
+            LedgerError::Field {
+                conflict,
+                code,
+                message,
+                field,
+            } => Self::Field {
+                conflict,
+                code,
+                message,
+                field,
+            },
         }
     }
 }
@@ -1054,6 +1105,19 @@ impl IntoResponse for HttpError {
             Self::Validation { code, message } => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({"error": code, "message": message}),
+            ),
+            Self::Field {
+                conflict,
+                code,
+                message,
+                field,
+            } => (
+                if conflict {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                },
+                serde_json::json!({"error": code, "message": message, "field": field}),
             ),
             Self::Conflict { code, message } => (
                 StatusCode::CONFLICT,

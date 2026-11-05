@@ -7,6 +7,7 @@ import 'books_screen.dart';
 import 'companies_screen.dart';
 import 'connection_screen.dart';
 import 'date_fields.dart';
+import 'design_screen.dart';
 import 'home_dashboard.dart';
 import 'journals_screen.dart';
 import 'ledger_api.dart';
@@ -53,7 +54,7 @@ class AccountingWorkspace extends StatefulWidget {
 
 class _AccountingWorkspaceState extends State<AccountingWorkspace> {
   var _section = 0;
-  var _setup = 'Year';
+  var _setup = 'Design';
   var _salesArea = 'invoices';
   var _salesEditor = false;
   var _salesToken = 0;
@@ -84,12 +85,17 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
             NavigationRail(
               backgroundColor: zoomDarkBlue,
               selectedIndex: _section,
-              onDestinationSelected: (index) => setState(() {
-                _section = index;
-                if (index == 3) {
-                  _salesEditor = false;
+              onDestinationSelected: (index) {
+                if (index == _section) {
+                  return;
                 }
-              }),
+                _leaveFor(() {
+                  _section = index;
+                  if (index == 3) {
+                    _salesEditor = false;
+                  }
+                });
+              },
               labelType: NavigationRailLabelType.all,
               selectedIconTheme: const IconThemeData(color: Colors.white),
               unselectedIconTheme: const IconThemeData(
@@ -181,7 +187,11 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
   Widget _page() {
     switch (_section) {
       case 1:
-        return const CompaniesScreen();
+        return CompaniesScreen(
+          api: widget.api,
+          token: widget.token,
+          companyId: widget.company.id,
+        );
       case 2:
         return PartiesScreen(
           api: widget.api,
@@ -209,6 +219,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           sales: _sales,
           token: widget.token,
           companyId: widget.company.id,
+          companyName: widget.company.name,
           role: widget.company.role,
         );
       case 5:
@@ -230,7 +241,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           companyName: widget.company.name,
           role: widget.company.role,
           onAction: (action) {
-            setState(() {
+            _leaveFor(() {
               switch (action) {
                 case 'sale':
                   _openSales('invoices', editor: true);
@@ -266,6 +277,14 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
     _salesToken += 1;
   }
 
+  Future<void> _leaveFor(VoidCallback change) async {
+    final work = UnsavedWorkScope.of(context);
+    if (!await confirmLeaveUnsaved(context, work) || !mounted) {
+      return;
+    }
+    setState(change);
+  }
+
   Widget _setupPage() {
     final page = switch (_setup) {
       'Accounts' => AccountsScreen(
@@ -278,6 +297,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
         onSignedOut: widget.onSignOut,
       ),
       'Adjustments' => JournalsScreen(
+        key: ValueKey('adjustments-${widget.scope?.key ?? 'company'}'),
         api: widget.api,
         token: widget.token,
         companyId: widget.company.id,
@@ -286,6 +306,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
         embedded: true,
         onSignedOut: widget.onSignOut,
       ),
+      'Design' => const DesignScreen(),
       'Business details' => RecordsScreen(
         api: widget.api,
         token: widget.token,
@@ -309,13 +330,19 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
       children: [
         ZoomChoiceBar(
           options: const [
+            'Design',
             'Year',
             'Accounts',
             'Adjustments',
             'Business details',
           ],
           selected: _setup,
-          onSelected: (value) => setState(() => _setup = value),
+          onSelected: (value) {
+            if (value == _setup) {
+              return;
+            }
+            _leaveFor(() => _setup = value);
+          },
         ),
         const SizedBox(height: 16),
         page,

@@ -4,6 +4,7 @@ import 'package:zoom_accounting/companies_screen.dart';
 import 'package:zoom_accounting/invoice_word.dart';
 import 'package:zoom_accounting/tax_invoice_docx.dart';
 import 'package:zoom_accounting/tax_invoice_pdf.dart';
+import 'package:zoom_accounting/verticals.dart';
 
 void main() {
   test('a tax invoice uses the Zoom letterhead', () {
@@ -79,7 +80,11 @@ void main() {
   testWidgets('the companies page lists every vertical', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
-        home: Scaffold(body: SingleChildScrollView(child: CompaniesScreen())),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: CompaniesScreen(verticals: tradingVerticals),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();

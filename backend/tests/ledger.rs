@@ -5,12 +5,12 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zoom_accounting_backend::{
-    ApiState, Config, PgProbe, VerticalGrant, api_router, create_company, create_user,
-    grant_membership, lazy_pool,
+    Config, PgProbe, VerticalGrant, api_router, create_company, create_user, grant_membership,
+    lazy_pool,
 };
 
 static GATE: Mutex<()> = Mutex::const_new(());
@@ -539,19 +539,14 @@ async fn posting_is_atomic_and_numbers_are_unique_under_concurrency() {
     let journal: Value = serde_json::from_str(&body).unwrap();
     let journal_id = Uuid::parse_str(journal["id"].as_str().unwrap()).unwrap();
     let version = journal["version"].as_i64().unwrap();
-    let actor: Uuid =
-        sqlx::query_scalar("SELECT id FROM users WHERE username = 'ledger.user.admin'")
-            .fetch_one(&migrator)
-            .await
-            .unwrap();
 
     let mut tx = runtime.begin().await.unwrap();
     sqlx::query(
-        "SELECT journal_id, posted_number, journal_state FROM post_journal($1, $2, $3, $4, $5)",
+        "SELECT journal_id, posted_number, journal_state FROM post_journal_as_session($1, $2, $3, $4, $5)",
     )
     .bind(company)
     .bind(journal_id)
-    .bind(actor)
+    .bind(zoom_accounting_backend::hash_token(&admin).as_slice())
     .bind("atomic-key-0001")
     .bind(version)
     .fetch_one(&mut *tx)
@@ -1098,16 +1093,15 @@ async fn report(app: &axum::Router, token: &str, uri: &str) -> Value {
 
 fn app(config: Config) -> axum::Router {
     let pool = lazy_pool(&config);
-    api_router(ApiState {
-        probe: Arc::new(PgProbe::new(
-            pool.clone(),
+    api_router(zoom_accounting_backend::isolated_api_state(
+        pool.clone(),
+        config.auth,
+        Arc::new(PgProbe::new(
+            pool,
             config.query_timeout,
             config.database.password().to_owned(),
         )),
-        pool,
-        auth: config.auth,
-        hashes: Arc::new(Semaphore::new(2)),
-    })
+    ))
 }
 
 async fn reset(pool: &PgPool) {

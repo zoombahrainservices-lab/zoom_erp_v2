@@ -7,13 +7,26 @@ use uuid::Uuid;
 use crate::config::AuthSettings;
 use crate::password::{verify_dummy, verify_password};
 use crate::provision::{self, ProvisionError, normalize_username};
-use crate::token::{generate_token, hash_token, valid_token_shape};
+use crate::token::{generate_token, hash_token, session_mac, valid_token_shape};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Account {
     pub id: Uuid,
     pub username: String,
     pub platform_administrator: bool,
+    pub token_hash: [u8; 32],
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Account")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("platform_administrator", &self.platform_administrator)
+            .field("token_hash", &"[redacted]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -89,17 +102,25 @@ pub async fn login(
     let user = user.expect("verified user is loaded");
     let token = generate_token().map_err(|_| SessionError::Unavailable)?;
     let token_hash = hash_token(&token);
+    let idle_secs = i32::try_from(auth.session_idle.as_secs()).unwrap_or(i32::MAX);
+    let absolute_secs = i32::try_from(auth.session_absolute.as_secs()).unwrap_or(i32::MAX);
+    let mac = session_mac(
+        &auth.session_mac_key,
+        user.id,
+        &token_hash,
+        idle_secs,
+        absolute_secs,
+    );
     let mut transaction = pool.begin().await.map_err(unavailable)?;
-    sqlx::query(
-        "INSERT INTO sessions (user_id, token_hash, absolute_expires_at)
-         VALUES ($1, $2, now() + ($3::float8 * interval '1 second'))",
-    )
-    .bind(user.id)
-    .bind(token_hash.as_slice())
-    .bind(auth.session_absolute.as_secs_f64())
-    .execute(&mut *transaction)
-    .await
-    .map_err(unavailable)?;
+    sqlx::query("SELECT open_login_session($1, $2, $3, $4, $5)")
+        .bind(user.id)
+        .bind(token_hash.as_slice())
+        .bind(mac.as_slice())
+        .bind(idle_secs)
+        .bind(absolute_secs)
+        .execute(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
     sqlx::query(
         "INSERT INTO security_audit_events
             (event_type, outcome, actor_user_id, target_user_id, username)
@@ -110,13 +131,6 @@ pub async fn login(
     .execute(&mut *transaction)
     .await
     .map_err(unavailable)?;
-    if user.is_platform_admin {
-        sqlx::query("SELECT ensure_platform_admin_access($1)")
-            .bind(user.id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
-    }
     transaction.commit().await.map_err(unavailable)?;
     Ok(LoginSuccess {
         token,
@@ -124,6 +138,7 @@ pub async fn login(
             id: user.id,
             username: user.username,
             platform_administrator: user.is_platform_admin,
+            token_hash,
         },
     })
 }
@@ -138,28 +153,20 @@ pub async fn authenticate(
     }
     ensure_runtime_cannot_change_schema(pool).await?;
     let token_hash = hash_token(token);
+    let _ = auth;
     let account = sqlx::query_as::<_, AccountRow>(
-        "UPDATE sessions
-         SET last_seen_at = now()
-         FROM users
-         WHERE sessions.user_id = users.id
-           AND sessions.token_hash = $1
-           AND sessions.revoked_at IS NULL
-           AND users.disabled_at IS NULL
-           AND sessions.absolute_expires_at > now()
-           AND sessions.last_seen_at + ($2::float8 * interval '1 second') > now()
-         RETURNING users.id, users.username, users.is_platform_admin",
+        "SELECT id, username, is_platform_admin FROM resolve_login_session($1)",
     )
     .bind(token_hash.as_slice())
-    .bind(auth.session_idle.as_secs_f64())
     .fetch_optional(pool)
     .await
-    .map_err(unavailable)?;
+    .map_err(session_lookup)?;
     account
         .map(|row| Account {
             id: row.id,
             username: row.username,
             platform_administrator: row.is_platform_admin,
+            token_hash,
         })
         .ok_or(SessionError::Unauthenticated)
 }
@@ -169,16 +176,11 @@ pub async fn logout(pool: &PgPool, token: &str) -> Result<(), SessionError> {
         return Ok(());
     }
     let token_hash = hash_token(token);
-    let user_id = sqlx::query_scalar::<_, Uuid>(
-        "UPDATE sessions
-         SET revoked_at = COALESCE(revoked_at, now())
-         WHERE token_hash = $1
-         RETURNING user_id",
-    )
-    .bind(token_hash.as_slice())
-    .fetch_optional(pool)
-    .await
-    .map_err(unavailable)?;
+    let user_id = sqlx::query_scalar::<_, Option<Uuid>>("SELECT revoke_login_session($1)")
+        .bind(token_hash.as_slice())
+        .fetch_one(pool)
+        .await
+        .map_err(unavailable)?;
     if let Some(user_id) = user_id {
         provision::record(
             pool,
@@ -340,6 +342,26 @@ const COMPANY_ACCESS: &str = "SELECT companies.id, companies.name, company_membe
 fn unavailable(_error: sqlx::Error) -> SessionError {
     tracing::warn!("database request failed");
     SessionError::Unavailable
+}
+
+fn session_lookup(error: sqlx::Error) -> SessionError {
+    if error
+        .as_database_error()
+        .is_some_and(|database| database.message().contains("authentication_required"))
+    {
+        return SessionError::Unauthenticated;
+    }
+    unavailable(error)
+}
+
+pub async fn mac_key_matches(pool: &PgPool, key: &[u8; 32]) -> Result<bool, SessionError> {
+    let mac = crate::token::probe_mac(key);
+    let matched = sqlx::query_scalar::<_, Option<bool>>("SELECT session_mac_matches($1)")
+        .bind(mac.as_slice())
+        .fetch_one(pool)
+        .await
+        .map_err(unavailable)?;
+    Ok(matched.unwrap_or(false))
 }
 
 fn provision_error(error: ProvisionError) -> SessionError {

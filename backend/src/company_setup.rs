@@ -23,9 +23,13 @@ const DOCUMENT_KINDS: &[&str] = &[
     "quotation",
     "invoice",
     "customer_credit",
+    "customer_charge",
+    "customer_refund",
     "receipt",
     "bill",
     "supplier_credit",
+    "supplier_charge",
+    "supplier_refund",
     "payment",
     "expense",
     "receivable_opening",
@@ -262,6 +266,7 @@ pub async fn save_sequence(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
+    session: &[u8],
     document_kind: &str,
     prefix: &str,
     next_number: i64,
@@ -304,19 +309,15 @@ pub async fn save_sequence(
             "The next document number cannot move backward.",
         ));
     }
-    sqlx::query(
-        "INSERT INTO document_sequences (company_id, document_kind, prefix, next_number)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (company_id, document_kind) DO UPDATE
-         SET prefix = EXCLUDED.prefix, next_number = EXCLUDED.next_number",
-    )
-    .bind(company_id)
-    .bind(document_kind)
-    .bind(prefix)
-    .bind(next_number)
-    .execute(&mut *tx)
-    .await
-    .map_err(ledger::database)?;
+    sqlx::query("SELECT sync_legacy_document_sequence_as_session($1, $2, $3, $4, $5)")
+        .bind(company_id)
+        .bind(session)
+        .bind(document_kind)
+        .bind(prefix)
+        .bind(next_number)
+        .execute(&mut *tx)
+        .await
+        .map_err(ledger::database)?;
     audit(
         &mut tx,
         "document_sequence_saved",
@@ -345,7 +346,7 @@ pub struct OpeningDraft<'a> {
 pub async fn post_opening_balance(
     pool: &PgPool,
     company_id: Uuid,
-    actor: Uuid,
+    actor: &[u8],
     draft: OpeningDraft<'_>,
 ) -> Result<Uuid, LedgerError> {
     let accounting_date = ledger::parse_date(draft.accounting_date)?;
@@ -362,7 +363,7 @@ pub async fn post_opening_balance(
         ));
     }
     sqlx::query_scalar(
-        "SELECT journal_id FROM post_opening_balance_in_vertical($1, $2, $3, $4::date, $5::numeric, $6::numeric, $7, $8)",
+        "SELECT journal_id FROM post_opening_balance_in_vertical_as_session($1, $2, $3, $4::date, $5::numeric, $6::numeric, $7, $8)",
     )
     .bind(company_id)
     .bind(actor)
@@ -398,8 +399,39 @@ pub async fn create_organization(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
+    session: &[u8],
     input: OrganizationInput<'_>,
-) -> Result<Organization, LedgerError> {
+) -> Result<(Organization, Option<String>), LedgerError> {
+    let chosen = input.group_context
+        || input.vertical_id.is_some()
+        || input
+            .vertical_code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty());
+    let (vertical_id, group_context) = if chosen {
+        crate::numbering::apply_company(
+            pool,
+            company_id,
+            session,
+            input.group_context,
+            input.vertical_id,
+            input.vertical_code.as_deref(),
+        )
+        .await?
+    } else {
+        (None, false)
+    };
+    if group_context || vertical_id.is_some() {
+        crate::numbering::ensure_series_if_absent(
+            pool,
+            company_id,
+            session,
+            vertical_id,
+            group_context,
+            &["PTY"],
+        )
+        .await?;
+    }
     let prepared = prepare_organization(input)?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let row = sqlx::query_as::<_, (Uuid, String, bool, bool, String, String, String, String, bool)>(
@@ -427,8 +459,25 @@ pub async fn create_organization(
         &prepared.name,
     )
     .await?;
+    let reference = if group_context || vertical_id.is_some() {
+        Some(
+            sqlx::query_scalar::<_, String>(
+                "SELECT allocate_party_reference_as_session($1, $2, $3, $4, $5)",
+            )
+            .bind(company_id)
+            .bind(session)
+            .bind(row.0)
+            .bind(vertical_id)
+            .bind(group_context)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(ledger::database)?,
+        )
+    } else {
+        None
+    };
     tx.commit().await.map_err(ledger::database)?;
-    Ok(organization_from_row(row))
+    Ok((organization_from_row(row), reference))
 }
 
 pub async fn update_organization(
@@ -514,15 +563,18 @@ pub struct ContactDraft<'a> {
     pub email: &'a str,
     pub phone: &'a str,
     pub job_title: &'a str,
+    pub vertical_id: Option<Uuid>,
+    pub group_context: bool,
 }
 
 pub async fn create_contact(
     pool: &PgPool,
     company_id: Uuid,
     actor: Uuid,
+    session: &[u8],
     organization_id: Uuid,
     draft: ContactDraft<'_>,
-) -> Result<Contact, LedgerError> {
+) -> Result<(Contact, Option<String>), LedgerError> {
     let name = required(draft.name, 120, "contact_name")?;
     let email = limited(draft.email, 120, "email")?;
     let phone = limited(draft.phone, 40, "phone")?;
@@ -553,8 +605,25 @@ pub async fn create_contact(
     .await
     .map_err(ledger::database)?;
     audit(&mut tx, "contact_created", actor, company_id, &name).await?;
+    let reference = if draft.group_context || draft.vertical_id.is_some() {
+        Some(
+            sqlx::query_scalar::<_, String>(
+                "SELECT allocate_contact_reference_as_session($1, $2, $3, $4, $5)",
+            )
+            .bind(company_id)
+            .bind(session)
+            .bind(row.0)
+            .bind(draft.vertical_id)
+            .bind(draft.group_context)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(ledger::database)?,
+        )
+    } else {
+        None
+    };
     tx.commit().await.map_err(ledger::database)?;
-    Ok(contact_from_row(row))
+    Ok((contact_from_row(row), reference))
 }
 
 pub struct OrganizationInput<'a> {
@@ -565,6 +634,9 @@ pub struct OrganizationInput<'a> {
     pub tax_identifier: &'a str,
     pub phone: &'a str,
     pub email: &'a str,
+    pub vertical_id: Option<Uuid>,
+    pub group_context: bool,
+    pub vertical_code: Option<String>,
 }
 
 struct PreparedOrganization {

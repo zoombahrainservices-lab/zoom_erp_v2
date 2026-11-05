@@ -16,7 +16,11 @@ function Import-ZoomBackendEnv {
         'DATABASE_USER',
         'DATABASE_PASSWORD',
         'DATABASE_CONNECT_TIMEOUT_SECS',
-        'DATABASE_QUERY_TIMEOUT_SECS'
+        'DATABASE_QUERY_TIMEOUT_SECS',
+        'SESSION_MAC_KEY',
+        'ATTACHMENT_DIR',
+        'ATTACHMENT_MAX_BYTES',
+        'ATTACHMENT_UPLOAD_CONCURRENCY'
     )
 
     foreach ($name in @(
@@ -75,7 +79,8 @@ function Import-ZoomMigratorEnv {
         'DATABASE_MIGRATOR_USER',
         'DATABASE_MIGRATOR_PASSWORD',
         'DATABASE_CONNECT_TIMEOUT_SECS',
-        'DATABASE_QUERY_TIMEOUT_SECS'
+        'DATABASE_QUERY_TIMEOUT_SECS',
+        'SESSION_MAC_KEY'
     )
 
     foreach ($name in @(
