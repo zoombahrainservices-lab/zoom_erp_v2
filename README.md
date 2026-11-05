@@ -88,11 +88,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Stop-WebPreview.ps1
 
 PostgreSQL remains on loopback. The preview does not serve the attachment directory. API responses, including attachment downloads, are sent with `Cache-Control: private, no-store`.
 
-Outside this computer, the current link is a Cloudflare Quick Tunnel to `http://127.0.0.1:8090` only:
-
-`https://battle-dennis-ensemble-dialogue.trycloudflare.com`
-
-That address stops working when `cloudflared` stops, and the next start prints a different address. Restart it with `.\scripts\Start-WebTunnel.ps1` while the preview is already running. A permanent hostname needs a Cloudflare account and a domain on Cloudflare.
+There is no access from outside this computer. A Cloudflare Quick Tunnel to `http://127.0.0.1:8090` was used on 5 November 2026 and stopped the same day, because it put the business sign-in on the internet without MFA. Do not run `.\scripts\Start-WebTunnel.ps1` against the business API until MFA, login throttling, and the other remote-access controls are in place.
 
 ## Stop services and keep the data
 
@@ -152,7 +148,7 @@ cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-admin --username YOUR_NAME
 ```
 
-A platform administrator is given company administrator access, with every vertical, to every company each time they sign in (migration `0009`). Revoking that membership does not last past their next sign-in. Whether platform administrators should keep this automatic financial access is an open decision.
+A platform administrator is given company administrator access, with every vertical, to every company each time they sign in (migration `0009`). Revoking that membership does not last past their next sign-in. On 5 November 2026 the owner chose to keep this automatic access.
 
 Create a company, a normal user, and a membership with one of these roles: `company_administrator`, `accountant`, or `viewer`.
 

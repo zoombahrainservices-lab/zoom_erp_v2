@@ -94,6 +94,10 @@ const APPLIED: &[(i64, &str)] = &[
         23,
         "4356895d440e9f0e65e7bec90aed41e2e80cb1d157a3737f037fcf1689d464f4aa8cf57d8230b8cf47f5b72262551dce",
     ),
+    (
+        24,
+        "5f682fa328a40a62020ade612d29cf824840ea0c132ccee0d230d97a607171a0323b5cc9b53b4542ba6f17009bfe2a7d",
+    ),
 ];
 
 fn hex(bytes: &[u8]) -> String {

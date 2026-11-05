@@ -152,7 +152,7 @@ Source checkpoints: `fb185e8` (all earlier uncommitted work, no secrets), `9d236
 | Stale embedded migrations | `sqlx::migrate!` embeds bytes at compile time and there was no `build.rs`. Added `backend/build.rs` with `rerun-if-changed=migrations` |
 | Manual application of 0023 | Recorded with 0 ms on business and test. The business catalog is identical to a fresh install made by the normal runner: functions, owners, privileges, constraints, triggers, policies, function registry, and checksums. A restored pre-0023 backup upgraded through the runner matched apart from 12 restore artifacts (constraint parentheses and owner-only ACLs that `pg_dump` omits) |
 | Test database 0023 provenance | Its 0023 row was written before the file's last edit. One function, `assert_transfer_ledger`, differed from business only by CR characters. The test database was rebuilt through the runner on 5 November and now matches |
-| Demonstration database | Cannot be upgraded by the current runner because it recorded CRLF checksums for 1, 2, 4–15, and 19–21, and it lacks 0023 and 0024. It holds fictional seed data only. Rebuild decision pending |
+| Demonstration database | It recorded CRLF checksums for 1, 2, 4–15, and 19–21 and could not be upgraded by the current runner. On the owner's instruction it was dropped and rebuilt with `Prepare-DemoDatabase.ps1` (24 migrations through the runner) and re-seeded with `Seed-DemoData.ps1` on 5 November 2026. The existing demo passwords were reused. The demonstration API was stopped again afterwards |
 | Guard against recurrence | `backend/tests/migration_checksums.rs` pins all 23 applied checksums. Converting 0001 to CRLF made it fail. `scripts\Test-MigrationPath.ps1` proves a fresh install and a restored upgrade before deployment |
 
 ### Subledgers and control accounts
@@ -164,12 +164,28 @@ Source checkpoints: `fb185e8` (all earlier uncommitted work, no secrets), `9d236
 | Home | To Receive and To Pay show the control balance with open documents, unapplied receipts or payments, and credits, and say when the reconciliation has a difference. Total Sales is the server total of issued invoices in the dates. Total Purchases is posted bills only, over all bills |
 | Earlier Home discrepancy | Cause: Home showed gross open invoices as "what customers owe". Not present in business data: receivables control `0.000` equals the subledger, and payables control `14006.100` equals the seven open bills, with no unattributed line (read-only check with the report SQL) |
 | Wrong figures fixed | Bill list and bill outstanding ignored supplier credits. The bill list totals covered only the first 200 rows. Receipt and payment unallocated amounts ignored refunds and counted reversed receipts. On business the receipt list total unallocated was `1222.100` (reversed RCT-1) instead of `0.000`. All now use `bill_open_as_of`, `customer_receipt_unapplied`, and `supplier_payment_unapplied` |
-| New control | Migration `0024` rejects, at commit, a newly posted journal touching receivables or payables control that is not a customer or supplier document: manual journals, account-level openings, bank adjustments. Reversals stay allowed. Existing postings are unchanged. Business has no posting of that kind. PostgreSQL 18 runs deferred triggers as the SECURITY DEFINER role that queued them, so the exemption is by `session_user`. **Applied to `zoom_accounting_test` only. Not deployed to business** |
+| New control | Migration `0024` rejects, at commit, a newly posted journal touching receivables or payables control that is not a customer or supplier document: manual journals, account-level openings, bank adjustments. Reversals stay allowed. Existing postings are unchanged. Business has no posting of that kind. PostgreSQL 18 runs deferred triggers as the SECURITY DEFINER role that queued them, so the exemption is by `session_user`. Deployed to business on 5 November 2026 (see Deployment below) |
 | Scope labels | Payables aging and supplier statements now use the report filter and return the scope label, like receivables |
 | Regression fixed | An accountant could not issue an invoice when the JNL series was missing, because issuing tried to start the series with administrator rights. Issuing now continues without starting it |
-| Verification | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, 35 unit tests, the checksum test, and all 21 database tests on `zoom_accounting_test` passed. `flutter analyze` shows 5 earlier infos only. `flutter test` 56 passed. `flutter build web --release -o build\web-verify` and `flutter build windows --debug` completed. The web bundle has no database URL, session key, or `127.0.0.1:8080`. No UI click-through against a running API: the business API was not restarted and the served web bundle was not replaced |
+| Verification | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, 35 unit tests, the checksum test, and all 21 database tests on `zoom_accounting_test` passed. `flutter analyze` shows 5 earlier infos only. `flutter test` 56 passed. `flutter build web --release -o build\web-verify` and `flutter build windows --debug` completed. The web bundle has no database URL, session key, or `127.0.0.1:8080`. No UI click-through against a running API |
+
+### Deployment on 5 November 2026
+
+| Step | Result |
+| --- | --- |
+| Public tunnel | The Cloudflare Quick Tunnel was stopped on the owner's instruction. The preview on `127.0.0.1:8090` stays local |
+| Backup before deployment | `backups\zoom_accounting-20261105-150648.dump`, restore verified: 17 journals, 36 lines, `28271100` fils each side, 23 migrations, 3 attachment checksums. `Test-MigrationPath.ps1` upgraded it 23 to 24 through the runner. Upgrade and fresh install differed only by the 12 restore artifacts |
+| Migration | The business API was stopped with no application session open and no posting since 12:49. `Apply-Migrations.ps1` applied 0024 to `zoom_accounting` (recorded by the runner, 11 ms, checksum `5f682fa3…2a7d`, same as fresh and test). Guard trigger present, `privileged_definitions_match()` true, totals unchanged. 0024 is now pinned in `migration_checksums.rs` |
+| API | Restarted at 15:08 with `Start-Backend.ps1` from the current source. The new reconciliation routes return 401 without a session and an unknown route returns 404 |
+| Web | `Build-Web.ps1` at 15:10. The preview serves the same `main.dart.js` as disk. No database URL, session key, or `127.0.0.1:8080` |
+| Windows | `flutter build windows --release` at 15:12 after the client was closed. `Release\data\app.so` contains the new reports and `http://127.0.0.1:8080` |
+| Not yet done | A signed-in click-through of Home and the two reconciliations against the business API, in Windows and in the browser |
 
 ## Decisions still required
+
+- Correction of posted direct expenses (reversal and re-entry, or an expense credit document). Referred to the company's accountant on 5 November 2026.
+- Year-end close: reporting carry-forward only, or an explicit retained-earnings closing journal. Referred to the company's accountant on 5 November 2026. Whichever is chosen, current earnings must not be counted twice.
+- Platform administrators: the owner chose on 5 November 2026 to keep automatic company administrator access for platform administrators (migration 0009). Revoking one of those memberships does not last past the next sign-in.
 
 - Which purchases carry recoverable input VAT. The line flag is the accountant's choice.
 - Whether employee reimbursements should remain a supplier payable or become part of payroll later.
@@ -177,4 +193,4 @@ Source checkpoints: `fb185e8` (all earlier uncommitted work, no secrets), `9d236
 - The inventory costing method, before stock quantities are posted.
 - Ownership and consolidation method, before any group statement.
 - Whether a year-end close journal will be used. The reports already include current earnings, so a close must not count them twice.
-- Whether invited testers are on the office network or outside it, whether they will use computers, phone browsers, or both, and whether remote access should be a private VPN or an internet-accessible HTTPS address. No router change or public firewall port was opened. A Cloudflare Quick Tunnel to `http://127.0.0.1:8090`, which forwards to the business API, was running on 5 November 2026. That makes the business sign-in page reachable from the internet without MFA.
+- Whether invited testers are on the office network or outside it, whether they will use computers, phone browsers, or both, and whether remote access should be a private VPN or an internet-accessible HTTPS address. No router change or public firewall port was opened. A Cloudflare Quick Tunnel to `http://127.0.0.1:8090`, which forwards to the business API, ran on 5 November 2026 and was stopped the same day because the sign-in has no MFA. Do not restart it until MFA and the other remote-access controls exist.
