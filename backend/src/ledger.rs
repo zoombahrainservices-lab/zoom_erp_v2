@@ -1481,6 +1481,10 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                 "Save the draft again so the stored totals match the current tax codes.",
             ),
             "no_lines" => LedgerError::Validation("no_lines", "Add at least one line."),
+            "control_account_requires_document" => LedgerError::Validation(
+                "control_account_requires_document",
+                "Receivables and payables control accounts change only through customer or supplier documents. Use an invoice, bill, receipt, payment, credit, additional charge, refund, or party opening balance.",
+            ),
             "receivable_required" => LedgerError::Validation(
                 "receivable_required",
                 "Map an accounts receivable control account before issuing an invoice or posting a receipt.",

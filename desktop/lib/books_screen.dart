@@ -43,6 +43,11 @@ class _BooksScreenState extends State<BooksScreen> {
     super.dispose();
   }
 
+  bool get _asOfReport =>
+      _report == 'Trial balance' ||
+      _report == 'Balance sheet' ||
+      _report.endsWith('reconciliation');
+
   Future<void> _load() async {
     if (_busy) {
       return;
@@ -68,6 +73,10 @@ class _BooksScreenState extends State<BooksScreen> {
         'reports/cash-flow?from=${Uri.encodeQueryComponent(from)}&to=${Uri.encodeQueryComponent(to)}',
       'Changes in equity' =>
         'reports/changes-in-equity?from=${Uri.encodeQueryComponent(from)}&to=${Uri.encodeQueryComponent(to)}',
+      'Receivables reconciliation' =>
+        'reports/receivables-control?as_of=${Uri.encodeQueryComponent(to)}',
+      'Payables reconciliation' =>
+        'reports/payables-control?as_of=${Uri.encodeQueryComponent(to)}',
       _ =>
         'reports/day-book?from=${Uri.encodeQueryComponent(from)}&to=${Uri.encodeQueryComponent(to)}',
     };
@@ -120,6 +129,8 @@ class _BooksScreenState extends State<BooksScreen> {
             'Balance sheet',
             'Cash flow',
             'Changes in equity',
+            'Receivables reconciliation',
+            'Payables reconciliation',
           ],
           selected: _report,
           onSelected: _busy
@@ -133,7 +144,7 @@ class _BooksScreenState extends State<BooksScreen> {
                 },
         ),
         const SizedBox(height: 16),
-        if (_report == 'Trial balance' || _report == 'Balance sheet')
+        if (_asOfReport)
           Align(
             alignment: Alignment.centerLeft,
             child: ConstrainedBox(
@@ -184,6 +195,15 @@ class _BooksScreenState extends State<BooksScreen> {
         if (result != null) ...[
           const SizedBox(height: 12),
           Text(result['basis'] as String? ?? ''),
+          if (result['scope'] is Map &&
+              result['scope']['complete'] == false) ...[
+            const SizedBox(height: 8),
+            Text(
+              '${result['scope']['note']}',
+              key: const Key('books-scope-note'),
+              style: ZoomType.muted,
+            ),
+          ],
           const SizedBox(height: 12),
           _table(result),
         ],
@@ -197,7 +217,7 @@ class _BooksScreenState extends State<BooksScreen> {
       return;
     }
     final sheet = _sheet(result);
-    final asOf = _report == 'Trial balance' || _report == 'Balance sheet';
+    final asOf = _asOfReport;
     final bytes = buildReportXlsx(
       sheetName: _report,
       title: _report,
@@ -218,7 +238,7 @@ class _BooksScreenState extends State<BooksScreen> {
     );
     final from = _from.text.trim().isEmpty ? 'start' : _from.text.trim();
     final to = _to.text.trim().isEmpty ? 'end' : _to.text.trim();
-    final name = _report == 'Trial balance' || _report == 'Balance sheet'
+    final name = _asOfReport
         ? '${_report.toLowerCase().replaceAll(' ', '-')}-$to.xlsx'
         : '${_report.toLowerCase().replaceAll(' ', '-')}-$from-to-$to.xlsx';
     final saved = await saveToDownloads(name, bytes);
@@ -249,7 +269,214 @@ class _BooksScreenState extends State<BooksScreen> {
     );
   }
 
+  _ReportSheet _reconciliationSheet(Map<String, dynamic> result) {
+    final receivables = result['ledger'] == 'receivables';
+    final differences = result['differences'] as List<dynamic>? ?? const [];
+    final components = result['components'] as List<dynamic>? ?? const [];
+    final parties = result['parties'] as List<dynamic>? ?? const [];
+    return _ReportSheet(
+      headers: const ['Item', 'Detail', 'Amount'],
+      amountFrom: 2,
+      columnWidths: const {
+        0: FlexColumnWidth(3),
+        1: FlexColumnWidth(4),
+        2: FixedColumnWidth(150),
+      },
+      empty: null,
+      rows: [
+        _ReportRow([
+          'Control account balance',
+          '${result['control_account_code']} ${result['control_account_name']}',
+          '${result['control_balance']}',
+        ], bold: true),
+        _ReportRow([
+          receivables ? 'Customer balances' : 'Supplier balances',
+          'Net of every document dated on or before ${result['as_of']}',
+          '${result['subledger_balance']}',
+        ], bold: true),
+        _ReportRow([
+          'Difference',
+          'Control account minus party balances',
+          '${result['difference']}',
+        ], bold: true),
+        _ReportRow([
+          'Explained by the items below',
+          '',
+          '${result['explained_difference']}',
+        ]),
+        _ReportRow(
+          [
+            'Unexplained difference',
+            'Must be 0.000. Anything else needs investigation.',
+            '${result['unexplained_difference']}',
+          ],
+          bold: true,
+          rowKey: const Key('books-unexplained'),
+        ),
+        _ReportRow([
+          receivables
+              ? 'Open invoices, charges, and openings'
+              : 'Open bills, charges, and openings',
+          'Gross amounts still outstanding',
+          '${result['open_documents']}',
+        ]),
+        _ReportRow([
+          'Available credits',
+          receivables
+              ? 'Credit notes not yet applied or refunded'
+              : 'Supplier credits not yet applied or refunded',
+          '${result['available_credits']}',
+        ]),
+        _ReportRow([
+          receivables
+              ? 'Unapplied receipts'
+              : 'Unapplied payments and advances',
+          'Received or paid but not yet allocated or refunded',
+          '${result['unapplied_payments']}',
+        ]),
+        if (result['breakdown_difference'] != '0.000')
+          _ReportRow([
+            'Allocation breakdown difference',
+            'Open documents less credits and unapplied amounts do not equal the party balances',
+            '${result['breakdown_difference']}',
+          ], bold: true),
+        _ReportRow([
+          'Documents by type',
+          'Ledger amount on the control account',
+          'Subledger',
+        ], bold: true),
+        for (final component in components)
+          _ReportRow([
+            '${component['label']} (${component['count']})',
+            '${component['ledger']}',
+            '${component['subledger']}',
+          ]),
+        _ReportRow([
+          'Differences',
+          'Select a journal to open it',
+          '',
+        ], bold: true),
+        if (differences.isEmpty)
+          const _ReportRow([
+            'No differences',
+            '',
+            '',
+          ], rowKey: Key('books-no-differences')),
+        for (final item in differences)
+          _ReportRow(
+            [
+              [
+                item['accounting_date'] ?? '',
+                if (item['journal_number'] != null)
+                  'Journal ${item['journal_number']}',
+                if (item['document_number'] != null &&
+                    '${item['document_number']}'.isNotEmpty)
+                  '${item['document_number']}',
+                item['description'] ?? '',
+              ].where((part) => '$part'.isNotEmpty).join('  ·  '),
+              [
+                '${item['explanation']}',
+                if (item['organization_name'] != null)
+                  '${item['organization_name']}',
+                if (item['vertical_code'] != null)
+                  'Vertical ${item['vertical_code']}',
+              ].join('  ·  '),
+              '${item['amount']}',
+            ],
+            onTap: item['journal_id'] is String
+                ? () => _openJournal(item['journal_id'] as String)
+                : null,
+          ),
+        _ReportRow([
+          receivables ? 'Customers' : 'Suppliers',
+          'Open  ·  Credits  ·  Unapplied  ·  Ledger',
+          'Net balance',
+        ], bold: true),
+        for (final party in parties)
+          _ReportRow([
+            '${party['name']}',
+            '${party['open_documents']}  ·  ${party['available_credits']}  ·  ${party['unapplied_payments']}  ·  ${party['ledger_balance']}',
+            '${party['net_balance']}',
+          ]),
+      ],
+    );
+  }
+
+  Future<void> _openJournal(String journalId) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Journal'),
+        content: SizedBox(
+          width: 560,
+          child: FutureBuilder<JournalEntry>(
+            future: widget.api.journal(
+              widget.token,
+              widget.companyId,
+              journalId,
+            ),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                final error = snapshot.error;
+                return LedgerErrorText(
+                  error is LedgerException
+                      ? error.message
+                      : 'The journal could not be loaded.',
+                );
+              }
+              final journal = snapshot.data;
+              if (journal == null) {
+                return const Text('Loading journal...');
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Journal ${journal.postedNumber ?? ''}  ·  ${journal.accountingDate ?? ''}  ·  ${journal.state}',
+                    style: ZoomType.sectionTitle,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(journal.description),
+                  if (journal.reversalReason != null)
+                    Text('Reversal: ${journal.reversalReason}'),
+                  const SizedBox(height: 12),
+                  _ReportTable(
+                    headers: const ['Account', 'Debit', 'Credit'],
+                    amountFrom: 1,
+                    columnWidths: const {
+                      0: FlexColumnWidth(),
+                      1: FixedColumnWidth(120),
+                      2: FixedColumnWidth(120),
+                    },
+                    rows: [
+                      for (final line in journal.lines)
+                        _ReportRow([
+                          '${line.accountCode} ${line.accountName}',
+                          line.debit,
+                          line.credit,
+                        ]),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   _ReportSheet _sheet(Map<String, dynamic> result) {
+    if (_report.endsWith('reconciliation')) {
+      return _reconciliationSheet(result);
+    }
     if (_report == 'Profit and loss') {
       return _ReportSheet(
         headers: const ['Item', 'Amount'],
@@ -505,11 +732,12 @@ class _ReportSheet {
 }
 
 class _ReportRow {
-  const _ReportRow(this.cells, {this.bold = false, this.rowKey});
+  const _ReportRow(this.cells, {this.bold = false, this.rowKey, this.onTap});
 
   final List<String> cells;
   final bool bold;
   final Key? rowKey;
+  final VoidCallback? onTap;
 }
 
 class _ReportTable extends StatelessWidget {
@@ -571,6 +799,7 @@ class _ReportTable extends StatelessWidget {
                           index,
                           bold: row.bold,
                           cellKey: index == 0 ? row.rowKey : null,
+                          onTap: row.onTap,
                         ),
                     ],
                   ),
@@ -588,9 +817,10 @@ class _ReportTable extends StatelessWidget {
     bool header = false,
     bool bold = false,
     Key? cellKey,
+    VoidCallback? onTap,
   }) {
     final amount = index >= amountFrom;
-    return Padding(
+    final cell = Padding(
       key: cellKey,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       child: Text(
@@ -600,8 +830,12 @@ class _ReportTable extends StatelessWidget {
           fontWeight: header || bold ? FontWeight.w700 : FontWeight.w400,
           fontSize: 13,
           color: header ? ZoomColors.ink : ZoomColors.body,
+          decoration: onTap != null && index == 0
+              ? TextDecoration.underline
+              : null,
         ),
       ),
     );
+    return onTap == null ? cell : InkWell(onTap: onTap, child: cell);
   }
 }

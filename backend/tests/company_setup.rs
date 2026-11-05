@@ -160,6 +160,18 @@ async fn opening_balances_parties_and_sequences_stay_company_scoped() {
     )
     .await;
     assert_eq!(backward.0, StatusCode::CONFLICT);
+    // Since migration 0019 the application role allocates numbers only inside a posting
+    // function that checks the login session, so the counter is read as its owner here.
+    let direct = sqlx::query_scalar::<_, String>("SELECT allocate_document_number($1, 'invoice')")
+        .bind(company)
+        .fetch_one(&runtime)
+        .await;
+    assert!(
+        direct
+            .unwrap_err()
+            .to_string()
+            .contains("permission denied")
+    );
     let first_number: String = sqlx::query_scalar(
         "SELECT posted.reference
          FROM (
@@ -176,7 +188,7 @@ async fn opening_balances_parties_and_sequences_stay_company_scoped() {
     )
     .bind(company)
     .bind(events)
-    .fetch_one(&runtime)
+    .fetch_one(&migrator)
     .await
     .unwrap();
     let second_number: String = sqlx::query_scalar(
@@ -195,7 +207,7 @@ async fn opening_balances_parties_and_sequences_stay_company_scoped() {
     )
     .bind(company)
     .bind(events)
-    .fetch_one(&runtime)
+    .fetch_one(&migrator)
     .await
     .unwrap();
     assert_eq!(first_number, "ZGC-EVN-INV-2026-000010");

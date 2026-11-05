@@ -832,6 +832,261 @@ async fn corrections_keep_originals_and_do_not_change_revenue_twice() {
     let summary = &activity["summary"];
     assert!(summary["open_invoice_amount"].is_string());
     assert!(summary.get("control_balance").is_none());
+
+    // Subledger and control-account reconciliation, as of several dates.
+    let receivables = control(&app, &admin, company, "receivables", "2026-11-05").await;
+    assert_eq!(receivables["control_balance"], "158.000", "{receivables}");
+    assert_eq!(receivables["subledger_balance"], "158.000");
+    assert_eq!(receivables["difference"], "0.000");
+    assert_eq!(receivables["unexplained_difference"], "0.000");
+    assert_eq!(receivables["open_documents"], "158.000");
+    assert_eq!(receivables["available_credits"], "0.000");
+    assert_eq!(receivables["unapplied_payments"], "0.000");
+    assert_eq!(receivables["breakdown_difference"], "0.000");
+    assert_eq!(receivables["differences"].as_array().unwrap().len(), 0);
+    assert_eq!(receivables["scope"]["complete"], true);
+    let parties = receivables["parties"].as_array().unwrap();
+    assert_eq!(parties.len(), 1);
+    assert_eq!(parties[0]["name"], "Corrections Customer");
+    assert_eq!(parties[0]["net_balance"], "158.000");
+    assert_eq!(parties[0]["ledger_balance"], "158.000");
+    let before_credit = control(&app, &admin, company, "receivables", "2026-01-15").await;
+    assert_eq!(before_credit["control_balance"], "110.000");
+    assert_eq!(before_credit["open_documents"], "110.000");
+    assert_eq!(before_credit["difference"], "0.000");
+    let after_credit = control(&app, &admin, company, "receivables", "2026-01-20").await;
+    assert_eq!(after_credit["control_balance"], "0.000");
+    assert_eq!(after_credit["subledger_balance"], "0.000");
+    let unused_credit = control(&app, &admin, company, "receivables", "2026-02-10").await;
+    assert_eq!(unused_credit["available_credits"], "40.000");
+    assert_eq!(unused_credit["control_balance"], "-40.000");
+    assert_eq!(unused_credit["difference"], "0.000");
+
+    let payables = control(&app, &admin, company, "payables", "2026-11-05").await;
+    assert_eq!(payables["control_balance"], "0.000", "{payables}");
+    assert_eq!(payables["subledger_balance"], "0.000");
+    assert_eq!(payables["unexplained_difference"], "0.000");
+    let supplier_advance = control(&app, &admin, company, "payables", "2026-04-10").await;
+    assert_eq!(supplier_advance["control_balance"], "-110.000");
+    assert_eq!(supplier_advance["subledger_balance"], "-110.000");
+    assert_eq!(supplier_advance["available_credits"], "110.000");
+    assert_eq!(supplier_advance["open_documents"], "0.000");
+    assert_eq!(supplier_advance["difference"], "0.000");
+
+    // A credited bill is not still owed in the bill list, the bill, or the totals Home reads.
+    let bills = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/bills"),
+        &admin,
+        None,
+    )
+    .await;
+    let credited_bill = bills["bills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == posted_plain["id"])
+        .expect("bill list includes the credited bill");
+    assert_eq!(credited_bill["outstanding"], "0.000");
+    assert_eq!(bills["total_outstanding"], "0.000");
+    assert_eq!(bills["posted_amount"], "190.000");
+    assert_eq!(bills["total_count"], 2);
+    let credited_detail = ok(
+        &app,
+        "GET",
+        &format!(
+            "/companies/{company}/bills/{}",
+            posted_plain["id"].as_str().unwrap()
+        ),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(credited_detail["outstanding"], "0.000");
+
+    // A manual journal on the control account is itemized, not hidden or balanced away.
+    let manual = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/journals"),
+        &admin,
+        Some(
+            &json!({
+                "accounting_date": "2026-07-01",
+                "description": "Manual receivable adjustment",
+                "reference": "MAN-AR",
+                "lines": [
+                    {"account_id": receivable, "description": "No customer", "debit": "5.000", "credit": "0.000"},
+                    {"account_id": revenue, "description": "Sales", "debit": "0.000", "credit": "5.000"}
+                ]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let refused = call(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/journals/{}/post",
+            manual["id"].as_str().unwrap()
+        ),
+        Some(&admin),
+        Some(
+            &json!({"version": manual["version"], "idempotency_key": "manual-receivable-post"})
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(refused.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.1);
+    assert!(refused.1.contains("control_account_requires_document"));
+    let unchanged = control(&app, &admin, company, "receivables", "2026-07-01").await;
+    assert_eq!(unchanged["difference"], "0.000");
+    // Books from before migration 0024 can hold such a journal; post one as the owner.
+    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind("corrections.admin")
+        .fetch_one(&migrator)
+        .await
+        .unwrap();
+    sqlx::query("SELECT * FROM post_journal($1, $2::uuid, $3, 'legacy-manual-receivable', $4)")
+        .bind(company)
+        .bind(manual["id"].as_str().unwrap())
+        .bind(admin_id)
+        .bind(manual["version"].as_i64().unwrap())
+        .execute(&migrator)
+        .await
+        .unwrap();
+    let posted_manual = ok(
+        &app,
+        "GET",
+        &format!(
+            "/companies/{company}/journals/{}",
+            manual["id"].as_str().unwrap()
+        ),
+        &admin,
+        None,
+    )
+    .await;
+    let with_manual = control(&app, &admin, company, "receivables", "2026-07-01").await;
+    assert_eq!(with_manual["control_balance"], "163.000");
+    assert_eq!(with_manual["subledger_balance"], "158.000");
+    assert_eq!(with_manual["difference"], "5.000");
+    assert_eq!(with_manual["explained_difference"], "5.000");
+    assert_eq!(with_manual["unexplained_difference"], "0.000");
+    let items = with_manual["differences"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["category"], "manual_journal");
+    assert_eq!(items[0]["amount"], "5.000");
+    assert_eq!(items[0]["journal_id"], posted_manual["id"]);
+    assert_eq!(items[0]["journal_number"], posted_manual["posted_number"]);
+    let day_before = control(&app, &admin, company, "receivables", "2026-06-30").await;
+    assert_eq!(day_before["difference"], "0.000");
+    assert_eq!(day_before["differences"].as_array().unwrap().len(), 0);
+    ok(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/journals/{}/reverse",
+            manual["id"].as_str().unwrap()
+        ),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "manual-receivable-reverse",
+                "accounting_date": "2026-07-02",
+                "reason": "Use a customer document"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let reversed = control(&app, &admin, company, "receivables", "2026-07-02").await;
+    assert_eq!(reversed["difference"], "0.000");
+    let categories = reversed["differences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["category"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(categories, ["manual_journal", "manual_reversal"]);
+    let still_there = control(&app, &admin, company, "receivables", "2026-07-01").await;
+    assert_eq!(still_there["difference"], "5.000");
+
+    // Outsiders get nothing. A vertical member cannot present one vertical as the company.
+    for ledger in ["receivables", "payables"] {
+        let outsider = call(
+            &app,
+            "GET",
+            &format!("/companies/{company}/reports/{ledger}-control?as_of=2026-11-05"),
+            Some(&other),
+            None,
+        )
+        .await;
+        assert_eq!(outsider.0, StatusCode::NOT_FOUND, "{}", outsider.1);
+    }
+    create_user(&migrator, "corrections.events", "corrections-events", false)
+        .await
+        .unwrap();
+    grant_membership(
+        &migrator,
+        "corrections.events",
+        "Test Corrections Trading",
+        "viewer",
+        &VerticalGrant::Selected(vec!["EVN".to_owned()]),
+    )
+    .await
+    .unwrap();
+    let events_viewer = sign_in(&app, "corrections.events", "corrections-events").await;
+    let whole = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/reports/payables-control?as_of=2026-11-05"),
+        Some(&events_viewer),
+        None,
+    )
+    .await;
+    assert_eq!(whole.0, StatusCode::FORBIDDEN, "{}", whole.1);
+    assert!(whole.1.contains("company_wide_required"));
+    let aging_whole = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/reports/payables-aging?as_of=2026-11-05"),
+        Some(&events_viewer),
+        None,
+    )
+    .await;
+    assert_eq!(aging_whole.0, StatusCode::FORBIDDEN, "{}", aging_whole.1);
+    let vertical_only = ok(
+        &app,
+        "GET",
+        &format!(
+            "/companies/{company}/reports/receivables-control?as_of=2026-11-05&vertical={}",
+            numbered_vertical()
+        ),
+        &events_viewer,
+        None,
+    )
+    .await;
+    assert_eq!(vertical_only["scope"]["complete"], false);
+    assert_eq!(vertical_only["scope"]["kind"], "vertical");
+}
+
+async fn control(
+    app: &axum::Router,
+    token: &str,
+    company: Uuid,
+    ledger: &str,
+    as_of: &str,
+) -> Value {
+    ok(
+        app,
+        "GET",
+        &format!("/companies/{company}/reports/{ledger}-control?as_of={as_of}"),
+        token,
+        None,
+    )
+    .await
 }
 
 fn test_config() -> Config {

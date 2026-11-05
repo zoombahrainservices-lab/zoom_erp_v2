@@ -235,7 +235,17 @@ async fn identity_sessions_and_company_authorization() {
     let admin_companies = authorized(&app, "GET", "/companies", admin_token, None).await;
     assert_eq!(admin_companies.0, StatusCode::OK);
     let admin_list: Value = serde_json::from_str(&admin_companies.1).unwrap();
-    let rows = admin_list["companies"].as_array().unwrap();
+    // Other test files leave their own companies in zoom_accounting_test.
+    let rows: Vec<&Value> = admin_list["companies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|company| {
+            company["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Test Company "))
+        })
+        .collect();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|company| {
         company["role"] == "company_administrator" && company["all_verticals"] == true

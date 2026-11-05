@@ -78,6 +78,147 @@ void main() {
     expect(find.byKey(const Key('books-excel')), findsOneWidget);
   });
 
+  testWidgets('a reconciliation itemizes differences and opens the journal', (
+    tester,
+  ) async {
+    final requested = <String>[];
+    final client = MockClient((request) async {
+      requested.add(request.url.toString());
+      if (request.url.path.endsWith('/journals/journal-7')) {
+        return http.Response(
+          jsonEncode({
+            'id': 'journal-7',
+            'accounting_date': '2026-07-01',
+            'description': 'Manual receivable adjustment',
+            'state': 'posted',
+            'version': 2,
+            'posted_number': 7,
+            'lines': [
+              {
+                'account_id': 'ar',
+                'account_code': '1100',
+                'account_name': 'Receivable',
+                'debit': '5.000',
+                'credit': '0.000',
+              },
+              {
+                'account_id': 'sales',
+                'account_code': '4000',
+                'account_name': 'Sales',
+                'debit': '0.000',
+                'credit': '5.000',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response(
+        jsonEncode({
+          'ledger': 'receivables',
+          'as_of': '2026-07-01',
+          'control_account_code': '1100',
+          'control_account_name': 'Receivable',
+          'control_balance': '163.000',
+          'subledger_balance': '158.000',
+          'difference': '5.000',
+          'explained_difference': '5.000',
+          'unexplained_difference': '0.000',
+          'open_documents': '158.000',
+          'available_credits': '0.000',
+          'unapplied_payments': '0.000',
+          'breakdown_difference': '0.000',
+          'components': [
+            {
+              'kind': 'invoice',
+              'label': 'Customer invoices',
+              'count': 4,
+              'subledger': '370.000',
+              'ledger': '370.000',
+            },
+          ],
+          'differences': [
+            {
+              'category': 'manual_journal',
+              'explanation': 'Manual journal on the control account. It names no customer or supplier.',
+              'amount': '5.000',
+              'journal_id': 'journal-7',
+              'journal_number': 7,
+              'accounting_date': '2026-07-01',
+              'description': 'Manual receivable adjustment',
+            },
+          ],
+          'parties': [
+            {
+              'organization_id': 'customer-1',
+              'name': 'Corrections Customer',
+              'open_documents': '158.000',
+              'available_credits': '0.000',
+              'unapplied_payments': '0.000',
+              'net_balance': '158.000',
+              'ledger_balance': '158.000',
+            },
+          ],
+          'basis': 'Nothing is posted to remove a difference.',
+          'scope': {
+            'kind': 'vertical',
+            'complete': false,
+            'note': 'One vertical only. This is not a complete set of company statements.',
+          },
+        }),
+        200,
+      );
+    });
+    await tester.binding.setSurfaceSize(const Size(1400, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BooksScreen(
+              api: LedgerApi(
+                client: client,
+                baseUri: Uri.parse('http://127.0.0.1:8080'),
+              ),
+              token: 'memory-token',
+              companyId: 'company-a',
+              companyName: 'Test Company A',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Receivables reconciliation'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField).first, '01/07/2026');
+    await tester.tap(find.byKey(const Key('books-run')));
+    await tester.pumpAndSettle();
+
+    expect(
+      requested.single,
+      contains('reports/receivables-control?as_of=2026-07-01'),
+    );
+    expect(find.text('163.000'), findsOneWidget);
+    expect(find.byKey(const Key('books-unexplained')), findsOneWidget);
+    expect(find.byKey(const Key('books-scope-note')), findsOneWidget);
+    expect(
+      find.textContaining('Manual journal on the control account'),
+      findsOneWidget,
+    );
+    expect(find.text('Corrections Customer'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Journal 7'));
+    await tester.pumpAndSettle();
+    expect(requested.last, endsWith('/companies/company-a/journals/journal-7'));
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('1100 Receivable'),
+      ),
+      findsOneWidget,
+    );
+  });
+
   test('a report excel file contains the sales revenue line', () {
     final bytes = buildReportXlsx(
       sheetName: 'Day book',

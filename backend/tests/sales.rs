@@ -908,11 +908,11 @@ async fn sales_receipts_statements_and_aging_post_once() {
             .contains("count,1,amount,100.000,outstanding,40.000")
     );
 
-    ok(
+    let rejected_opening = call(
         &app,
         "POST",
         &format!("/companies/{company}/opening-balances"),
-        &admin,
+        Some(&admin),
         Some(
             &json!({
                 "account_id": receivable,
@@ -925,6 +925,46 @@ async fn sales_receipts_statements_and_aging_post_once() {
         ),
     )
     .await;
+    assert_eq!(
+        rejected_opening.0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        rejected_opening.1
+    );
+    assert!(
+        rejected_opening
+            .1
+            .contains("control_account_requires_document")
+    );
+    // Books from before migration 0024 can still hold an account-level receivable opening.
+    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind("sales.user.admin")
+        .fetch_one(&migrator)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT * FROM post_opening_balance_in_vertical($1, $2, $3::uuid, '2026-01-01', 25.000, 0, 'legacy-opening-ar-025', NULL)",
+    )
+    .bind(company)
+    .bind(admin_id)
+    .bind(&receivable)
+    .execute(&migrator)
+    .await
+    .unwrap();
+    let legacy = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/reports/receivables-control?as_of=2026-01-28"),
+        &viewer,
+        None,
+    )
+    .await;
+    assert_eq!(legacy["difference"], "25.000", "{legacy}");
+    assert_eq!(legacy["unexplained_difference"], "0.000");
+    assert_eq!(
+        legacy["differences"][0]["category"],
+        "account_opening_without_party"
+    );
     let with_opening = ok(
         &app,
         "GET",

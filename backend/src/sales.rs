@@ -1221,10 +1221,7 @@ pub async fn list_receipts(
     let rows = sqlx::query_as::<_, ReceiptSummaryRow>(
         "SELECT r.id, r.receipt_date::text AS receipt_date, r.document_number, r.state,
                 r.customer_name, r.organization_id, r.amount::text AS amount,
-                (r.amount - COALESCE((
-                    SELECT SUM(amount) FROM receipt_allocations
-                    WHERE receipt_id = r.id AND release_date IS NULL
-                ), 0))::text AS unallocated_amount,
+                COALESCE(customer_receipt_unapplied(r.id), 0)::text AS unallocated_amount,
                 r.reference, r.created_at::text AS created_at
          FROM customer_receipts r
          WHERE r.company_id = $1
@@ -1252,10 +1249,7 @@ pub async fn list_receipts(
     .map_err(ledger::database)?;
     let totals = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT COUNT(*)::bigint, COALESCE(SUM(amount), 0)::text,
-                COALESCE(SUM(amount - COALESCE((
-                    SELECT SUM(amount) FROM receipt_allocations
-                    WHERE receipt_id = customer_receipts.id AND release_date IS NULL
-                ), 0)), 0)::text
+                COALESCE(SUM(COALESCE(customer_receipt_unapplied(customer_receipts.id), 0)), 0)::text
          FROM customer_receipts
          WHERE company_id = $1
            AND ($2::text IS NULL OR state = $2)

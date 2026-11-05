@@ -1760,7 +1760,8 @@ SELECT r.id, r.vertical_id, v.code AS vertical_code, v.name AS vertical_name, r.
        a.code AS cash_account_code, a.name AS cash_account_name, r.customer_name, r.customer_address,
        r.customer_tax_identifier, r.company_legal_name, r.company_address, r.company_tax_identifier,
        r.company_phone, r.company_email, r.journal_id, j.posted_number AS journal_number,
-       r.reversal_journal_id, r.reversal_date::text AS reversal_date, r.reversal_reason
+       r.reversal_journal_id, r.reversal_date::text AS reversal_date, r.reversal_reason,
+       COALESCE(customer_receipt_unapplied(r.id), 0)::text AS unapplied_amount
 FROM customer_receipts r
 INNER JOIN accounting_accounts a ON a.id = r.cash_account_id
 INNER JOIN journals j ON j.id = r.journal_id
@@ -1796,6 +1797,7 @@ struct ReceiptHeader {
     reversal_journal_id: Option<Uuid>,
     reversal_date: Option<String>,
     reversal_reason: Option<String>,
+    unapplied_amount: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1829,7 +1831,6 @@ impl ReceiptHeader {
             })
             .collect();
         let amount = money_text(&self.amount);
-        let amount_decimal = Decimal::from_str(&amount).unwrap_or(Decimal::ZERO);
         Receipt {
             id: self.id,
             vertical_id: self.vertical_id,
@@ -1841,7 +1842,7 @@ impl ReceiptHeader {
             state: self.state,
             amount: amount.clone(),
             allocated_total: format_bhd(allocated),
-            unallocated_amount: format_bhd(amount_decimal - allocated),
+            unallocated_amount: money_text(&self.unapplied_amount),
             reference: self.reference,
             description: self.description,
             cash_account_id: self.cash_account_id,

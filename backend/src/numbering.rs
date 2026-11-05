@@ -411,7 +411,9 @@ pub async fn ensure_series_if_absent(
         if ready {
             continue;
         }
-        initialize_series(
+        // Only a company administrator may start a series. Anyone else continues with the
+        // series that already exist, and posting reports a missing required series itself.
+        match initialize_series(
             pool,
             company_id,
             actor,
@@ -423,7 +425,11 @@ pub async fn ensure_series_if_absent(
                 reason: "Started when this company was selected.",
             },
         )
-        .await?;
+        .await
+        {
+            Ok(()) | Err(LedgerError::Validation("forbidden", _)) => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

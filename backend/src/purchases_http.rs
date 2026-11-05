@@ -66,6 +66,10 @@ pub fn routes() -> Router<ApiState> {
             "/companies/{company_id}/reports/payables-aging",
             get(payables_aging),
         )
+        .route(
+            "/companies/{company_id}/reports/payables-control",
+            get(payables_control),
+        )
         .route("/companies/{company_id}/attachments", post(save_attachment))
 }
 
@@ -373,18 +377,18 @@ async fn statement(
     Query(query): Query<StatementQuery>,
 ) -> Result<Json<purchases::SupplierStatement>, HttpError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
-    let filter = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
-    Ok(Json(
-        purchases::supplier_statement(
-            &state.pool,
-            company_id,
-            organization_id,
-            query.from.as_deref().unwrap_or(""),
-            query.to.as_deref().unwrap_or(""),
-            &filter,
-        )
-        .await?,
-    ))
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut statement = purchases::supplier_statement(
+        &state.pool,
+        company_id,
+        organization_id,
+        query.from.as_deref().unwrap_or(""),
+        query.to.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    statement.scope = Some(label);
+    Ok(Json(statement))
 }
 
 async fn payables_aging(
@@ -394,17 +398,37 @@ async fn payables_aging(
     Query(query): Query<AgingQuery>,
 ) -> Result<Json<purchases::PayableAging>, HttpError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
-    let filter = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
-    Ok(Json(
-        purchases::payable_aging(
-            &state.pool,
-            company_id,
-            query.organization_id,
-            query.as_of.as_deref().unwrap_or(""),
-            &filter,
-        )
-        .await?,
-    ))
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut aging = purchases::payable_aging(
+        &state.pool,
+        company_id,
+        query.organization_id,
+        query.as_of.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    aging.scope = Some(label);
+    Ok(Json(aging))
+}
+
+async fn payables_control(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<AgingQuery>,
+) -> Result<Json<crate::party_reconciliation::ControlReconciliation>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut report = crate::party_reconciliation::reconcile(
+        &state.pool,
+        company_id,
+        crate::party_reconciliation::Ledger::Payables,
+        query.as_of.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
+    report.scope = Some(label);
+    Ok(Json(report))
 }
 
 async fn save_attachment(

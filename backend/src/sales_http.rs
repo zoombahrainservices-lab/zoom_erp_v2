@@ -123,6 +123,10 @@ pub fn routes() -> Router<ApiState> {
             get(reconciliation),
         )
         .route(
+            "/companies/{company_id}/reports/receivables-control",
+            get(receivables_control),
+        )
+        .route(
             "/companies/{company_id}/reports/receivables-activity",
             get(activity),
         )
@@ -770,6 +774,26 @@ async fn reconciliation(
     let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
     let as_of = query.as_of.as_deref().unwrap_or("");
     let mut report = sales::reconciliation(&state.pool, company_id, as_of, &filter).await?;
+    report.scope = Some(label);
+    Ok(Json(report))
+}
+
+async fn receivables_control(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<AsOfQuery>,
+) -> Result<Json<crate::party_reconciliation::ControlReconciliation>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut report = crate::party_reconciliation::reconcile(
+        &state.pool,
+        company_id,
+        crate::party_reconciliation::Ledger::Receivables,
+        query.as_of.as_deref().unwrap_or(""),
+        &filter,
+    )
+    .await?;
     report.scope = Some(label);
     Ok(Json(report))
 }

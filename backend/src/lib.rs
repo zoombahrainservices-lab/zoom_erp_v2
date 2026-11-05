@@ -15,6 +15,7 @@ mod ledger;
 mod ledger_http;
 mod money;
 mod numbering;
+mod party_reconciliation;
 mod password;
 mod provision;
 mod purchases;

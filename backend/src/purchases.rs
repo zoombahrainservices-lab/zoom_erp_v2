@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::access::RowFilter;
+use crate::access::{ReportScope, RowFilter};
 use crate::ledger::{self, LedgerError};
 use crate::money::{self, format_bhd};
 use crate::sales_math::{self, format_money};
@@ -102,6 +102,7 @@ pub struct BillPage {
     pub bills: Vec<BillSummary>,
     pub total_count: i64,
     pub total_amount: String,
+    pub posted_amount: String,
     pub total_outstanding: String,
 }
 
@@ -188,6 +189,7 @@ pub struct SupplierStatement {
     pub closing_balance: String,
     pub lines: Vec<StatementLine>,
     pub basis: &'static str,
+    pub scope: Option<ReportScope>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -407,11 +409,7 @@ pub async fn list_bills(
                 b.state,
                 CASE WHEN b.state = 'draft' OR b.supplier_name = '' THEN o.name ELSE b.supplier_name END,
                 b.organization_id, b.total::text,
-                CASE WHEN b.state = 'posted' THEN
-                    (b.total - COALESCE((
-                        SELECT SUM(amount) FROM supplier_payment_allocations
-                        WHERE bill_id = b.id AND release_date IS NULL
-                    ), 0))::text
+                CASE WHEN b.state = 'posted' THEN bill_open_as_of(b.id, 'infinity'::date)::text
                 ELSE '0.000' END
          FROM supplier_bills b
          INNER JOIN organizations o ON o.id = b.organization_id
@@ -426,15 +424,25 @@ pub async fn list_bills(
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
-    let mut total = Decimal::ZERO;
-    let mut outstanding = Decimal::ZERO;
+    let totals = sqlx::query_as::<_, (i64, String, String, String)>(
+        "SELECT COUNT(*)::bigint, COALESCE(SUM(total), 0)::text,
+                COALESCE(SUM(total) FILTER (WHERE state = 'posted'), 0)::text,
+                COALESCE(SUM(bill_open_as_of(id, 'infinity'::date)) FILTER (WHERE state = 'posted'), 0)::text
+         FROM supplier_bills
+         WHERE company_id = $1
+           AND ($2::uuid[] IS NULL OR vertical_id = ANY($2::uuid[]) OR ($3::boolean AND vertical_id IS NULL))",
+    )
+    .bind(company_id)
+    .bind(filter.ids.clone())
+    .bind(filter.unassigned)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
     let bills = rows
         .into_iter()
         .map(|row| {
             let amount = parse_money(&row.8);
             let open = parse_money(&row.9);
-            total += amount;
-            outstanding += open;
             BillSummary {
                 id: row.0,
                 bill_date: row.1,
@@ -449,12 +457,12 @@ pub async fn list_bills(
             }
         })
         .collect::<Vec<_>>();
-    let total_count = bills.len() as i64;
     Ok(BillPage {
         bills,
-        total_count,
-        total_amount: format_bhd(total),
-        total_outstanding: format_bhd(outstanding),
+        total_count: totals.0,
+        total_amount: format_bhd(parse_money(&totals.1)),
+        posted_amount: format_bhd(parse_money(&totals.2)),
+        total_outstanding: format_bhd(parse_money(&totals.3)),
     })
 }
 
@@ -669,10 +677,7 @@ pub async fn payment(
     let header = sqlx::query_as::<_, (Uuid, Option<Uuid>, Uuid, String, String, String, String, String, String, String, Uuid)>(
         "SELECT id, vertical_id, organization_id, liability_role, payment_date::text, document_number,
                 state, amount::text,
-                (amount - COALESCE((
-                    SELECT SUM(amount) FROM supplier_payment_allocations
-                    WHERE payment_id = supplier_payments.id AND release_date IS NULL
-                ), 0))::text,
+                COALESCE(supplier_payment_unapplied(id), 0)::text,
                 supplier_name, journal_id
          FROM supplier_payments
          WHERE id = $1 AND company_id = $2",
@@ -826,6 +831,7 @@ pub async fn supplier_statement(
         closing_balance: format_bhd(balance),
         lines: output,
         basis: SUPPLIER_BASIS,
+        scope: None,
     })
 }
 
@@ -1455,16 +1461,10 @@ async fn load_bill(
     .map_err(ledger::database)?
     .ok_or(LedgerError::NotFound)?;
     let outstanding = sqlx::query_scalar::<_, String>(
-        "SELECT CASE WHEN $2 = 'posted' THEN (
-            $3::numeric - COALESCE((
-                SELECT SUM(amount) FROM supplier_payment_allocations
-                WHERE bill_id = $1 AND release_date IS NULL
-            ), 0)
-         ) ELSE 0 END::text",
+        "SELECT CASE WHEN $2 = 'posted' THEN bill_open_as_of($1, 'infinity'::date) ELSE 0 END::text",
     )
     .bind(bill_id)
     .bind(&row.state)
-    .bind(&row.total)
     .fetch_one(&mut *conn)
     .await
     .map_err(ledger::database)?;
@@ -1969,6 +1969,7 @@ pub struct PayableAging {
     pub outstanding_total: String,
     pub unallocated_payments: String,
     pub rows: Vec<PayableAgingRow>,
+    pub scope: Option<ReportScope>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2098,6 +2099,7 @@ pub async fn payable_aging(
         outstanding_total: format_bhd(total),
         unallocated_payments: format_bhd(parse_money(&unallocated)),
         rows,
+        scope: None,
     })
 }
 

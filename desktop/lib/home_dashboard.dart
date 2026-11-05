@@ -34,9 +34,12 @@ class HomeDashboard extends StatefulWidget {
 }
 
 class _HomeDashboardState extends State<HomeDashboard> {
-  String _owed = '0.000';
+  String _sold = '0.000';
   String _purchases = '0.000';
-  String _toPay = '0.000';
+  Map<String, dynamic>? _receivables;
+  Map<String, dynamic>? _payables;
+  String? _receivablesNote;
+  String? _payablesNote;
   String? _cash;
   String? _bank;
   List<Map<String, String>> _extraBanks = const [];
@@ -82,13 +85,25 @@ class _HomeDashboardState extends State<HomeDashboard> {
         'invoices',
       );
       final invoices = _rows(invoicePage['invoices']);
+      final from = _from.text.trim();
       final to = _to.text.trim().isEmpty
           ? dateToApi(DateTime.now())
           : _to.text.trim();
+      final issued = await widget.sales.listDocuments(
+        widget.token,
+        widget.companyId,
+        'invoices?state=issued&limit=1${from.isEmpty ? '' : '&from=${Uri.encodeQueryComponent(from)}'}&to=${Uri.encodeQueryComponent(to)}',
+      );
+      final sold = issued['total_amount'] as String? ?? '0.000';
+      final (receivables, receivablesNote) = await _control(
+        'reports/receivables-control?as_of=${Uri.encodeQueryComponent(to)}',
+      );
+      final (payables, payablesNote) = await _control(
+        'reports/payables-control?as_of=${Uri.encodeQueryComponent(to)}',
+      );
       String? cash;
       String? bank;
       var purchases = '0.000';
-      var toPay = '0.000';
       try {
         final controls = await widget.ledger.report(
           widget.token,
@@ -118,14 +133,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
           widget.companyId,
           'bills',
         );
-        var posted = BigInt.zero;
-        for (final bill in _rows(bills['bills'])) {
-          if (bill['state'] == 'posted') {
-            posted = addBhd(posted, parseBhd(bill['total'] as String? ?? '0'));
-          }
-        }
-        purchases = formatBhd(posted);
-        toPay = bills['total_outstanding'] as String? ?? '0.000';
+        purchases = bills['posted_amount'] as String? ?? '0.000';
         final banks = await BankingApi(
           client: widget.ledger.client,
           baseUri: widget.ledger.baseUri,
@@ -154,9 +162,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
         return;
       }
       setState(() {
-        _owed = invoicePage['total_outstanding'] as String? ?? '0.000';
+        _sold = sold;
         _purchases = purchases;
-        _toPay = toPay;
+        _receivables = receivables;
+        _payables = payables;
+        _receivablesNote = receivablesNote;
+        _payablesNote = payablesNote;
         _cash = cash;
         _bank = bank;
         _invoices = invoices;
@@ -180,6 +191,37 @@ class _HomeDashboardState extends State<HomeDashboard> {
         _status = null;
       });
     }
+  }
+
+  Future<(Map<String, dynamic>?, String?)> _control(String path) async {
+    try {
+      return (
+        await widget.ledger.report(widget.token, widget.companyId, path),
+        null,
+      );
+    } on LedgerException catch (error) {
+      if (error.statusCode == 401) {
+        rethrow;
+      }
+      return (null, error.message);
+    }
+  }
+
+  String _controlDetail(
+    Map<String, dynamic>? report,
+    String? note,
+    String open,
+    String unapplied,
+  ) {
+    if (report == null) {
+      return note ?? 'Not available.';
+    }
+    final detail =
+        'Ledger balance as of ${report['as_of']}. $open ${report['open_documents']}, $unapplied ${report['unapplied_payments']}, available credits ${report['available_credits']}.';
+    if (report['difference'] == '0.000') {
+      return detail;
+    }
+    return '$detail Not reconciled: difference ${report['difference']}. See Reports.';
   }
 
   String _signedBalance(Map<String, dynamic> row) {
@@ -212,21 +254,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
       return false;
     }
     return true;
-  }
-
-  String _issuedTotal(List<Map<String, dynamic>> rows) {
-    var total = BigInt.zero;
-    for (final row in rows) {
-      if (row['state'] != null && row['state'] != 'issued') {
-        continue;
-      }
-      try {
-        total = addBhd(total, parseBhd(row['total'] as String? ?? '0'));
-      } on MoneyException {
-        // Skip a row the API did not return as BHD.
-      }
-    }
-    return formatBhd(total);
   }
 
   @override
@@ -301,23 +328,37 @@ class _HomeDashboardState extends State<HomeDashboard> {
           _cardGrid([
             _SummaryCard(
               label: 'Total Sales',
-              value: _bhd(_issuedTotal(period)),
-              detail: 'Issued invoices in the selected dates',
+              value: _bhd(_sold),
+              detail: 'Issued invoices dated in the selected dates, before credit notes',
             ),
             _SummaryCard(
               label: 'Total Purchases',
               value: _bhd(_purchases),
-              detail: 'Posted and draft supplier bills in the company',
+              detail: 'Posted supplier bills. Drafts and cancelled bills are excluded.',
             ),
             _SummaryCard(
               label: 'To Receive',
-              value: _bhd(_owed),
-              detail: 'What customers still owe',
+              value: _receivables == null
+                  ? 'Not available'
+                  : _bhd('${_receivables!['control_balance']}'),
+              detail: _controlDetail(
+                _receivables,
+                _receivablesNote,
+                'Open invoices',
+                'unapplied receipts',
+              ),
             ),
             _SummaryCard(
               label: 'To Pay',
-              value: _bhd(_toPay),
-              detail: 'Supplier bills still outstanding',
+              value: _payables == null
+                  ? 'Not available'
+                  : _bhd('${_payables!['control_balance']}'),
+              detail: _controlDetail(
+                _payables,
+                _payablesNote,
+                'Open bills',
+                'unapplied payments',
+              ),
             ),
             _SummaryCard(
               label: 'Cash in Hand',
@@ -431,10 +472,7 @@ class _Panel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: ZoomType.sectionTitle,
-          ),
+          Text(title, style: ZoomType.sectionTitle),
           const SizedBox(height: 8),
           Text(body),
         ],
