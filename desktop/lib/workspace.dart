@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'accounting_setup_screen.dart';
+import 'banking_screen.dart';
 import 'accounts_screen.dart';
 import 'auth_api.dart';
 import 'books_screen.dart';
@@ -15,6 +16,7 @@ import 'parties_screen.dart';
 import 'purchases_screen.dart';
 import 'records_screen.dart';
 import 'sales_api.dart';
+import 'tax_codes_panel.dart';
 import 'sales_screen.dart';
 import 'work_context.dart';
 
@@ -65,6 +67,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
     'Parties',
     'Sale',
     'Purchase',
+    'Banking',
     'Reports',
     'Setup',
   ];
@@ -82,69 +85,90 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
       body: SafeArea(
         child: Row(
           children: [
-            NavigationRail(
-              backgroundColor: zoomDarkBlue,
-              selectedIndex: _section,
-              onDestinationSelected: (index) {
-                if (index == _section) {
-                  return;
-                }
-                _leaveFor(() {
-                  _section = index;
-                  if (index == 3) {
-                    _salesEditor = false;
-                  }
-                });
-              },
-              labelType: NavigationRailLabelType.all,
-              selectedIconTheme: const IconThemeData(color: Colors.white),
-              unselectedIconTheme: const IconThemeData(
-                color: Color(0xFFD6E7EF),
-              ),
-              selectedLabelTextStyle: const TextStyle(color: Colors.white),
-              unselectedLabelTextStyle: const TextStyle(
-                color: Color(0xFFD6E7EF),
-              ),
-              leading: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Text(
-                  'Zoom',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                return SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: IntrinsicHeight(
+                      child: NavigationRail(
+                        backgroundColor: zoomDarkBlue,
+                        selectedIndex: _section,
+                        onDestinationSelected: (index) {
+                          if (index == _section) {
+                            return;
+                          }
+                          _leaveFor(() {
+                            _section = index;
+                            if (index == 3) {
+                              _salesEditor = false;
+                            }
+                          });
+                        },
+                        labelType: NavigationRailLabelType.all,
+                        selectedIconTheme: const IconThemeData(
+                          color: Colors.white,
+                        ),
+                        unselectedIconTheme: const IconThemeData(
+                          color: Color(0xFFD6E7EF),
+                        ),
+                        selectedLabelTextStyle: const TextStyle(
+                          color: Colors.white,
+                        ),
+                        unselectedLabelTextStyle: const TextStyle(
+                          color: Color(0xFFD6E7EF),
+                        ),
+                        leading: const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Text(
+                            'Zoom',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        destinations: const [
+                          NavigationRailDestination(
+                            icon: Icon(Icons.home_outlined),
+                            label: Text('Home'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.apartment_outlined),
+                            label: Text('Companies'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.groups_outlined),
+                            label: Text('Parties'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.receipt_long_outlined),
+                            label: Text('Sale'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.shopping_cart_outlined),
+                            label: Text('Purchase'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.account_balance_outlined),
+                            label: Text('Banking'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.bar_chart_outlined),
+                            label: Text('Reports'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.tune),
+                            label: Text('Setup'),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              destinations: const [
-                NavigationRailDestination(
-                  icon: Icon(Icons.home_outlined),
-                  label: Text('Home'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.apartment_outlined),
-                  label: Text('Companies'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.groups_outlined),
-                  label: Text('Parties'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.receipt_long_outlined),
-                  label: Text('Sale'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.shopping_cart_outlined),
-                  label: Text('Purchase'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.bar_chart_outlined),
-                  label: Text('Reports'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.tune),
-                  label: Text('Setup'),
-                ),
-              ],
+                );
+              },
             ),
             const VerticalDivider(width: 1),
             Expanded(
@@ -223,6 +247,23 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           role: widget.company.role,
         );
       case 5:
+        return BankingScreen(
+          ledger: widget.api,
+          token: widget.token,
+          companyId: widget.company.id,
+          sales: _sales,
+          canWrite: widget.company.role == 'company_administrator' ||
+              widget.company.role == 'accountant',
+          canManage: widget.company.role == 'company_administrator',
+          onOpenSource: (kind) {
+            if (kind.contains('supplier') || kind == 'direct_expense') {
+              _leaveFor(() => _section = 4);
+              return;
+            }
+            _openSales(kind.contains('receipt') ? 'receipts' : 'invoices');
+          },
+        );
+      case 6:
         return BooksScreen(
           api: widget.api,
           token: widget.token,
@@ -230,7 +271,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           companyName: widget.company.name,
           onSignedOut: widget.onSignOut,
         );
-      case 6:
+      case 7:
         return _setupPage();
       default:
         return HomeDashboard(
@@ -256,9 +297,9 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
                 case 'purchase':
                   _section = 4;
                 case 'reports':
-                  _section = 5;
-                case 'journal':
                   _section = 6;
+                case 'journal':
+                  _section = 7;
                   _setup = 'Adjustments';
                 case 'parties':
                   _section = 2;
@@ -307,6 +348,19 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
         onSignedOut: widget.onSignOut,
       ),
       'Design' => const DesignScreen(),
+      'Tax codes' => TaxCodesPanel(
+        ledger: widget.api,
+        sales: _sales,
+        token: widget.token,
+        companyId: widget.company.id,
+        canManage: widget.company.role == 'company_administrator',
+      ),
+      'Banking' => BankingScreen(
+        ledger: widget.api,
+        token: widget.token,
+        companyId: widget.company.id,
+        setupOnly: true,
+      ),
       'Business details' => RecordsScreen(
         api: widget.api,
         token: widget.token,
@@ -335,6 +389,8 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
             'Accounts',
             'Adjustments',
             'Business details',
+            'Tax codes',
+            'Banking',
           ],
           selected: _setup,
           onSelected: (value) {

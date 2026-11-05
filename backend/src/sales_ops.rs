@@ -6,8 +6,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::{
-    AllocationInput, DocumentInput, DocumentLine, Invoice, InvoiceSummary, LineInput, PreparedLine,
-    Quotation, QuotationSummary, Receipt, ReceiptAllocation, ReceiptSummary, TaxCode,
+    AllocationInput, DocumentInput, DocumentLine, Invoice, InvoiceSummary, LineInput,
+    LinkedDocument, PreparedLine, Quotation, QuotationSummary, Receipt, ReceiptAllocation,
+    ReceiptSummary, TaxCode,
 };
 
 #[path = "sales_reports.rs"]
@@ -15,6 +16,9 @@ mod reports;
 use crate::ledger::{self, LedgerError};
 use crate::money::{self, format_bhd};
 use crate::sales_math::{self, DocumentTotals, format_money, format_places};
+#[path = "sales_activity.rs"]
+mod activity;
+pub use activity::{activity_csv, activity_page};
 pub use reports::{aging_csv, aging_report, reconciliation, statement, statement_csv};
 
 pub(super) struct Header {
@@ -97,6 +101,8 @@ pub(super) struct InvoiceSummaryRow {
     organization_id: Uuid,
     total: String,
     outstanding: String,
+    allocated_receipts: String,
+    applied_credits: String,
     operation_reference: String,
     pub(super) created_at: String,
 }
@@ -105,8 +111,17 @@ impl InvoiceSummaryRow {
     pub(super) fn into_summary(self, today: &str) -> InvoiceSummary {
         let total = money_text(&self.total);
         let outstanding = money_text(&self.outstanding);
-        let (settlement, overdue) =
-            settlement(&self.state, &total, &outstanding, &self.due_date, today);
+        let receipts = money_text(&self.allocated_receipts);
+        let credits = money_text(&self.applied_credits);
+        let (settlement, overdue) = settlement(
+            &self.state,
+            &total,
+            &outstanding,
+            &receipts,
+            &credits,
+            &self.due_date,
+            today,
+        );
         InvoiceSummary {
             id: self.id,
             invoice_date: self.invoice_date,
@@ -119,6 +134,8 @@ impl InvoiceSummaryRow {
             organization_id: self.organization_id,
             total,
             outstanding,
+            allocated_receipts: receipts,
+            applied_credits: credits,
             operation_reference: self.operation_reference,
         }
     }
@@ -505,13 +522,22 @@ pub(super) async fn load_invoice(
         .map_err(ledger::database)?
         .ok_or(LedgerError::NotFound)?;
     let lines = load_lines(conn, INVOICE_LINES, invoice_id).await?;
-    let outstanding = sqlx::query_scalar::<_, String>(
-        "SELECT CASE WHEN $2 = 'issued' THEN
-                ($3::numeric - COALESCE((
+    let (outstanding, allocated_receipts, applied_credits) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT CASE WHEN $2 = 'issued' THEN (
+                    $3::numeric
+                    - COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                                WHERE invoice_id = $1 AND release_date IS NULL), 0)
+                    - COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                                WHERE invoice_id = $1 AND release_date IS NULL), 0)
+                )::text ELSE '0.000' END,
+                CASE WHEN $2 = 'issued' THEN COALESCE((
                     SELECT SUM(amount) FROM receipt_allocations
                     WHERE invoice_id = $1 AND release_date IS NULL
-                ), 0))::text
-            ELSE '0.000' END",
+                ), 0)::text ELSE '0.000' END,
+                CASE WHEN $2 = 'issued' THEN COALESCE((
+                    SELECT SUM(amount) FROM customer_credit_allocations
+                    WHERE invoice_id = $1 AND release_date IS NULL
+                ), 0)::text ELSE '0.000' END",
     )
     .bind(invoice_id)
     .bind(&header.state)
@@ -519,7 +545,17 @@ pub(super) async fn load_invoice(
     .fetch_one(&mut *conn)
     .await
     .map_err(ledger::database)?;
-    Ok(header.into_invoice(lines, money_text(&outstanding), today))
+    let receipts = load_linked_receipts(conn, invoice_id).await?;
+    let corrections = load_linked_corrections(conn, invoice_id).await?;
+    Ok(header.into_invoice(
+        lines,
+        money_text(&outstanding),
+        money_text(&allocated_receipts),
+        money_text(&applied_credits),
+        receipts,
+        corrections,
+        today,
+    ))
 }
 
 pub(super) async fn load_receipt(
@@ -886,7 +922,13 @@ pub(super) fn invoice_print_lines(document: &Invoice) -> Vec<String> {
         format!("State: {}", document.state),
         format!("Settlement: {}", document.settlement),
         format!("Outstanding: {}", document.outstanding),
+        format!("Allocated receipts: {}", document.allocated_receipts),
+        format!("Applied credits: {}", document.applied_credits),
+        "Currency: BHD".to_owned(),
     ];
+    if document.state == "draft" {
+        lines.insert(0, "DRAFT".to_owned());
+    }
     lines.extend(company_customer(
         &document.company_legal_name,
         &document.company_address,
@@ -932,7 +974,8 @@ pub(super) fn receipt_print_lines(document: &Receipt) -> Vec<String> {
         format!("State: {}", document.state),
         format!("Amount: {}", document.amount),
         format!("Allocated: {}", document.allocated_total),
-        format!("On account: {}", document.unallocated_amount),
+        format!("Unallocated: {}", document.unallocated_amount),
+        "Currency: BHD".to_owned(),
         document.policy.clone(),
     ];
     lines.extend(company_customer(
@@ -1223,10 +1266,12 @@ fn math_error(code: &'static str) -> LedgerError {
     }
 }
 
-fn settlement(
+pub(super) fn settlement(
     state: &str,
     total: &str,
     outstanding: &str,
+    receipts: &str,
+    credits: &str,
     due: &str,
     today: &str,
 ) -> (String, bool) {
@@ -1235,15 +1280,75 @@ fn settlement(
     }
     let total = Decimal::from_str(total).unwrap_or(Decimal::ZERO);
     let outstanding = Decimal::from_str(outstanding).unwrap_or(Decimal::ZERO);
+    let receipts = Decimal::from_str(receipts).unwrap_or(Decimal::ZERO);
+    let credits = Decimal::from_str(credits).unwrap_or(Decimal::ZERO);
     let overdue = outstanding > Decimal::ZERO && due < today;
-    let name = if outstanding.is_zero() {
+    let name = if outstanding.is_zero() && credits > Decimal::ZERO && receipts.is_zero() {
+        "credited"
+    } else if outstanding.is_zero() && credits > Decimal::ZERO {
+        "settled"
+    } else if outstanding.is_zero() {
         "paid"
+    } else if outstanding < total && credits > Decimal::ZERO && receipts.is_zero() {
+        "part_credited"
+    } else if outstanding < total && credits > Decimal::ZERO {
+        "part_settled"
     } else if outstanding < total {
         "part_paid"
     } else {
         "unpaid"
     };
     (name.to_owned(), overdue)
+}
+
+#[cfg(test)]
+mod settlement_tests {
+    use super::settlement;
+
+    #[test]
+    fn receipt_and_credit_leave_a_partial_settlement() {
+        let (name, overdue) = settlement(
+            "issued",
+            "110.000",
+            "48.000",
+            "40.000",
+            "22.000",
+            "2026-01-01",
+            "2026-11-05",
+        );
+        assert_eq!(name, "part_settled");
+        assert!(overdue);
+    }
+
+    #[test]
+    fn a_fully_credited_invoice_is_not_cash_paid() {
+        let (name, overdue) = settlement(
+            "issued",
+            "110.000",
+            "0.000",
+            "0.000",
+            "110.000",
+            "2026-01-01",
+            "2026-11-05",
+        );
+        assert_eq!(name, "credited");
+        assert!(!overdue);
+    }
+
+    #[test]
+    fn drafts_are_not_overdue() {
+        let (name, overdue) = settlement(
+            "draft",
+            "110.000",
+            "0.000",
+            "0.000",
+            "0.000",
+            "2026-01-01",
+            "2026-11-05",
+        );
+        assert_eq!(name, "draft");
+        assert!(!overdue);
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -1505,11 +1610,27 @@ struct InvoiceHeader {
 }
 
 impl InvoiceHeader {
-    fn into_invoice(self, lines: Vec<DocumentLine>, outstanding: String, today: &str) -> Invoice {
+    fn into_invoice(
+        self,
+        lines: Vec<DocumentLine>,
+        outstanding: String,
+        allocated_receipts: String,
+        applied_credits: String,
+        linked_receipts: Vec<LinkedDocument>,
+        linked_corrections: Vec<LinkedDocument>,
+        today: &str,
+    ) -> Invoice {
         let frozen = self.state == "issued";
         let total = money_text(&self.total);
-        let (settlement, overdue) =
-            settlement(&self.state, &total, &outstanding, &self.due_date, today);
+        let (settlement, overdue) = settlement(
+            &self.state,
+            &total,
+            &outstanding,
+            &allocated_receipts,
+            &applied_credits,
+            &self.due_date,
+            today,
+        );
         Invoice {
             id: self.id,
             vertical_id: self.vertical_id,
@@ -1534,6 +1655,8 @@ impl InvoiceHeader {
             tax_total: money_text(&self.tax_total),
             total,
             outstanding,
+            allocated_receipts,
+            applied_credits,
             customer_name: present(frozen, &self.snapshot_customer_name, &self.party_name),
             customer_address: present(frozen, &self.snapshot_customer_address, &self.party_address),
             customer_tax_identifier: present(
@@ -1564,8 +1687,69 @@ impl InvoiceHeader {
             journal_number: self.journal_number,
             journal_reference: self.journal_reference,
             lines,
+            linked_receipts,
+            linked_corrections,
         }
     }
+}
+
+async fn load_linked_receipts(
+    conn: &mut PgConnection,
+    invoice_id: Uuid,
+) -> Result<Vec<LinkedDocument>, LedgerError> {
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
+        "SELECT r.id, r.document_number, r.receipt_date::text, a.amount::text, r.state
+         FROM receipt_allocations a
+         INNER JOIN customer_receipts r ON r.id = a.receipt_id
+         WHERE a.invoice_id = $1 AND a.release_date IS NULL
+         ORDER BY r.receipt_date, r.document_number",
+    )
+    .bind(invoice_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, number, date, amount, state)| LinkedDocument {
+            id,
+            document_type: "receipt".to_owned(),
+            document_number: number,
+            document_date: date,
+            amount: money_text(&amount),
+            state,
+        })
+        .collect())
+}
+
+async fn load_linked_corrections(
+    conn: &mut PgConnection,
+    invoice_id: Uuid,
+) -> Result<Vec<LinkedDocument>, LedgerError> {
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
+        "SELECT id, kind, document_number, correction_date::text, total::text, state
+         FROM customer_corrections
+         WHERE source_invoice_id = $1
+         ORDER BY correction_date, document_number",
+    )
+    .bind(invoice_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, kind, number, date, amount, state)| LinkedDocument {
+            id,
+            document_type: if kind == "credit" {
+                "credit".to_owned()
+            } else {
+                "charge".to_owned()
+            },
+            document_number: number,
+            document_date: date,
+            amount: money_text(&amount),
+            state,
+        })
+        .collect())
 }
 
 const RECEIPT_HEADER: &str = "

@@ -398,6 +398,9 @@ async fn cash_flow(
         &filter,
     )
     .await?;
+    if !label.complete {
+        report.basis = statements::CASH_BASIS_PARTIAL;
+    }
     report.scope = Some(label);
     Ok(Json(report))
 }

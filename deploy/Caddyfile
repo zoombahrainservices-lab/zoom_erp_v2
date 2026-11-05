@@ -1,0 +1,20 @@
+# Local reverse proxy for the Flutter web client.
+# Listen on loopback only. Do not publish this site or open a firewall port
+# until the sharing method has been chosen.
+#
+# From the project root, with the company API on 127.0.0.1:8080:
+#   caddy run --config deploy/Caddyfile
+#
+# The attachment directory and PostgreSQL are not served here.
+
+http://127.0.0.1:8090 {
+	@api path /health /db-health /setup /login /logout /session /companies /companies/* /group-overview /admin /admin/*
+	handle @api {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		root * ../desktop/build/web
+		try_files {path} /index.html
+		file_server
+	}
+}

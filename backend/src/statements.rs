@@ -9,7 +9,8 @@ use crate::money::format_bhd;
 
 pub const PROFIT_BASIS: &str = "Posted journals in the selected dates. Revenue is income classified as revenue. Gross profit is that revenue minus cost of sales. Operating profit subtracts operating expenses. Net profit also includes other income, other expenses, finance costs, and income-tax expense. Receipts, supplier payments, recoverable VAT, capital movements, and internal transfers are not income or expense. This is a management statement, not an IFRS-certified report. The application does not post a closing journal, so current earnings stay in the income and expense accounts until an accountant posts one.";
 pub const BALANCE_BASIS: &str = "Posted journals on or before the date. Assets, liabilities, and equity use account classifications. Current earnings are the unclosed net of every income and expense account and are included once in equity. A manual closing journal that moves those accounts into retained earnings reduces current earnings by the same amount. This is not an IFRS-certified balance sheet.";
-pub const CASH_BASIS: &str = "Direct cash flow from posted journals that touch a cash account. Cash accounts are those marked cash-equivalent or mapped as default cash or default bank. A transfer between cash accounts has no income effect. Inventory, receivables, payables, tax, income, and expenses are operating. Other assets are investing. Equity and other liabilities are financing. Interest and tax follow their expense categories and are operating. This is not an IFRS-certified cash flow statement.";
+pub const CASH_BASIS: &str = "Direct cash flow from posted journals that touch cash or cash equivalents. Cash equivalents are accounts marked cash-equivalent, mapped as default cash, default bank, or transfer clearing, and ledgers linked to a bank register. A transfer whose both sides are inside that perimeter, including an amount still in the clearing account, is excluded from operating, investing, and financing. It remains in opening and closing cash. A transfer is included when one side is outside that perimeter. A bank charge stays an operating expense and is not part of the transfer principal. This is not an IFRS-certified cash flow statement.";
+pub const CASH_BASIS_PARTIAL: &str = "This is not a complete company cash-flow statement. It includes only the selected vertical scope, so an internal transfer can leave this view without leaving the company. The company report keeps transfers inside the cash perimeter out of operating, investing, and financing, and keeps transfer clearing inside cash until it is settled.";
 pub const EQUITY_BASIS: &str = "Opening equity is equity accounts plus unclosed earnings before From. Profit is the period net profit. Other movements are equity-account postings in the period. Closing matches the balance sheet equity, including current earnings. Do not also post a closing journal that clears a prior period into this period; that would move last period's profit into this period's equity movement and reverse it in profit.";
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,7 +274,11 @@ pub async fn cash_flow(
                         SELECT 1 FROM control_accounts c
                         WHERE c.company_id = cash_account.company_id
                           AND c.account_id = cash_account.id
-                          AND c.role IN ('default_cash', 'default_bank')
+                          AND c.role IN ('default_cash', 'default_bank', 'transfer_clearing')
+                    ) OR EXISTS (
+                        SELECT 1 FROM bank_accounts registered
+                        WHERE registered.company_id = cash_account.company_id
+                          AND registered.ledger_account_id = cash_account.id
                     )
                 )
            )
@@ -281,7 +286,11 @@ pub async fn cash_flow(
                 a.is_cash_equivalent OR EXISTS (
                     SELECT 1 FROM control_accounts c
                     WHERE c.company_id = a.company_id AND c.account_id = a.id
-                      AND c.role IN ('default_cash', 'default_bank')
+                      AND c.role IN ('default_cash', 'default_bank', 'transfer_clearing')
+                ) OR EXISTS (
+                    SELECT 1 FROM bank_accounts registered
+                    WHERE registered.company_id = a.company_id
+                      AND registered.ledger_account_id = a.id
                 )
            )
            AND ($4::uuid[] IS NULL OR j.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND j.vertical_id IS NULL))
@@ -577,7 +586,10 @@ async fn cash_position(
                     a.is_cash_equivalent OR EXISTS (
                         SELECT 1 FROM control_accounts c
                         WHERE c.company_id = a.company_id AND c.account_id = a.id
-                          AND c.role IN ('default_cash', 'default_bank')
+                          AND c.role IN ('default_cash', 'default_bank', 'transfer_clearing')
+                    ) OR EXISTS (
+                        SELECT 1 FROM bank_accounts b
+                        WHERE b.company_id = a.company_id AND b.ledger_account_id = a.id
                     )
                 )
            )
@@ -594,7 +606,10 @@ async fn cash_position(
                     a.is_cash_equivalent OR EXISTS (
                         SELECT 1 FROM control_accounts c
                         WHERE c.company_id = a.company_id AND c.account_id = a.id
-                          AND c.role IN ('default_cash', 'default_bank')
+                          AND c.role IN ('default_cash', 'default_bank', 'transfer_clearing')
+                    ) OR EXISTS (
+                        SELECT 1 FROM bank_accounts b
+                        WHERE b.company_id = a.company_id AND b.ledger_account_id = a.id
                     )
                 )
            )

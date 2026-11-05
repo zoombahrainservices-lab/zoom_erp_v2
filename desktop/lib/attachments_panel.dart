@@ -1,11 +1,10 @@
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
+import 'local_files.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
@@ -180,19 +179,18 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
   }
 
   Future<PickedProof?> _pickFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png'],
-      withData: false,
-    );
-    final file = result?.files.single;
-    final path = file?.path;
-    if (file == null || path == null) {
+    try {
+      final picked = await pickAttachment();
+      if (picked == null) {
+        return null;
+      }
+      return PickedProof(name: picked.name, bytes: picked.bytes);
+    } on LocalFileException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
       return null;
     }
-    final bytes = await File(path).readAsBytes();
-    final name = path.split(RegExp(r'[\\/]')).last;
-    return PickedProof(name: name, bytes: bytes);
   }
 
   Future<void> _preview(Map<String, dynamic> row) async {
@@ -249,16 +247,13 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
         inline: false,
       );
       final name = row['file_name'] as String? ?? 'attachment';
-      final path = await FilePicker.platform.saveFile(fileName: name);
-      if (path == null) {
+      final saved = await saveChosenCopy(name, bytes);
+      if (saved == null || !mounted) {
         return;
       }
-      await File(path).writeAsBytes(bytes, flush: true);
-      if (mounted) {
-        setState(
-          () => _notice = 'Saved a copy. The original file was not changed.',
-        );
-      }
+      setState(
+        () => _notice = 'Saved a copy. The original file was not changed.',
+      );
     } on LedgerException catch (error) {
       if (mounted) {
         setState(() => _error = error.message);

@@ -370,4 +370,126 @@ void main() {
     expect(find.text('1400 Inventory'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('a supplier payment offers the bank and not receivables', (
+    tester,
+  ) async {
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/accounts')) {
+        return http.Response(
+          jsonEncode({
+            'accounts': [
+              {
+                'id': 'cash',
+                'code': '1000',
+                'name': 'Cash',
+                'account_type': 'asset',
+                'reporting_category': 'asset',
+                'active': true,
+                'is_cash_equivalent': true,
+              },
+              {
+                'id': 'ar',
+                'code': '1200',
+                'name': 'Accounts receivable',
+                'account_type': 'asset',
+                'reporting_category': 'asset',
+                'active': true,
+                'is_cash_equivalent': false,
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/control-accounts')) {
+        return http.Response(
+          jsonEncode({
+            'control_accounts': [
+              {'role': 'default_cash', 'account_id': 'cash'},
+              {'role': 'accounts_receivable', 'account_id': 'ar'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/bank-accounts')) {
+        return http.Response(
+          jsonEncode({
+            'accounts': [
+              {'ledger_account_id': 'cash', 'display_name': 'NBB'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/bills')) {
+        return http.Response(
+          jsonEncode({
+            'bills': [
+              {
+                'id': 'bill-1',
+                'document_number': 'BILL-6',
+                'state': 'posted',
+                'outstanding': '1200.000',
+                'organization_id': 'supplier-1',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/organizations')) {
+        return http.Response(
+          jsonEncode({
+            'organizations': [
+              {'id': 'supplier-1', 'name': 'bic', 'is_supplier': true},
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/tax-codes')) {
+        return http.Response(jsonEncode({'tax_codes': <Object>[]}), 200);
+      }
+      return http.Response(jsonEncode({}), 200);
+    });
+    await tester.binding.setSurfaceSize(const Size(1100, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PurchasesScreen(
+              ledger: LedgerApi(
+                client: client,
+                baseUri: Uri.parse('http://127.0.0.1:8080'),
+              ),
+              sales: SalesApi(
+                client: client,
+                baseUri: Uri.parse('http://127.0.0.1:8080'),
+              ),
+              token: 'token',
+              companyId: 'company',
+              role: 'company_administrator',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Payments'));
+    await tester.pumpAndSettle();
+    expect(find.text('NBB — 1000 Cash'), findsOneWidget);
+    expect(find.text('1200 Accounts receivable'), findsNothing);
+    expect(find.text('Settles'), findsNothing);
+    await tester.tap(find.text('No bill — this stays as an advance'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('BILL-6 still owes 1200.000').last);
+    await tester.pumpAndSettle();
+    final amount = tester.widget<TextField>(find.widgetWithText(TextField, 'Amount'));
+    expect(amount.controller?.text, '1200.000');
+    expect(tester.takeException(), isNull);
+  });
 }

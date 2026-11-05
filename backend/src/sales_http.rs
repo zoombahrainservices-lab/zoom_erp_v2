@@ -73,6 +73,10 @@ pub fn routes() -> Router<ApiState> {
             post(cancel_invoice),
         )
         .route(
+            "/companies/{company_id}/invoices/{invoice_id}/record-payment",
+            post(record_invoice_payment),
+        )
+        .route(
             "/companies/{company_id}/invoices/{invoice_id}/pdf",
             get(invoice_pdf),
         )
@@ -117,6 +121,14 @@ pub fn routes() -> Router<ApiState> {
         .route(
             "/companies/{company_id}/reports/receivables-reconciliation",
             get(reconciliation),
+        )
+        .route(
+            "/companies/{company_id}/reports/receivables-activity",
+            get(activity),
+        )
+        .route(
+            "/companies/{company_id}/reports/receivables-activity.csv",
+            get(activity_csv),
         )
 }
 
@@ -475,6 +487,37 @@ async fn cancel_invoice(
     ))
 }
 
+async fn record_invoice_payment(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, invoice_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<InvoicePaymentBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<sales::Receipt>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    writable(&state, &scope, DocumentKind::Invoice, invoice_id).await?;
+    Ok(Json(
+        sales::record_invoice_payment(
+            &state.pool,
+            company_id,
+            &account.token_hash,
+            invoice_id,
+            &body.idempotency_key,
+            &body.receipt_date,
+            body.cash_account_id,
+            &body.amount,
+            body.reference.as_deref().unwrap_or(""),
+            body.description.as_deref().unwrap_or(""),
+            body.organization_id,
+            body.allocations
+                .into_iter()
+                .map(AllocationBody::into_input)
+                .collect(),
+        )
+        .await?,
+    ))
+}
+
 async fn invoice_pdf(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
@@ -731,6 +774,93 @@ async fn reconciliation(
     Ok(Json(report))
 }
 
+async fn activity(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ActivityQuery>,
+) -> Result<axum::response::Response, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut page = sales::activity_page(
+        &state.pool,
+        company_id,
+        sales::ActivityFilter {
+            organization_id: query.organization_id,
+            document_type: query.document_type.as_deref(),
+            document_status: query.document_status.as_deref(),
+            settlement: query.settlement.as_deref(),
+            overdue: query.overdue,
+            from: query.from.as_deref(),
+            to: query.to.as_deref(),
+            view: query.view.as_deref().unwrap_or("recent"),
+            as_of: query.as_of.as_deref().unwrap_or(""),
+            query: query.q.as_deref(),
+            cursor: query.cursor.as_deref(),
+            limit: query.limit.unwrap_or(25),
+            vertical: &filter,
+        },
+    )
+    .await?;
+    page.scope = Some(label);
+    Ok(private_json(Json(page)))
+}
+
+async fn activity_csv(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ActivityQuery>,
+) -> Result<axum::response::Response, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let (filter, label) = scope.report_filter(View::parse(query.vertical.as_deref())?)?;
+    let mut page = sales::activity_page(
+        &state.pool,
+        company_id,
+        sales::ActivityFilter {
+            organization_id: query.organization_id,
+            document_type: query.document_type.as_deref(),
+            document_status: query.document_status.as_deref(),
+            settlement: query.settlement.as_deref(),
+            overdue: query.overdue,
+            from: query.from.as_deref(),
+            to: query.to.as_deref(),
+            view: query.view.as_deref().unwrap_or("recent"),
+            as_of: query.as_of.as_deref().unwrap_or(""),
+            query: query.q.as_deref(),
+            cursor: None,
+            limit: 10_000,
+            vertical: &filter,
+        },
+    )
+    .await?;
+    if page.next_cursor.is_some() {
+        return Err(export_too_large());
+    }
+    page.scope = Some(label.clone());
+    Ok(csv_response(
+        scoped_csv(&label, sales::activity_csv(&page)),
+        "receivables-activity.csv",
+    ))
+}
+
+fn private_json<T: serde::Serialize>(body: Json<T>) -> axum::response::Response {
+    (
+        [
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            ),
+            (
+                header::HeaderName::from_static("cdn-cache-control"),
+                HeaderValue::from_static("no-store"),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 async fn authorize(
     state: &ApiState,
     account: &crate::session::Account,
@@ -930,6 +1060,19 @@ struct ConvertBody {
 }
 
 #[derive(Deserialize)]
+struct InvoicePaymentBody {
+    idempotency_key: String,
+    receipt_date: String,
+    cash_account_id: Uuid,
+    amount: String,
+    reference: Option<String>,
+    description: Option<String>,
+    organization_id: Option<Uuid>,
+    #[serde(default)]
+    allocations: Vec<AllocationBody>,
+}
+
+#[derive(Deserialize)]
 struct ReceiptBody {
     idempotency_key: String,
     vertical_id: Option<Uuid>,
@@ -968,6 +1111,23 @@ struct ReverseBody {
 struct RangeQuery {
     from: Option<String>,
     to: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+    vertical: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    organization_id: Option<Uuid>,
+    document_type: Option<String>,
+    document_status: Option<String>,
+    settlement: Option<String>,
+    overdue: Option<bool>,
+    from: Option<String>,
+    to: Option<String>,
+    view: Option<String>,
+    as_of: Option<String>,
+    q: Option<String>,
     cursor: Option<String>,
     limit: Option<i64>,
     vertical: Option<String>,

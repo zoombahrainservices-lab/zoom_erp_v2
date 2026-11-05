@@ -267,6 +267,32 @@ class SalesApi {
     );
   }
 
+  Future<Map<String, dynamic>> activity(
+    String token,
+    String companyId,
+    Map<String, String> query,
+  ) {
+    final text = query.entries
+        .where((entry) => entry.value.isNotEmpty)
+        .map(
+          (entry) =>
+              '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(entry.value)}',
+        )
+        .join('&');
+    final path = text.isEmpty
+        ? 'companies/$companyId/reports/receivables-activity'
+        : 'companies/$companyId/reports/receivables-activity?$text';
+    return _json('GET', path, token);
+  }
+
+  Future<List<int>> download(String token, String path) async {
+    final response = await _send('GET', path, token);
+    if (response.statusCode == 200) {
+      return response.bodyBytes;
+    }
+    _reject(response, write: false);
+  }
+
   Future<Map<String, dynamic>> aging(
     String token,
     String companyId,

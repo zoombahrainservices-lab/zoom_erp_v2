@@ -252,6 +252,8 @@ pub fn source_kind(route: &str) -> Result<&'static str, LedgerError> {
         "supplier-bills" => Ok("supplier_bill"),
         "expenses" => Ok("direct_expense"),
         "supplier-payments" => Ok("supplier_payment"),
+        "bank-transfers" => Ok("bank_transfer"),
+        "cheques" => Ok("cheque"),
         _ => Err(LedgerError::NotFound),
     }
 }
@@ -1181,6 +1183,12 @@ async fn visible_parent(
         "supplier_payment" => {
             "SELECT vertical_id, group_numbering, organization_id, state FROM supplier_payments WHERE id = $1 AND company_id = $2"
         }
+        "bank_transfer" => {
+            "SELECT NULL::uuid, group_numbering, NULL::uuid, state FROM bank_transfers WHERE id = $1 AND company_id = $2"
+        }
+        "cheque" => {
+            "SELECT NULL::uuid, false, organization_id, 'posted' FROM cheques WHERE id = $1 AND company_id = $2"
+        }
         _ => return Err(LedgerError::NotFound),
     };
     let row = sqlx::query_as::<_, (Option<Uuid>, bool, Option<Uuid>, String)>(sql)
@@ -1190,7 +1198,10 @@ async fn visible_parent(
         .await
         .map_err(ledger::database)?
         .ok_or(LedgerError::NotFound)?;
-    if !matches!(row.3.as_str(), "draft" | "issued" | "posted" | "reversed") {
+    if !matches!(
+        row.3.as_str(),
+        "draft" | "issued" | "posted" | "reversed" | "in_transit" | "cleared"
+    ) {
         return Err(LedgerError::Validation(
             "attachment_document",
             "Save the draft, or open a posted document, before attaching a file. Cancelled documents cannot take a new file.",

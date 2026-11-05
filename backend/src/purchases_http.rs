@@ -91,13 +91,7 @@ async fn create_bill(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     let mut input = body.into_bill()?;
-    purchases::apply_bill_company(
-        &state.pool,
-        company_id,
-        &account.token_hash,
-        &mut input,
-    )
-    .await?;
+    purchases::apply_bill_company(&state.pool, company_id, &account.token_hash, &mut input).await?;
     scope
         .require_writable(&state.pool, input.vertical_id)
         .await?;

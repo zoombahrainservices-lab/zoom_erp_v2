@@ -1,6 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
+
+import 'operation_storage.dart';
+import 'operation_storage_factory.dart';
 
 /// One logical save or post. The key stays until the outcome is known.
 class OperationAttempt {
@@ -97,21 +99,22 @@ String newOperationKey() {
 
 /// Local identifiers only. Tokens and request bodies are not stored.
 class OperationStore {
-  OperationStore({this._directory});
+  OperationStore({OperationStorage? storage})
+    : _storage = storage ?? createOperationStorage();
 
-  final Directory? _directory;
+  final OperationStorage _storage;
   List<OperationAttempt> _records = [];
   var _loaded = false;
 
   Future<void> load() async {
-    final file = _file();
-    if (!file.existsSync()) {
+    final text = await _storage.readText();
+    if (text == null) {
       _records = [];
       _loaded = true;
       return;
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = jsonDecode(text);
       if (decoded is List) {
         _records = [
           for (final item in decoded)
@@ -128,7 +131,9 @@ class OperationStore {
   List<OperationAttempt> pending(String companyId) {
     return [
       for (final record in _records)
-        if (record.companyId == companyId && record.uncertain && record.key != null)
+        if (record.companyId == companyId &&
+            record.uncertain &&
+            record.key != null)
           record,
     ];
   }
@@ -139,7 +144,8 @@ class OperationStore {
     }
     _records.removeWhere(
       (record) =>
-          record.companyId == attempt.companyId && record.action == attempt.action,
+          record.companyId == attempt.companyId &&
+          record.action == attempt.action,
     );
     if (attempt.key != null) {
       _records.add(attempt);
@@ -158,19 +164,9 @@ class OperationStore {
   }
 
   Future<void> _write() async {
-    final file = _file();
-    await file.parent.create(recursive: true);
-    final payload = jsonEncode([for (final record in _records) record.toJson()]);
-    await file.writeAsString(payload, flush: true);
-  }
-
-  File _file() {
-    final directory = _directory ??
-        Directory(
-          Platform.environment.containsKey('FLUTTER_TEST')
-              ? '${Directory.systemTemp.path}\\zoom-accounting-operation-test'
-              : '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}\\ZoomAccounting',
-        );
-    return File('${directory.path}\\operation-recovery.json');
+    final payload = jsonEncode([
+      for (final record in _records) record.toJson(),
+    ]);
+    await _storage.writeText(payload);
   }
 }

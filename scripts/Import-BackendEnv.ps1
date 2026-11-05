@@ -20,7 +20,9 @@ function Import-ZoomBackendEnv {
         'SESSION_MAC_KEY',
         'ATTACHMENT_DIR',
         'ATTACHMENT_MAX_BYTES',
-        'ATTACHMENT_UPLOAD_CONCURRENCY'
+        'ATTACHMENT_UPLOAD_CONCURRENCY',
+        'CORS_ALLOWED_ORIGINS',
+        'DEMO_ENVIRONMENT'
     )
 
     foreach ($name in @(

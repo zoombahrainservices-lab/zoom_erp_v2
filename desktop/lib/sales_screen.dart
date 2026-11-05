@@ -1,12 +1,11 @@
-import 'dart:io';
 import 'dart:math';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'attachments_panel.dart';
+import 'banking_api.dart';
 import 'connection_screen.dart';
 import 'corrections_screen.dart';
 import 'date_fields.dart';
@@ -14,13 +13,14 @@ import 'field_error.dart';
 import 'invoice_stamps.dart';
 import 'invoice_word.dart';
 import 'ledger_api.dart';
+import 'local_files.dart';
 import 'ledger_page.dart';
 import 'zoom_design.dart';
 import 'logo_png.dart';
 import 'money.dart';
 import 'party_prompt.dart';
 import 'quotation_pdf.dart';
-import 'report_excel.dart';
+import 'sales_activity_panel.dart';
 import 'sales_api.dart';
 import 'sales_math.dart';
 import 'tax_invoice_docx.dart';
@@ -101,13 +101,12 @@ class _SalesScreenState extends State<SalesScreen> {
   final List<_LineDraft> _lines = [_LineDraft()];
   List<Map<String, dynamic>> _customers = const [];
   List<LedgerAccount> _accounts = const [];
+  Map<String, String> _bankLabels = const {};
   List<Map<String, dynamic>> _taxCodes = const [];
   List<Map<String, dynamic>> _contacts = const [];
   List<Map<String, dynamic>> _invoices = const [];
   List<Map<String, dynamic>> _quotations = const [];
   List<Map<String, dynamic>> _receipts = const [];
-  Map<String, dynamic>? _statement;
-  Map<String, dynamic>? _aging;
   Map<String, dynamic>? _open;
   String _area = 'invoices';
   String? _customerId;
@@ -116,9 +115,6 @@ class _SalesScreenState extends State<SalesScreen> {
   String? _receivableAccountId;
   String? _allocateInvoiceId;
   String? _revenueAccountId;
-  String _taxTreatment = 'out_of_scope';
-  String? _outputAccountId;
-  String? _inputAccountId;
   String? _error;
   final _invoiceErrors = <String, String>{};
   String? _notice;
@@ -127,12 +123,13 @@ class _SalesScreenState extends State<SalesScreen> {
   bool _busy = false;
   bool _loaded = false;
   bool _editing = false;
-  bool _showTax = false;
   bool _launchHandled = false;
   var _customerMenuEpoch = 0;
   int _paymentDays = 30;
   String _verticalId = 'group';
   String _stampId = 'template';
+  String? _correctionInvoiceId;
+  String? _statementCustomerId;
 
   bool get _canWrite =>
       widget.role == 'company_administrator' || widget.role == 'accountant';
@@ -231,6 +228,7 @@ class _SalesScreenState extends State<SalesScreen> {
         _loaded = true;
         _busy = false;
       });
+      _loadBankLabels();
       if (widget.openEditor && !_launchHandled) {
         _launchHandled = true;
         _area = widget.initialArea;
@@ -427,6 +425,7 @@ class _SalesScreenState extends State<SalesScreen> {
       );
     }
     _accounts = accounts.where((account) => account.active).toList();
+    _loadBankLabels();
     return match.id;
   }
 
@@ -710,7 +709,68 @@ class _SalesScreenState extends State<SalesScreen> {
     }
   }
 
-  Future<void> _savePdf(String collection, String id, String filename) async {
+  Future<void> _openActivityDocument(
+    String area,
+    String id,
+    String? customerId,
+  ) async {
+    if (area == 'corrections') {
+      setState(() {
+        _correctionInvoiceId = id;
+        _area = 'corrections';
+        _open = null;
+        _editing = false;
+        _notice =
+            'Nothing is posted until you save the correction.';
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final document = await widget.sales.document(
+        widget.token,
+        widget.companyId,
+        area,
+        id,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _open = document;
+        _editing = false;
+        _busy = false;
+        if (customerId != null && customerId.isNotEmpty) {
+          _statementCustomerId = customerId;
+        }
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _openLinked(String area, String id) async {
+    await _openActivityDocument(area, id, null);
+    if (mounted && area == 'receipts') {
+      setState(() => _area = 'receipts');
+    }
+  }
+
+  Future<void> _printServerPdf(
+    String collection,
+    String id,
+    String filename, {
+    required bool print,
+  }) async {
     setState(() {
       _busy = true;
       _error = null;
@@ -722,19 +782,15 @@ class _SalesScreenState extends State<SalesScreen> {
         collection,
         id,
       );
-      final home =
-          Platform.environment['USERPROFILE'] ?? Directory.systemTemp.path;
-      final downloads = Directory('$home\\Downloads');
-      final folder = downloads.existsSync() ? downloads : Directory.systemTemp;
-      final file = File('${folder.path}\\$filename');
-      await file.writeAsBytes(bytes, flush: true);
+      final saved = print
+          ? await openForPrint(filename, bytes)
+          : await saveToDownloads(filename, bytes);
       if (!mounted) {
         return;
       }
       setState(() {
         _busy = false;
-        _error = null;
-        _notice = 'Saved ${file.path}';
+        _notice = saved;
       });
     } on LedgerException catch (error) {
       if (!mounted) {
@@ -744,113 +800,7 @@ class _SalesScreenState extends State<SalesScreen> {
         _busy = false;
         _error = error.message;
       });
-    }
-  }
-
-  Future<void> _showStatement() async {
-    if (_customerId == null) {
-      setState(() => _error = 'Choose a customer.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final statement = await widget.sales.statement(
-        widget.token,
-        widget.companyId,
-        _customerId!,
-        _from.text.trim(),
-        _to.text.trim(),
-      );
-      final aging = await widget.sales.aging(
-        widget.token,
-        widget.companyId,
-        _asOf.text.trim(),
-        organizationId: _customerId,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _statement = statement;
-        _aging = aging;
-        _busy = false;
-      });
-    } on LedgerException catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _busy = false;
-        _statement = null;
-        _aging = null;
-        _error = error.message;
-      });
-    }
-  }
-
-  Future<void> _downloadStatement() async {
-    final statement = _statement;
-    if (statement == null || _busy) {
-      return;
-    }
-    final party = '${statement['customer_name'] ?? ''}'.trim();
-    final from = '${statement['from'] ?? _from.text.trim()}';
-    final to = '${statement['to'] ?? _to.text.trim()}';
-    try {
-      final path = await saveWorkbookDownload(
-        'customer-statement-${workbookFilePart(party)}-$from-to-$to.xlsx',
-        buildPartyStatementXlsx(
-          title: 'Customer statement',
-          companyName: widget.companyName,
-          partyLabel: 'Customer',
-          partyName: party,
-          from: from,
-          to: to,
-          opening: '${statement['opening_balance'] ?? ''}',
-          closing: '${statement['closing_balance'] ?? ''}',
-          lines: statement['lines'] as List<dynamic>? ?? const [],
-          balanceKey: 'running_balance',
-          aging: _aging,
-          unallocatedLabel: 'Unallocated receipts',
-        ),
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() => _notice = 'Saved $path');
-    } catch (_) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = 'The statement could not be saved.');
-    }
-  }
-
-  Future<void> _createTaxCode() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.sales.createTaxCode(widget.token, widget.companyId, {
-        'code': _taxCode.text.trim(),
-        'name': _taxName.text.trim(),
-        'treatment': _taxTreatment,
-        'rate': _taxTreatment == 'standard' ? '10.000' : '0.000',
-        'output_account_id': _taxTreatment == 'standard'
-            ? _outputAccountId
-            : null,
-        'input_account_id': _taxTreatment == 'standard'
-            ? _inputAccountId
-            : null,
-      });
-      _taxCode.clear();
-      _taxName.clear();
-      await _load();
-    } on LedgerException catch (error) {
+    } on LocalFileException catch (error) {
       if (!mounted) {
         return;
       }
@@ -924,8 +874,6 @@ class _SalesScreenState extends State<SalesScreen> {
                   };
                   _editing = false;
                   _open = null;
-                  _statement = null;
-                  _aging = null;
                 }),
         ),
         const SizedBox(height: 12),
@@ -947,12 +895,38 @@ class _SalesScreenState extends State<SalesScreen> {
                 )
         else if (_area == 'corrections')
           CorrectionsScreen(
+            key: ValueKey('corrections-$_correctionInvoiceId'),
             ledger: widget.ledger,
             sales: widget.sales,
             token: widget.token,
             companyId: widget.companyId,
             customer: true,
             canWrite: _canWrite,
+            initialSourceId: _correctionInvoiceId,
+          )
+        else if (_area == 'statement')
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Visibility(
+                visible: _open == null,
+                maintainState: true,
+                maintainAnimation: true,
+                child: SalesActivityPanel(
+                  sales: widget.sales,
+                  ledger: widget.ledger,
+                  token: widget.token,
+                  companyId: widget.companyId,
+                  companyName: widget.companyName,
+                  customers: _customers,
+                  canWrite: _canWrite,
+                  active: _open == null,
+                  initialCustomerId: _statementCustomerId,
+                  onOpen: _openActivityDocument,
+                ),
+              ),
+              if (_open != null) _detail(),
+            ],
           )
         else if (_editing)
           _area == 'invoices'
@@ -978,10 +952,7 @@ class _SalesScreenState extends State<SalesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_area == 'statement')
-          _statementForm()
-        else ...[
-          if (_canWrite)
+        if (_canWrite)
             FilledButton(
               onPressed: _busy ? null : _startDocument,
               style: ledgerButtonStyle(),
@@ -999,183 +970,6 @@ class _SalesScreenState extends State<SalesScreen> {
             )
           else
             for (final row in rows) _documentTile(row),
-        ],
-        if (_canManage) ...[
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed: _busy
-                  ? null
-                  : () => setState(() => _showTax = !_showTax),
-              style: statementOutlineStyle(),
-              child: Text(_showTax ? 'Close tax codes' : 'Tax codes'),
-            ),
-          ),
-        ],
-        if (_canManage && _showTax) ...[
-          const SizedBox(height: 8),
-          const Text(
-            'Every invoice line needs a tax code. Blank is not allowed.',
-          ),
-          TextField(
-            controller: _taxCode,
-            decoration: const InputDecoration(labelText: 'Tax code'),
-          ),
-          TextField(
-            controller: _taxName,
-            decoration: const InputDecoration(labelText: 'Tax name'),
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: _taxTreatment,
-            decoration: const InputDecoration(labelText: 'Treatment'),
-            items: const [
-              DropdownMenuItem(value: 'standard', child: Text('Standard 10%')),
-              DropdownMenuItem(value: 'zero_rated', child: Text('Zero-rated')),
-              DropdownMenuItem(value: 'exempt', child: Text('Exempt')),
-              DropdownMenuItem(
-                value: 'out_of_scope',
-                child: Text('Out of scope'),
-              ),
-            ],
-            onChanged: (value) =>
-                setState(() => _taxTreatment = value ?? 'out_of_scope'),
-          ),
-          if (_taxTreatment == 'standard') ...[
-            _accountMenu(
-              'Output VAT account',
-              _outputAccountId,
-              'liability',
-              (value) => _outputAccountId = value,
-            ),
-            _accountMenu(
-              'Input VAT account',
-              _inputAccountId,
-              'asset',
-              (value) => _inputAccountId = value,
-            ),
-          ],
-          FilledButton(
-            onPressed: _busy ? null : _createTaxCode,
-            style: ledgerButtonStyle(),
-            child: const Text('Save tax code'),
-          ),
-          for (final code in _taxCodes)
-            Text('${code['code']}  ${code['treatment']}  ${code['rate']}'),
-        ],
-        if (_area == 'statement') _statementResults(),
-      ],
-    );
-  }
-
-  Widget _statementForm() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _customerMenu(outlined: true, canAdd: false),
-        const SizedBox(height: 12),
-        AccountingDateField(controller: _from, label: 'From'),
-        const SizedBox(height: 12),
-        AccountingDateField(controller: _to, label: 'To'),
-        const SizedBox(height: 12),
-        AccountingDateField(controller: _asOf, label: 'Aging date'),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            FilledButton(
-              onPressed: _busy ? null : _showStatement,
-              style: statementActionStyle(),
-              child: const Text('Show statement and aging'),
-            ),
-            OutlinedButton(
-              key: const Key('sales-statement-excel'),
-              onPressed: _busy || _statement == null
-                  ? null
-                  : _downloadStatement,
-              style: statementOutlineStyle(),
-              child: const Text('Download Excel'),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _statementResults() {
-    final statement = _statement;
-    final aging = _aging;
-    if (statement == null && aging == null) {
-      return const SizedBox.shrink();
-    }
-    final lines = statement == null ? const <Map<String, dynamic>>[] : _rows(statement['lines']);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (statement != null) ...[
-          const SizedBox(height: 16),
-          ZoomRecordCard(
-            title: 'Statement',
-            detail:
-                'Opening ${statement['opening_balance']}    Closing ${statement['closing_balance']}',
-            children: [
-              ZoomTable(
-                headers: const [
-                  'Date',
-                  'Kind',
-                  'Number',
-                  'Debit',
-                  'Credit',
-                  'Balance',
-                ],
-                amountFrom: 3,
-                empty: 'No lines in this period.',
-                rows: [
-                  for (final line in lines)
-                    [
-                      '${line['line_date'] ?? ''}',
-                      '${line['kind'] ?? ''}',
-                      '${line['document_number'] ?? ''}',
-                      '${line['debit'] ?? ''}',
-                      '${line['credit'] ?? ''}',
-                      '${line['running_balance'] ?? ''}',
-                    ],
-                ],
-              ),
-              if ('${statement['opening_subledger_note'] ?? ''}'.trim().isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  '${statement['opening_subledger_note']}',
-                  style: ZoomType.muted,
-                ),
-              ],
-            ],
-          ),
-        ],
-        if (aging != null) ...[
-          const SizedBox(height: 12),
-          ZoomRecordCard(
-            title: 'Aging',
-            detail: 'Outstanding ${aging['outstanding_total']}',
-            children: [
-              ZoomTable(
-                headers: const ['Current', '1-30', '31-60', '61-90', 'Over 90'],
-                amountFrom: 0,
-                rows: [
-                  [
-                    '${aging['current']}',
-                    '${aging['days_1_30']}',
-                    '${aging['days_31_60']}',
-                    '${aging['days_61_90']}',
-                    '${aging['days_over_90']}',
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ],
       ],
     );
   }
@@ -1190,8 +984,12 @@ class _SalesScreenState extends State<SalesScreen> {
       subtitle: Text(
         [
           '${row['total'] ?? row['amount'] ?? ''}',
-          if (outstanding.isNotEmpty) 'open $outstanding',
-          '${row['settlement'] ?? row['state'] ?? ''}',
+          if (_area == 'receipts')
+            'unallocated ${row['unallocated_amount'] ?? ''}'
+          else if (outstanding.isNotEmpty)
+            'outstanding $outstanding',
+          settlementLabel('${row['settlement'] ?? row['state'] ?? ''}'),
+          if (row['overdue'] == true) 'Overdue',
         ].join('  '),
       ),
       trailing: canPay
@@ -1237,19 +1035,18 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   Future<PickedProof?> _pickProof() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png'],
-      withData: false,
-    );
-    final file = result?.files.single;
-    final path = file?.path;
-    if (file == null || path == null) {
+    try {
+      final picked = await pickAttachment();
+      if (picked == null) {
+        return null;
+      }
+      return PickedProof(name: picked.name, bytes: picked.bytes);
+    } on LocalFileException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
       return null;
     }
-    final bytes = await File(path).readAsBytes();
-    final name = path.split(RegExp(r'[\\/]')).last;
-    return PickedProof(name: name, bytes: bytes);
   }
 
   Future<void> _markPaid(Map<String, dynamic> row) async {
@@ -1263,7 +1060,8 @@ class _SalesScreenState extends State<SalesScreen> {
     );
     final accounts = [
       for (final account in _accounts)
-        if (account.accountType == 'asset' && account.id != _receivableAccountId)
+        if (account.accountType == 'asset' &&
+            account.id != _receivableAccountId)
           account,
     ];
     var cashId = accounts.any((account) => account.id == _cashAccountId)
@@ -1273,54 +1071,74 @@ class _SalesScreenState extends State<SalesScreen> {
         : null;
     PickedProof? proof;
     String? problem;
+    var confirmWithoutFile = false;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setLocal) {
-            return AlertDialog(
-              title: const Text('Mark as paid'),
-              content: SizedBox(
-                width: 440,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+            final fields = confirmWithoutFile
+                ? <Widget>[
+                    Text(
+                      'You have not selected a receipt file.',
+                      style: ZoomType.body,
+                    ),
+                    const SizedBox(height: ZoomSpace.field),
+                    Text(
+                      'Are you sure you want to mark this invoice as paid?',
+                      style: ZoomType.body,
+                    ),
+                  ]
+                : <Widget>[
                     Text(
                       '${row['document_number'] ?? ''}  ${row['customer_name'] ?? ''}',
+                      style: ZoomType.body,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: ZoomSpace.chip),
                     const Text(
                       'The receipt uses this invoice’s company. No other company is required.',
+                      style: ZoomType.muted,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: ZoomSpace.field),
+                    const Text('Amount', style: ZoomType.tableHeader),
+                    const SizedBox(height: ZoomSpace.chip),
                     TextField(
                       controller: amount,
-                      decoration: const InputDecoration(labelText: 'Amount'),
+                      style: ZoomType.body,
+                      decoration: _plainFieldDecoration(),
                     ),
+                    const SizedBox(height: ZoomSpace.field),
+                    const Text(
+                      'Cash or bank account',
+                      style: ZoomType.tableHeader,
+                    ),
+                    const SizedBox(height: ZoomSpace.chip),
                     if (accounts.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 12),
-                        child: Text('No cash or bank account yet.'),
+                      const Text(
+                        'No cash or bank account yet.',
+                        style: ZoomType.body,
                       )
                     else
                       DropdownButtonFormField<String>(
                         initialValue: cashId,
                         isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Cash or bank account',
-                        ),
+                        style: ZoomType.body,
+                        decoration: _plainFieldDecoration(),
                         items: [
                           for (final account in accounts)
                             DropdownMenuItem(
                               value: account.id,
-                              child: Text('${account.code} ${account.name}'),
+                              child: Text(
+                                '${account.code} ${account.name}',
+                                style: ZoomType.body,
+                              ),
                             ),
                         ],
                         onChanged: (value) => setLocal(() => cashId = value),
                       ),
-                    const SizedBox(height: 12),
-                    OutlinedButton(
+                    const SizedBox(height: ZoomSpace.field),
+                    ZoomOutlineButton(
+                      label: proof == null ? 'Attach file' : proof!.name,
                       onPressed: () async {
                         final picked = await _pickProof();
                         if (picked == null) {
@@ -1331,45 +1149,80 @@ class _SalesScreenState extends State<SalesScreen> {
                           problem = null;
                         });
                       },
-                      child: Text(
-                        proof == null ? 'Attach file' : proof!.name,
-                      ),
                     ),
                     if (problem != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        problem!,
-                        style: const TextStyle(color: Color(0xFF8A2B2B)),
+                      const SizedBox(height: ZoomSpace.chip),
+                      FieldErrorText(problem),
+                    ],
+                  ];
+            return Dialog(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Padding(
+                  padding: const EdgeInsets.all(ZoomSpace.page),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text('Mark as paid', style: ZoomType.pageTitle),
+                      const SizedBox(height: ZoomSpace.field),
+                      ...fields,
+                      const SizedBox(height: ZoomSpace.section),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: confirmWithoutFile
+                            ? [
+                                ZoomQuietButton(
+                                  label: 'Go back',
+                                  onPressed: () => setLocal(
+                                    () => confirmWithoutFile = false,
+                                  ),
+                                ),
+                                const SizedBox(width: ZoomSpace.button),
+                                ZoomPrimaryButton(
+                                  label: 'Mark as paid',
+                                  onPressed: () => Navigator.pop(context, true),
+                                ),
+                              ]
+                            : [
+                                ZoomQuietButton(
+                                  label: 'Cancel',
+                                  onPressed: () =>
+                                      Navigator.pop(context, false),
+                                ),
+                                const SizedBox(width: ZoomSpace.button),
+                                ZoomPrimaryButton(
+                                  label: 'Mark as paid',
+                                  onPressed: () {
+                                    if (amount.text.trim().isEmpty) {
+                                      setLocal(
+                                        () => problem = 'Enter the amount.',
+                                      );
+                                      return;
+                                    }
+                                    if (cashId == null) {
+                                      setLocal(
+                                        () => problem =
+                                            'Choose the cash or bank account.',
+                                      );
+                                      return;
+                                    }
+                                    if (proof == null) {
+                                      setLocal(() {
+                                        problem = null;
+                                        confirmWithoutFile = true;
+                                      });
+                                      return;
+                                    }
+                                    Navigator.pop(context, true);
+                                  },
+                                ),
+                              ],
                       ),
                     ],
-                  ],
+                  ),
                 ),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    if (amount.text.trim().isEmpty) {
-                      setLocal(() => problem = 'Enter the amount.');
-                      return;
-                    }
-                    if (cashId == null) {
-                      setLocal(() => problem = 'Choose the cash or bank account.');
-                      return;
-                    }
-                    if (proof == null) {
-                      setLocal(() => problem = 'Attach the payment file.');
-                      return;
-                    }
-                    Navigator.pop(context, true);
-                  },
-                  style: ledgerButtonStyle(),
-                  child: const Text('Mark as paid'),
-                ),
-              ],
             );
           },
         );
@@ -1383,7 +1236,7 @@ class _SalesScreenState extends State<SalesScreen> {
     final accountId = cashId;
     final file = proof;
     amount.dispose();
-    if (accountId == null || file == null) {
+    if (accountId == null) {
       return;
     }
     setState(() {
@@ -1392,44 +1245,57 @@ class _SalesScreenState extends State<SalesScreen> {
       _notice = null;
     });
     try {
-      final saved = await widget.sales.uploadAttachment(
-        widget.token,
-        widget.companyId,
-        sourceKind: 'customer-invoices',
-        sourceId: invoiceId,
-        fileName: file.name,
-        bytes: file.bytes,
-        contentType: _proofType(file.name),
-        category: 'payment_proof',
-        description: 'Payment proof',
-      );
-      final attachmentId = saved['id'] as String?;
-      if (attachmentId == null) {
-        throw const LedgerException('The payment file was not saved.');
+      final payload = <String, Object?>{
+        'idempotency_key': _newKey(),
+        'receipt_date': dateToApi(DateTime.now()),
+        'cash_account_id': accountId,
+        'amount': paidAmount,
+        'reference': '',
+        'description': 'Payment recorded from the invoice',
+        if (row['organization_id'] != null)
+          'organization_id': row['organization_id'],
+        'allocations': [
+          {'invoice_id': invoiceId, 'amount': paidAmount},
+        ],
+      };
+      final Map<String, dynamic> recorded;
+      if (file == null) {
+        recorded = await widget.sales.command(
+          widget.token,
+          widget.companyId,
+          'invoices/$invoiceId/record-payment',
+          payload,
+        );
+      } else {
+        final saved = await widget.sales.uploadAttachment(
+          widget.token,
+          widget.companyId,
+          sourceKind: 'customer-invoices',
+          sourceId: invoiceId,
+          fileName: file.name,
+          bytes: file.bytes,
+          contentType: _proofType(file.name),
+          category: 'payment_proof',
+          description: 'Payment proof',
+        );
+        final attachmentId = saved['id'] as String?;
+        if (attachmentId == null) {
+          throw const LedgerException('The payment file was not saved.');
+        }
+        recorded = await widget.sales.command(
+          widget.token,
+          widget.companyId,
+          'attachments/$attachmentId/record-payment',
+          payload,
+        );
       }
-      final recorded = await widget.sales.command(
-        widget.token,
-        widget.companyId,
-        'attachments/$attachmentId/record-payment',
-        {
-          'idempotency_key': _newKey(),
-          'receipt_date': dateToApi(DateTime.now()),
-          'cash_account_id': accountId,
-          'amount': paidAmount,
-          'reference': '',
-          'description': 'Payment recorded from the invoice',
-          if (row['organization_id'] != null)
-            'organization_id': row['organization_id'],
-          'allocations': [
-            {'invoice_id': invoiceId, 'amount': paidAmount},
-          ],
-        },
-      );
       if (!mounted) {
         return;
       }
-      final receipt = recorded['receipt'];
-      final number = receipt is Map ? receipt['document_number'] ?? '' : '';
+      final receipt = recorded['receipt'] is Map
+          ? recorded['receipt'] as Map
+          : recorded;
+      final number = receipt['document_number'] ?? '';
       setState(() {
         _busy = false;
         _notice = 'Invoice marked as paid. Receipt $number.';
@@ -1460,7 +1326,8 @@ class _SalesScreenState extends State<SalesScreen> {
 
   Widget _invoiceEditor() {
     final customer = _selectedCustomer();
-    final number = _open?['document_number'] as String? ??
+    final number =
+        _open?['document_number'] as String? ??
         'Assigned automatically when issued.';
     final issued = _open?['state'] == 'issued';
     final totals = _invoiceTotals();
@@ -1683,7 +1550,8 @@ class _SalesScreenState extends State<SalesScreen> {
 
   Widget _quotationEditor() {
     final customer = _selectedCustomer();
-    final number = _open?['document_number'] as String? ??
+    final number =
+        _open?['document_number'] as String? ??
         'Assigned automatically when issued.';
     final locked = _open != null && _open!['state'] != 'draft';
     final totals = _invoiceTotals();
@@ -1968,6 +1836,25 @@ class _SalesScreenState extends State<SalesScreen> {
           ],
         ),
       ],
+    );
+  }
+
+  InputDecoration _plainFieldDecoration() {
+    return const InputDecoration(
+      isDense: true,
+      filled: true,
+      fillColor: ZoomColors.surface,
+      floatingLabelBehavior: FloatingLabelBehavior.never,
+      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      border: OutlineInputBorder(
+        borderSide: BorderSide(color: ZoomColors.line),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: ZoomColors.line),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: ZoomColors.action, width: 1.5),
+      ),
     );
   }
 
@@ -2496,19 +2383,13 @@ class _SalesScreenState extends State<SalesScreen> {
       _error = null;
     });
     try {
-      final home =
-          Platform.environment['USERPROFILE'] ?? Directory.systemTemp.path;
-      final downloads = Directory('$home\\Downloads');
-      final folder = downloads.existsSync() ? downloads : Directory.systemTemp;
-      final safe = filename.replaceAll(RegExp(r'[<>:"/\\|?*]'), '-');
-      final file = File('${folder.path}\\$safe');
-      await file.writeAsBytes(bytes, flush: true);
+      final saved = await saveToDownloads(filename, bytes);
       if (!mounted) {
         return;
       }
       setState(() {
         _busy = false;
-        _notice = 'Saved ${file.path}';
+        _notice = saved;
       });
     } catch (_) {
       if (!mounted) {
@@ -2632,7 +2513,8 @@ class _SalesScreenState extends State<SalesScreen> {
             'asset',
             (value) => _cashAccountId = value,
             excludeId: _receivableAccountId,
-            helper: 'This is the account the money went into. Accounts receivable, usually 1200, is credited automatically and is not listed here.',
+            moneyOnly: true,
+            helper: 'This is the bank or cash account the money went into. Accounts receivable is not listed.',
           ),
         ),
         _fieldGap(
@@ -2741,7 +2623,8 @@ class _SalesScreenState extends State<SalesScreen> {
 
   Widget _detail() {
     final document = _open!;
-    final number = document['document_number'] as String? ??
+    final number =
+        document['document_number'] as String? ??
         'Assigned automatically when issued.';
     final taxable = _rows(document['lines'])
         .any((line) => line['tax_treatment'] != 'out_of_scope');
@@ -2764,8 +2647,14 @@ class _SalesScreenState extends State<SalesScreen> {
         Text('$number  ${document['customer_name'] ?? ''}'),
         Text('Total ${document['total'] ?? document['amount'] ?? ''}'),
         Text(
-          'Outstanding ${document['outstanding'] ?? document['unallocated_amount'] ?? ''}',
+          _area == 'receipts'
+              ? 'Unallocated ${document['unallocated_amount'] ?? ''}'
+              : 'Outstanding ${document['outstanding'] ?? ''} · ${settlementLabel('${document['settlement'] ?? document['state'] ?? ''}')}${document['overdue'] == true ? ' · Overdue' : ''}',
         ),
+        if (_area == 'invoices')
+          Text(
+            'Receipts ${document['allocated_receipts'] ?? '0.000'} · credits ${document['applied_credits'] ?? '0.000'}',
+          ),
         if (_area == 'invoices' || _area == 'receipts')
           AttachmentsPanel(
             sales: widget.sales,
@@ -2795,17 +2684,32 @@ class _SalesScreenState extends State<SalesScreen> {
           onPressed: _busy
               ? null
               : () {
-                  if (_area == 'invoices') {
+                  if (_area == 'invoices' && document['state'] == 'draft') {
                     _writeTaxInvoice(_savedInvoice(document), pdf: true);
                   } else if (_area == 'quotations') {
                     _writeQuotation(_savedQuotation(document));
                   } else {
-                    _savePdf(_area, id, '$number.pdf');
+                    _printServerPdf(_area, id, '$number.pdf', print: false);
                   }
                 },
           style: ledgerButtonStyle(),
-          child: const Text('Download PDF'),
+          child: Text(
+            _area == 'invoices' && document['state'] == 'draft'
+                ? 'Download draft PDF'
+                : 'Download PDF',
+          ),
         ),
+        if (_area == 'invoices' || _area == 'receipts')
+          OutlinedButton(
+            onPressed: _busy
+                ? null
+                : () => _printServerPdf(_area, id, '$number.pdf', print: true),
+            child: Text(
+              _area == 'invoices' && document['state'] == 'draft'
+                  ? 'Print draft'
+                  : 'Print',
+            ),
+          ),
         if (_area == 'invoices')
           OutlinedButton(
             onPressed: _busy
@@ -2813,6 +2717,71 @@ class _SalesScreenState extends State<SalesScreen> {
                 : () => _writeTaxInvoice(_savedInvoice(document), pdf: false),
             child: const Text('Download Word'),
           ),
+        if (_canWrite &&
+            _area == 'invoices' &&
+            document['state'] == 'issued' &&
+            _stillOpen('${document['outstanding'] ?? ''}'.trim()))
+          FilledButton(
+            onPressed: _busy ? null : () => _markPaid(document),
+            style: ledgerButtonStyle(),
+            child: const Text('Record payment'),
+          ),
+        if (_canWrite && document['state'] == 'issued' && _area == 'invoices')
+          PopupMenuButton<String>(
+            onSelected: (value) {
+              if (value == 'statement') {
+                setState(() {
+                  _statementCustomerId = document['organization_id'] as String?;
+                  _area = 'statement';
+                  _open = null;
+                });
+              } else if (value == 'correct') {
+                setState(() {
+                  _correctionInvoiceId = id;
+                  _area = 'corrections';
+                  _open = null;
+                  _notice =
+                      'The invoice is selected for a credit or extra charge. Nothing is posted until you save the correction.';
+                });
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'statement',
+                child: Text('Open customer statement'),
+              ),
+              PopupMenuItem(
+                value: 'correct',
+                child: Text('Correct invoice'),
+              ),
+            ],
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('More actions'),
+            ),
+          ),
+        if (_area == 'invoices')
+          for (final linked in _rows(document['linked_receipts']))
+            TextButton(
+              onPressed: () => _openLinked('receipts', '${linked['id']}'),
+              child: Text(
+                'Receipt ${linked['document_number']} ${linked['amount']}',
+              ),
+            ),
+        if (_area == 'invoices')
+          for (final linked in _rows(document['linked_corrections']))
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _correctionInvoiceId = id;
+                  _area = 'corrections';
+                  _open = null;
+                });
+              },
+              child: Text(
+                '${linked['document_type']} ${linked['document_number']} ${linked['amount']} ${linked['state']}',
+              ),
+            ),
         if (_canWrite &&
             document['state'] == 'draft' &&
             _area != 'receipts') ...[
@@ -3187,6 +3156,29 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
+  Future<void> _loadBankLabels() async {
+    try {
+      final labels = await BankingApi(
+        client: widget.ledger.client,
+        baseUri: widget.ledger.baseUri,
+        scope: widget.ledger.scope,
+      ).ledgerLabels(widget.token, widget.companyId);
+      if (mounted) {
+        setState(() => _bankLabels = labels);
+      }
+    } on LedgerException {
+      // The receipt still posts to the selected ledger account.
+    }
+  }
+
+  String _cashLabel(LedgerAccount account) {
+    final bank = _bankLabels[account.id];
+    if (bank == null) {
+      return '${account.code} ${account.name}';
+    }
+    return '$bank — ${account.code} ${account.name}';
+  }
+
   Widget _accountMenu(
     String label,
     String? value,
@@ -3194,10 +3186,16 @@ class _SalesScreenState extends State<SalesScreen> {
     void Function(String? value) assign, {
     String? excludeId,
     String? helper,
+    bool moneyOnly = false,
   }) {
     final accounts = _accounts
         .where(
-          (account) => account.accountType == type && account.id != excludeId,
+          (account) =>
+              account.accountType == type &&
+              account.id != excludeId &&
+              (!moneyOnly ||
+                  account.cashEquivalent ||
+                  _bankLabels.containsKey(account.id)),
         )
         .toList();
     if (accounts.isEmpty) {
@@ -3216,7 +3214,7 @@ class _SalesScreenState extends State<SalesScreen> {
         for (final account in accounts)
           DropdownMenuItem(
             value: account.id,
-            child: Text('${account.code} ${account.name}'),
+            child: Text(_cashLabel(account)),
           ),
       ],
       onChanged: (selected) => setState(() => assign(selected)),

@@ -1,8 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
+import 'local_files.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
@@ -17,6 +16,7 @@ class CorrectionsScreen extends StatefulWidget {
     required this.companyId,
     required this.customer,
     required this.canWrite,
+    this.initialSourceId,
     super.key,
   });
 
@@ -26,6 +26,7 @@ class CorrectionsScreen extends StatefulWidget {
   final String companyId;
   final bool customer;
   final bool canWrite;
+  final String? initialSourceId;
 
   @override
   State<CorrectionsScreen> createState() => _CorrectionsScreenState();
@@ -121,6 +122,11 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         _cashAccountId ??= _cash.isEmpty ? null : _cash.first.id;
         _loading = false;
       });
+      final initial = widget.initialSourceId;
+      if (initial != null &&
+          _documents.any((row) => row['id'] == initial)) {
+        await _open(initial);
+      }
     } on LedgerException catch (error) {
       if (!mounted) {
         return;
@@ -212,7 +218,8 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       _kind,
       _basis,
       _date.text.trim(),
-      for (final line in lines) '${line['line_number']}:${line['quantity']}:${line['net_amount']}',
+      for (final line in lines)
+        '${line['line_number']}:${line['quantity']}:${line['net_amount']}',
     ].join('\u0001');
     if (!_postAttempt!.prepare(fingerprint)) {
       setState(() {
@@ -412,18 +419,13 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         _correctionPath,
         id,
       );
-      final home =
-          Platform.environment['USERPROFILE'] ?? Directory.systemTemp.path;
-      final downloads = Directory('$home\\Downloads');
-      final folder = downloads.existsSync() ? downloads : Directory.systemTemp;
-      final file = File('${folder.path}\\$number.pdf');
-      await file.writeAsBytes(bytes, flush: true);
+      final saved = await saveToDownloads('$number.pdf', bytes);
       if (!mounted) {
         return;
       }
       setState(() {
         _busy = false;
-        _notice = 'Saved ${file.path}';
+        _notice = saved;
       });
     } on LedgerException catch (error) {
       if (!mounted) {
@@ -657,8 +659,8 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
           _refundAttempt = record;
         }
       }
-      _uncertain = _postAttempt?.uncertain == true ||
-          _refundAttempt?.uncertain == true;
+      _uncertain =
+          _postAttempt?.uncertain == true || _refundAttempt?.uncertain == true;
       if (_uncertain) {
         _error = 'A previous correction is still being checked.';
       }
@@ -776,4 +778,3 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
     });
   }
 }
-

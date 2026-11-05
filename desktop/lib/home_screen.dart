@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'admin_api.dart';
+import 'demonstration_banner.dart';
 import 'admin_screen.dart';
 import 'auth_api.dart';
 import 'connection_api.dart';
@@ -42,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
   ContextChoice? _remembered;
   bool _administers = false;
   bool _busy = false;
+  bool _demonstration = false;
   String? _error;
   final _unsaved = UnsavedWork();
 
@@ -64,11 +66,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _lookForSetup() async {
-    final needed = await widget.authApi.setupNeeded();
+    final results = await Future.wait<bool>([
+      widget.authApi.setupNeeded(),
+      widget.connectionApi.isDemonstration(),
+    ]);
     if (!mounted || _token != null) {
       return;
     }
-    setState(() => _setup = needed);
+    setState(() {
+      _setup = results[0];
+      _demonstration = results[1];
+    });
   }
 
   AdminApi get _adminApi =>
@@ -412,7 +420,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onConnection: _connectionStatus,
       );
     }
-    return page;
+    return DemonstrationFrame(enabled: _demonstration, child: page);
   }
 }
 

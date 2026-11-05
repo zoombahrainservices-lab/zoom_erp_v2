@@ -72,6 +72,16 @@ void main() {
     expect(unbalanced.difference, '0.001');
   });
 
+  test('a difference of exactly 0.001 is kept', () {
+    expect(formatBhd(parseBhd('0.001')), '0.001');
+    expect(formatBhd(parseBhd('10.000') - parseBhd('9.999')), '0.001');
+    final totals = bhdTotals(['1.000'], ['0.999']);
+    expect(totals.error, isNull);
+    expect(totals.difference, '0.001');
+    final large = bhdTotals([maximumLine], ['99999999999999999.998']);
+    expect(large.difference, '0.001');
+  });
+
   test('serializes money as decimal strings', () {
     final payload = jsonEncode({
       'debit': canonicalBhd(maximumLine),

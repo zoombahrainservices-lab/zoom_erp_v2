@@ -17,6 +17,9 @@ const CONTROL_ROLES: &[&str] = &[
     "default_cash",
     "default_bank",
     "employee_reimbursements",
+    "transfer_clearing",
+    "bank_charges",
+    "bank_interest",
 ];
 
 const DOCUMENT_KINDS: &[&str] = &[

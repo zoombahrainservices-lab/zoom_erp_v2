@@ -341,6 +341,18 @@ class _RecordsScreenState extends State<RecordsScreen> {
                 value: 'default_bank',
                 child: Text('Default bank'),
               ),
+              DropdownMenuItem(
+                value: 'transfer_clearing',
+                child: Text('Transfer in transit'),
+              ),
+              DropdownMenuItem(
+                value: 'bank_charges',
+                child: Text('Bank charges'),
+              ),
+              DropdownMenuItem(
+                value: 'bank_interest',
+                child: Text('Bank interest income'),
+              ),
             ],
             onChanged: _busy
                 ? null

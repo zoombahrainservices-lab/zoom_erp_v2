@@ -18,6 +18,7 @@ pub struct ApiState {
     pub uploads: Arc<Semaphore>,
     pub previews: Arc<Semaphore>,
     pub max_attachment_bytes: usize,
+    pub demonstration: bool,
 }
 
 impl ApiState {
@@ -44,6 +45,7 @@ impl ApiState {
             uploads: Arc::new(Semaphore::new(upload_concurrency.max(1))),
             previews: Arc::new(Semaphore::new(4)),
             max_attachment_bytes,
+            demonstration: false,
         })
     }
 }

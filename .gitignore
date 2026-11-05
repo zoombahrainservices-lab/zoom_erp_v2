@@ -6,9 +6,7 @@ backups/
 
 # Rust
 backend/target/
-backend/target-test/
-backend/target-check/
-backend/target-authority/
+backend/target-*/
 
 # Flutter and Dart
 desktop/.dart_tool/

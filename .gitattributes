@@ -1,5 +1,6 @@
 scripts/init-app-role.sh text eol=lf
 *.ps1 text eol=crlf
-backend/migrations/*.sql text eol=lf
-# Applied on 2 November 2026 with a trailing CRLF. Forcing LF changes its checksum.
-backend/migrations/0003_posting_functions.sql -text
+# sqlx checksums the exact bytes of each migration, including CR. Applied databases
+# recorded LF for 0001-0002, 0004-0015 and 0019-0021, CRLF for 0016-0018, 0022 and 0023,
+# and a single trailing CRLF for 0003. Git must store and check out those bytes unchanged.
+backend/migrations/*.sql -text

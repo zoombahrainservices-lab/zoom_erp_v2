@@ -478,7 +478,9 @@ fn database_error(_error: sqlx::Error) -> ProvisionError {
 
 fn setup_error(error: sqlx::Error) -> ProvisionError {
     let database = error.as_database_error();
-    let code = database.and_then(|db| db.code()).map(|code| code.to_string());
+    let code = database
+        .and_then(|db| db.code())
+        .map(|code| code.to_string());
     let message = database
         .map(|db| db.message().to_string())
         .unwrap_or_default();

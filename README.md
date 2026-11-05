@@ -65,6 +65,35 @@ The window title is Zoom Accounting. Sign in with a username and password. The s
 
 Stop it with `q` in that terminal, or close the window.
 
+When `BACKEND_BASE_URL` is unset, this Windows client calls `http://127.0.0.1:8080`. A release browser build does not set that value. It calls the API on the same origin as the page.
+
+## Open the same books in a browser
+
+The browser uses the Windows application's API on `127.0.0.1:8080` and the same database, `zoom_accounting`. A record saved in either program is stored once. The other program shows it the next time that screen loads. Sign in with the same username and password used in the Windows application. There is no demonstration banner on this site.
+
+The folder on this computer is `C:\Users\DELL\Desktop\zoom_erp_v2`. The business API must already be running.
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom_erp_v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Build-Web.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\Start-WebPreview.ps1
+```
+
+Open `http://127.0.0.1:8090`. Stop the browser site without stopping the Windows API:
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom_erp_v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Stop-WebPreview.ps1
+```
+
+PostgreSQL remains on loopback. The preview does not serve the attachment directory. API responses, including attachment downloads, are sent with `Cache-Control: private, no-store`.
+
+Outside this computer, the current link is a Cloudflare Quick Tunnel to `http://127.0.0.1:8090` only:
+
+`https://battle-dennis-ensemble-dialogue.trycloudflare.com`
+
+That address stops working when `cloudflared` stops, and the next start prints a different address. Restart it with `.\scripts\Start-WebTunnel.ps1` while the preview is already running. A permanent hostname needs a Cloudflare account and a domain on Cloudflare.
+
 ## Stop services and keep the data
 
 Stop the API with Ctrl+C in its terminal.
@@ -248,7 +277,7 @@ Wait until `zoom-accounting-postgres` is `healthy`, then call `/db-health` again
 ## Project layout
 
 - `backend/` — Rust API.
-- `desktop/` — Flutter Windows client.
+- `desktop/` — Flutter client for Windows and the browser.
 - `compose.yaml` — local PostgreSQL.
 - `scripts/` — local configuration, migrations, administration commands, and backend startup.
 - `backend/migrations/` — versioned database changes.

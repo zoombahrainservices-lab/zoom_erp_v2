@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'attachments_panel.dart';
+import 'banking_api.dart';
 import 'connection_screen.dart';
 import 'corrections_screen.dart';
 import 'date_fields.dart';
@@ -49,7 +50,6 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   final _discount = TextEditingController(text: '0.000');
   final _paymentDate = TextEditingController();
   final _paymentAmount = TextEditingController();
-  final _allocationAmount = TextEditingController();
   final _expenseDate = TextEditingController();
   final _from = TextEditingController();
   final _to = TextEditingController();
@@ -92,6 +92,9 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   final _fieldErrors = <String, String>{};
   final _fieldKeys = <String, GlobalKey>{};
   final _blockedAccounts = <String>{};
+  final _notMoneyIds = <String>{};
+  final _preferredMoneyIds = <String>{};
+  String? _filledFromBill;
   final _companyFocus = FocusNode();
   final _supplierFocus = FocusNode();
   final _referenceFocus = FocusNode();
@@ -103,6 +106,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   final _accountFocus = FocusNode();
   final _taxFocus = FocusNode();
   List<LedgerAccount> _accounts = const [];
+  Map<String, String> _bankLabels = const {};
   List<Map<String, dynamic>> _parties = const [];
   List<Map<String, dynamic>> _taxes = const [];
   List<Map<String, dynamic>> _bills = const [];
@@ -168,7 +172,6 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       _discount,
       _paymentDate,
       _paymentAmount,
-      _allocationAmount,
       _expenseDate,
       _from,
       _to,
@@ -235,6 +238,27 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
         _blockedAccounts
           ..clear()
           ..addAll(_controlIds(controls['control_accounts']));
+        _notMoneyIds
+          ..clear()
+          ..addAll(
+            _roleIds(controls['control_accounts'], const {
+              'accounts_receivable',
+              'accounts_payable',
+              'vat_output',
+              'vat_input',
+              'transfer_clearing',
+              'opening_balance_equity',
+            }),
+          );
+        _preferredMoneyIds
+          ..clear()
+          ..addAll(
+            _roleIds(controls['control_accounts'], const {
+              'default_cash',
+              'default_bank',
+            }),
+          );
+        _selectMoneyAccount();
         if (_accountId != null && !_accountChoices().any((account) => account.id == _accountId)) {
           _accountId = null;
         }
@@ -247,6 +271,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
         _loaded = true;
         _busy = false;
       });
+      _loadBankLabels();
     } on LedgerException {
       if (!mounted) {
         return;
@@ -678,7 +703,19 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     if (_busy) {
       return;
     }
-    final allocation = _allocationAmount.text.trim();
+    final errors = _paymentErrors();
+    if (errors.isNotEmpty) {
+      setState(() {
+        _fieldErrors
+          ..clear()
+          ..addAll(errors);
+        _actionError = null;
+        _error = null;
+      });
+      _reveal(errors.keys.first);
+      return;
+    }
+    final allocation = _billId == null ? '' : _paymentAmount.text.trim();
     _paymentOp ??= OperationAttempt(
       companyId: widget.companyId,
       action: 'post_payment',
@@ -1035,7 +1072,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       if (!mounted) {
         return;
       }
-      setState(() => _notice = 'Saved $path');
+      setState(() => _notice = path);
     } catch (_) {
       if (!mounted) {
         return;
@@ -1093,7 +1130,16 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       _error = message;
       return;
     }
-    final field = error.field ?? _fieldForCode(error.code);
+    var field = error.field ?? _fieldForCode(error.code);
+    if (_area == 'payments') {
+      field = switch (error.code) {
+        'period_not_open' || 'accounting_date' => 'payment_date',
+        'amount_invalid' => 'amount',
+        'cash_account' => 'cash_account_id',
+        'not_supplier' => 'organization_id',
+        _ => field,
+      };
+    }
     final message = _messageFor(error);
     if (field != null) {
       _fieldErrors[field] = message;
@@ -1698,10 +1744,77 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     );
   }
 
+  Map<String, String> _paymentErrors() {
+    final errors = <String, String>{};
+    if (_supplierId == null) {
+      errors['organization_id'] = 'Choose a supplier.';
+    }
+    if (_moneyAccounts.isEmpty) {
+      errors['cash_account_id'] =
+          'Add a bank under Banking. Accounts receivable cannot pay a supplier.';
+    } else if (_cashAccountId == null ||
+        !_moneyAccounts.any((account) => account.id == _cashAccountId)) {
+      errors['cash_account_id'] = 'Choose the bank or cash account.';
+    }
+    if (_paymentDate.text.trim().isEmpty) {
+      errors['payment_date'] = 'Enter the payment date.';
+    }
+    final paidText = _paymentAmount.text.trim();
+    if (paidText.isEmpty) {
+      errors['amount'] = 'Enter the amount paid.';
+    } else {
+      try {
+        final paid = parseBhd(paidText);
+        if (paid <= BigInt.zero) {
+          errors['amount'] = 'Enter an amount greater than zero.';
+        } else if (_billId != null) {
+          final outstanding = _billOutstanding(_billId!);
+          if (outstanding != null && paid > parseBhd(outstanding)) {
+            errors['amount'] = 'This is more than the bill still owes, $outstanding.';
+          }
+        }
+      } on MoneyException catch (error) {
+        errors['amount'] = error.message;
+      }
+    }
+    return errors;
+  }
+
+  String? _billOutstanding(String id) {
+    for (final bill in _bills) {
+      if (bill['id'] == id && bill['outstanding'] != null) {
+        return '${bill['outstanding']}';
+      }
+    }
+    return null;
+  }
+
+  void _chooseBill(String? id) {
+    _billId = id;
+    _fieldErrors.remove('amount');
+    final outstanding = id == null ? null : _billOutstanding(id);
+    if (outstanding == null || outstanding.isEmpty) {
+      return;
+    }
+    final current = _paymentAmount.text.trim();
+    if (current.isEmpty || current == _filledFromBill) {
+      _paymentAmount.text = outstanding;
+      _filledFromBill = outstanding;
+    }
+  }
+
   Widget _paymentPage() {
+    final postedBills = [
+      for (final bill in _bills)
+        if (bill['state'] == 'posted' &&
+            (_supplierId == null ||
+                bill['organization_id'] == null ||
+                bill['organization_id'] == _supplierId))
+          bill,
+    ];
     return _formCard(
       title: 'Payment',
-      note: 'A payment settles the payable. It does not record the cost again.',
+      note: 'Pays a supplier from a bank or cash account. It does not record the cost again.',
       children: [
         _supplierMenu(),
         _cashMenu(),
@@ -1712,53 +1825,44 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
               child: AccountingDateField(
                 controller: _paymentDate,
                 label: 'Payment date',
+                error: _fieldErrors['payment_date'],
+                onEdited: () => _clearField('payment_date'),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: TextField(
-                controller: _paymentAmount,
-                decoration: _field('Amount'),
+              child: LabeledField(
+                fieldKey: _keyFor('amount'),
+                error: _fieldErrors['amount'],
+                child: TextField(
+                  controller: _paymentAmount,
+                  decoration: _field('Amount'),
+                  onChanged: (_) => _clearField('amount'),
+                ),
               ),
             ),
           ],
         ),
         DropdownButtonFormField<String>(
-          initialValue: _liabilityRole,
+          initialValue: postedBills.any((bill) => bill['id'] == _billId)
+              ? _billId
+              : null,
           isExpanded: true,
-          decoration: _field('Settles'),
-          items: const [
-            DropdownMenuItem(
-              value: 'accounts_payable',
-              child: Text('Supplier bills'),
-            ),
-            DropdownMenuItem(
-              value: 'employee_reimbursements',
-              child: Text('Employee reimbursements'),
-            ),
-          ],
-          onChanged: (value) =>
-              setState(() => _liabilityRole = value ?? 'accounts_payable'),
-        ),
-        DropdownButtonFormField<String>(
-          initialValue: _billId,
-          isExpanded: true,
-          decoration: _field('Allocate to a posted bill, or leave blank'),
+          decoration: _field('Supplier bill'),
           items: [
-            const DropdownMenuItem(value: null, child: Text('Advance')),
-            for (final bill in _bills.where((row) => row['state'] == 'posted'))
+            const DropdownMenuItem(
+              value: null,
+              child: Text('No bill — this stays as an advance'),
+            ),
+            for (final bill in postedBills)
               DropdownMenuItem(
                 value: bill['id'] as String,
                 child: Text(
-                  '${bill['document_number']} ${bill['outstanding']}',
+                  '${bill['document_number']} still owes ${bill['outstanding']}',
                 ),
               ),
           ],
-          onChanged: (value) => setState(() => _billId = value),
-        ),
-        TextField(
-          controller: _allocationAmount,
-          decoration: _field('Amount to allocate'),
+          onChanged: (value) => setState(() => _chooseBill(value)),
         ),
         FilledButton(
           onPressed: _busy || !_canWrite ? null : _pay,
@@ -2468,21 +2572,90 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     );
   }
 
+  Future<void> _loadBankLabels() async {
+    try {
+      final labels = await BankingApi(
+        client: widget.ledger.client,
+        baseUri: widget.ledger.baseUri,
+        scope: widget.ledger.scope,
+      ).ledgerLabels(widget.token, widget.companyId);
+      if (mounted) {
+        setState(() {
+          _bankLabels = labels;
+          _selectMoneyAccount();
+        });
+      }
+    } on LedgerException {
+      // The payment still posts to the selected ledger account.
+    }
+  }
+
+  String _cashLabel(LedgerAccount account) {
+    final bank = _bankLabels[account.id];
+    if (bank == null) {
+      return '${account.code} ${account.name}';
+    }
+    return '$bank — ${account.code} ${account.name}';
+  }
+
+  List<LedgerAccount> get _moneyAccounts {
+    return [
+      for (final account in _accounts)
+        if (account.active &&
+            account.accountType == 'asset' &&
+            account.reportingCategory == 'asset' &&
+            !_notMoneyIds.contains(account.id) &&
+            (account.cashEquivalent ||
+                _bankLabels.containsKey(account.id) ||
+                _preferredMoneyIds.contains(account.id)))
+          account,
+    ];
+  }
+
+  void _selectMoneyAccount() {
+    final choices = _moneyAccounts;
+    if (_cashAccountId != null &&
+        choices.any((account) => account.id == _cashAccountId)) {
+      return;
+    }
+    _cashAccountId = choices.length == 1 ? choices.first.id : null;
+  }
+
   Widget _cashMenu() {
-    return DropdownButtonFormField<String>(
-      initialValue: _cashAccountId,
-      isExpanded: true,
-      decoration: _field('Cash or bank account'),
-      items: [
-        for (final account in _accounts.where(
-          (account) => account.accountType == 'asset',
-        ))
-          DropdownMenuItem(
-            value: account.id,
-            child: Text('${account.code} ${account.name}'),
-          ),
-      ],
-      onChanged: (value) => setState(() => _cashAccountId = value),
+    final accounts = _moneyAccounts;
+    if (accounts.isEmpty) {
+      return LabeledField(
+        fieldKey: _keyFor('cash_account_id'),
+        error: _fieldErrors['cash_account_id'],
+        child: const Text(
+          'Add a bank under Banking. A payment uses that bank, not accounts receivable.',
+        ),
+      );
+    }
+    return LabeledField(
+      fieldKey: _keyFor('cash_account_id'),
+      error: _fieldErrors['cash_account_id'],
+      child: DropdownButtonFormField<String>(
+        initialValue: accounts.any((account) => account.id == _cashAccountId)
+            ? _cashAccountId
+            : null,
+        isExpanded: true,
+        decoration: _field('Bank or cash account').copyWith(
+          helperText: 'The money leaves this account. Accounts receivable is not listed.',
+          helperMaxLines: 2,
+        ),
+        items: [
+          for (final account in accounts)
+            DropdownMenuItem(
+              value: account.id,
+              child: Text(_cashLabel(account)),
+            ),
+        ],
+        onChanged: (value) => setState(() {
+          _cashAccountId = value;
+          _clearField('cash_account_id');
+        }),
+      ),
     );
   }
 
@@ -2501,6 +2674,19 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
         borderSide: BorderSide(color: zoomLightBlue, width: 1.5),
       ),
     );
+  }
+
+  Set<String> _roleIds(Object? rows, Set<String> roles) {
+    if (rows is! List) {
+      return {};
+    }
+    return {
+      for (final row in rows)
+        if (row is Map &&
+            roles.contains(row['role']) &&
+            row['account_id'] is String)
+          row['account_id'] as String,
+    };
   }
 
   Set<String> _controlIds(Object? rows) {

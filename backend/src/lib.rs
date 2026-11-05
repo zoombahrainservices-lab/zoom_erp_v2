@@ -3,6 +3,8 @@ mod admin_http;
 mod api;
 mod attachments;
 mod attachments_http;
+mod banking;
+mod banking_http;
 mod company_setup;
 mod config;
 mod corrections;
@@ -29,8 +31,11 @@ mod statements;
 mod token;
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::http::{HeaderValue, Method, header};
 use tokio::net::TcpListener;
+use tower_http::cors::CorsLayer;
 
 pub use api::router as api_router;
 pub use attachments::{ManifestEntry, verify_restored_files};
@@ -66,22 +71,28 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         config.query_timeout,
         config.database.password().to_owned(),
     ));
-    let app = api::router(
-        ApiState::open(
-            pool.clone(),
-            config.auth,
-            probe,
-            &config.attachments.directory,
-            config.attachments.max_bytes,
-            config.attachments.upload_concurrency,
+    let mut state = ApiState::open(
+        pool.clone(),
+        config.auth,
+        probe,
+        &config.attachments.directory,
+        config.attachments.max_bytes,
+        config.attachments.upload_concurrency,
+    )
+    .map_err(|error| {
+        format!(
+            "attachment storage at {}: {error}",
+            config.attachments.directory.display()
         )
-        .map_err(|error| {
-            format!(
-                "attachment storage at {}: {error}",
-                config.attachments.directory.display()
-            )
-        })?,
-    );
+    })?;
+    state.demonstration = config.demonstration;
+    let app = browser_cors(api::router(state), &config.cors_origins);
+    if !config.cors_origins.is_empty() {
+        tracing::info!(
+            origins = ?config.cors_origins,
+            "browser cross-origin access is limited to the configured origins"
+        );
+    }
     let listener = TcpListener::bind(config.bind).await?;
     tracing::info!(%config.bind, database = %config.database.name, "backend listening");
     axum::serve(listener, app)
@@ -90,6 +101,31 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     pool.close().await;
     tracing::info!("backend stopped");
     Ok(())
+}
+
+fn browser_cors(app: axum::Router, origins: &[String]) -> axum::Router {
+    if origins.is_empty() {
+        return app;
+    }
+    let values: Vec<HeaderValue> = origins
+        .iter()
+        .map(|origin| {
+            HeaderValue::from_str(origin).expect("CORS origin was validated as an explicit URL")
+        })
+        .collect();
+    let layer = CorsLayer::new()
+        .allow_origin(values)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .max_age(Duration::from_secs(600));
+    app.layer(layer)
 }
 
 fn init_tracing() {

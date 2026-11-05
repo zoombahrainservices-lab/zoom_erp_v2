@@ -496,6 +496,16 @@ pub async fn create_expense(
         return Ok(expense);
     }
     let prepared = prepare_lines(&mut tx, company_id, &input.lines).await?;
+    if input.settlement == "paid" {
+        let Some(cash_account_id) = input.cash_account_id else {
+            return Err(field_error(
+                "cash_account",
+                "Choose the bank or cash account the money leaves. Accounts receivable cannot pay a cost.",
+                "cash_account_id",
+            ));
+        };
+        require_money_account(pool, company_id, cash_account_id).await?;
+    }
     let expense_date = ledger::parse_date(&input.expense_date)?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO direct_expenses (
@@ -572,6 +582,7 @@ pub async fn post_payment(
     input: PaymentInput,
 ) -> Result<Payment, LedgerError> {
     ledger::validate_key(key)?;
+    require_money_account(pool, company_id, input.cash_account_id).await?;
     let payment_date = ledger::parse_date(&input.payment_date)?;
     let amount = money::parse_amount(&input.amount).map_err(|_| amount_error())?;
     let payload = allocation_payload(&input.allocations)?;
@@ -2205,6 +2216,61 @@ fn bill_dates(input: &BillInput) -> Result<(String, Option<String>, String), Led
         _ => None,
     };
     Ok((bill_date, supply_date, due_date))
+}
+
+async fn require_money_account(
+    pool: &PgPool,
+    company_id: Uuid,
+    account_id: Uuid,
+) -> Result<(), LedgerError> {
+    let allowed = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1
+            FROM accounting_accounts AS account
+            WHERE account.id = $1
+              AND account.company_id = $2
+              AND account.active
+              AND account.account_type = 'asset'
+              AND account.reporting_category = 'asset'
+              AND (
+                account.is_cash_equivalent
+                OR EXISTS (
+                    SELECT 1 FROM bank_accounts AS bank
+                    WHERE bank.company_id = account.company_id
+                      AND bank.ledger_account_id = account.id
+                      AND bank.active
+                )
+                OR EXISTS (
+                    SELECT 1 FROM control_accounts AS control
+                    WHERE control.company_id = account.company_id
+                      AND control.account_id = account.id
+                      AND control.role IN ('default_cash', 'default_bank')
+                )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM control_accounts AS blocked
+                WHERE blocked.company_id = account.company_id
+                  AND blocked.account_id = account.id
+                  AND blocked.role IN (
+                    'accounts_receivable', 'accounts_payable', 'vat_output',
+                    'vat_input', 'transfer_clearing'
+                  )
+              )
+         )",
+    )
+    .bind(account_id)
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(ledger::database)?;
+    if allowed {
+        return Ok(());
+    }
+    Err(field_error(
+        "cash_account",
+        "Choose the bank or cash account the money leaves. Accounts receivable cannot be used.",
+        "cash_account_id",
+    ))
 }
 
 fn field_error(code: &'static str, message: &'static str, field: &str) -> LedgerError {

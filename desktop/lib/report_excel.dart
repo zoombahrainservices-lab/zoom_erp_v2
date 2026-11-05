@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
+
+import 'local_files.dart';
 
 class ExcelSheet {
   const ExcelSheet({
@@ -196,14 +197,8 @@ Uint8List buildWorkbook(List<ExcelSheet> sheets) {
   return _xlsx(files);
 }
 
-Future<String> saveWorkbookDownload(String filename, List<int> bytes) async {
-  final home = Platform.environment['USERPROFILE'] ?? Directory.systemTemp.path;
-  final downloads = Directory('$home\\Downloads');
-  final folder = downloads.existsSync() ? downloads : Directory.systemTemp;
-  final safe = filename.replaceAll(RegExp(r'[<>:"/\\|?*]'), '-');
-  final file = File('${folder.path}\\$safe');
-  await file.writeAsBytes(bytes, flush: true);
-  return file.path;
+Future<String> saveWorkbookDownload(String filename, List<int> bytes) {
+  return saveToDownloads(filename, bytes);
 }
 
 String workbookFilePart(String value) {
@@ -352,7 +347,9 @@ String _worksheet(ExcelSheet sheet) {
       ),
     );
   }
-  out.write(_styledRow(headerRow - 1, const [''], columns, styleAt: (_, _) => 5));
+  out.write(
+    _styledRow(headerRow - 1, const [''], columns, styleAt: (_, _) => 5),
+  );
   out.write(
     _styledRow(
       headerRow,
@@ -387,9 +384,7 @@ String _worksheet(ExcelSheet sheet) {
   }
   out.write('</sheetData>');
   if (sheet.rows.isNotEmpty) {
-    out.write(
-      '<autoFilter ref="A$headerRow:$lastColumn$lastRow"/>',
-    );
+    out.write('<autoFilter ref="A$headerRow:$lastColumn$lastRow"/>');
   }
   final merges = StringBuffer();
   var mergeCount = 0;
@@ -403,7 +398,9 @@ String _worksheet(ExcelSheet sheet) {
     }
   }
   if (mergeCount > 0) {
-    out.write('<mergeCells count="$mergeCount">${merges.toString()}</mergeCells>');
+    out.write(
+      '<mergeCells count="$mergeCount">${merges.toString()}</mergeCells>',
+    );
   }
   out.write(
     '<printOptions horizontalCentered="1"/>'
@@ -480,9 +477,10 @@ String _kindLabel(String kind) {
     'opening' => 'Opening',
     'expense' => 'Expense',
     'credit_note' => 'Credit note',
-    _ => kind.isEmpty
-        ? ''
-        : '${kind[0].toUpperCase()}${kind.substring(1).replaceAll('_', ' ')}',
+    _ =>
+      kind.isEmpty
+          ? ''
+          : '${kind[0].toUpperCase()}${kind.substring(1).replaceAll('_', ' ')}',
   };
 }
 

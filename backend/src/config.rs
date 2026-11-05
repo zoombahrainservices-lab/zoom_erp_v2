@@ -16,6 +16,8 @@ pub struct Config {
     pub query_timeout: Duration,
     pub auth: AuthSettings,
     pub attachments: AttachmentSettings,
+    pub cors_origins: Vec<String>,
+    pub demonstration: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -74,6 +76,8 @@ impl std::fmt::Debug for Config {
             .field("query_timeout", &self.query_timeout)
             .field("auth", &self.auth)
             .field("attachments", &self.attachments.directory)
+            .field("cors_origins", &self.cors_origins)
+            .field("demonstration", &self.demonstration)
             .finish()
     }
 }
@@ -153,6 +157,8 @@ impl Config {
             query_timeout: timeout(vars, "DATABASE_QUERY_TIMEOUT_SECS")?,
             auth: AuthSettings::from_map(vars)?,
             attachments: AttachmentSettings::from_map(vars)?,
+            cors_origins: cors_origins(vars)?,
+            demonstration: demonstration_environment(vars)?,
         })
     }
 
@@ -337,6 +343,55 @@ fn optional(vars: &HashMap<String, String>, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn cors_origins(vars: &HashMap<String, String>) -> Result<Vec<String>, ConfigError> {
+    let Some(value) = optional(vars, "CORS_ALLOWED_ORIGINS") else {
+        return Ok(Vec::new());
+    };
+    let mut origins = Vec::new();
+    for part in value.split(',') {
+        let origin = part.trim().trim_end_matches('/');
+        if origin.is_empty() {
+            continue;
+        }
+        if !explicit_http_origin(origin) {
+            return Err(ConfigError::Invalid {
+                name: "CORS_ALLOWED_ORIGINS",
+                reason: "must list explicit http or https origins and must not use a wildcard",
+            });
+        }
+        origins.push(origin.to_owned());
+    }
+    Ok(origins)
+}
+
+fn explicit_http_origin(origin: &str) -> bool {
+    if origin.contains('*') || origin.contains(' ') {
+        return false;
+    }
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    !rest.is_empty()
+        && !rest.contains('/')
+        && !rest.contains('?')
+        && !rest.contains('#')
+        && !rest.contains('@')
+}
+
+fn demonstration_environment(vars: &HashMap<String, String>) -> Result<bool, ConfigError> {
+    match optional(vars, "DEMO_ENVIRONMENT") {
+        None => Ok(false),
+        Some(value) if value == "demonstration" => Ok(true),
+        Some(_) => Err(ConfigError::Invalid {
+            name: "DEMO_ENVIRONMENT",
+            reason: "must be demonstration when it is set",
+        }),
+    }
+}
+
 fn is_local_database_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
@@ -480,6 +535,47 @@ mod tests {
         assert!(!rendered.contains("app-secret"));
         assert!(!rendered.contains("admin-secret"));
         assert!(!rendered.contains("00112233"));
+        assert!(config.cors_origins.is_empty());
+        assert!(!config.demonstration);
+    }
+
+    #[test]
+    fn cors_requires_explicit_origins_and_the_demo_label_is_exact() {
+        let mut allowed = valid_vars();
+        allowed.insert(
+            "CORS_ALLOWED_ORIGINS".to_owned(),
+            "http://127.0.0.1:7357, https://books.example".to_owned(),
+        );
+        allowed.insert("DEMO_ENVIRONMENT".to_owned(), "demonstration".to_owned());
+        let config = Config::from_map(&allowed).expect("explicit origins");
+        assert_eq!(
+            config.cors_origins,
+            vec![
+                "http://127.0.0.1:7357".to_owned(),
+                "https://books.example".to_owned()
+            ]
+        );
+        assert!(config.demonstration);
+
+        let mut wildcard = valid_vars();
+        wildcard.insert("CORS_ALLOWED_ORIGINS".to_owned(), "*".to_owned());
+        assert!(matches!(
+            Config::from_map(&wildcard),
+            Err(ConfigError::Invalid {
+                name: "CORS_ALLOWED_ORIGINS",
+                ..
+            })
+        ));
+
+        let mut mistyped = valid_vars();
+        mistyped.insert("DEMO_ENVIRONMENT".to_owned(), "demo".to_owned());
+        assert!(matches!(
+            Config::from_map(&mistyped),
+            Err(ConfigError::Invalid {
+                name: "DEMO_ENVIRONMENT",
+                ..
+            })
+        ));
     }
 
     #[test]

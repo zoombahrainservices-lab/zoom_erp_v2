@@ -2,25 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
 
+import 'api_base.dart';
 import 'auth_api.dart';
 import 'connection_api.dart';
+import 'context_preferences.dart';
 import 'home_screen.dart';
 import 'work_context.dart';
 import 'zoom_design.dart';
 
 void main() {
   final client = http.Client();
-  final baseUri = Uri.parse(
-    const String.fromEnvironment(
-      'BACKEND_BASE_URL',
-      defaultValue: 'http://127.0.0.1:8080',
-    ),
-  );
+  final baseUri = resolveApiBase();
   runApp(
     ZoomAccountingApp(
       connectionApi: ConnectionApi(client: client, baseUri: baseUri),
       authApi: AuthApi(client: client, baseUri: baseUri),
-      preferences: FileContextPreferences.forCurrentUser(),
+      preferences: localContextPreferences(),
     ),
   );
 }

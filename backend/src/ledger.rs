@@ -1211,6 +1211,14 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                     "This idempotency key was already used for a different request.",
                 );
             }
+            if constraint == "accounting_accounts_code_key" {
+                return LedgerError::Field {
+                    conflict: true,
+                    code: "account_code",
+                    message: "That account code is already used. Choose another code for this bank.",
+                    field: "account_code".to_owned(),
+                };
+            }
             if constraint.contains("supplier_number")
                 || constraint == "supplier_bills_posted_reference_check"
             {
@@ -1624,6 +1632,126 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             | "document_number" => LedgerError::Validation(
                 "document_number",
                 "The document type or next number is not valid.",
+            ),
+            "bank_account_fields" | "bank_iban" => LedgerError::Validation(
+                "bank_account_fields",
+                "Check the bank name, holder, account number, and IBAN.",
+            ),
+            "bank_ledger" | "bank_ledger_locked" => LedgerError::Validation(
+                "bank_ledger",
+                "Choose an active asset account in this company that is not already used as a bank, receivable, VAT, or clearing account.",
+            ),
+            "duplicate_bank_mapping" => LedgerError::Conflict(
+                "duplicate_bank_mapping",
+                "That ledger account is already linked to a bank register.",
+            ),
+            "bank_account_inactive" => LedgerError::Validation(
+                "bank_account_inactive",
+                "Choose an active bank or cash account in this company.",
+            ),
+            "bank_account_in_use" => LedgerError::Conflict(
+                "bank_account_in_use",
+                "A bank account with history cannot be deleted. Deactivate it instead.",
+            ),
+            "same_account" => LedgerError::Validation(
+                "same_account",
+                "The source and destination accounts must be different.",
+            ),
+            "transfer_mode" | "transfer_state" => LedgerError::Conflict(
+                "transfer_state",
+                "This transfer is not in a state that allows that action.",
+            ),
+            "transfer_clearing_required" => LedgerError::Validation(
+                "transfer_clearing_required",
+                "Map a transfer-clearing asset before posting a transfer that clears on another date.",
+            ),
+            "clearance_date" => LedgerError::Validation(
+                "clearance_date",
+                "The clearance date must be after the transfer date. A same-day transfer does not use the clearing account.",
+            ),
+            "banking_reversal_required" => LedgerError::Conflict(
+                "banking_reversal_required",
+                "Reverse this bank entry from Banking so the register stays consistent.",
+            ),
+            "bank_offset_required" => LedgerError::Validation(
+                "bank_offset_required",
+                "Map the bank-charge expense or bank-interest income account before posting that adjustment.",
+            ),
+            "duplicate_file" => LedgerError::Conflict(
+                "duplicate_file",
+                "This statement file was already imported for this bank account.",
+            ),
+            "statement_file" => LedgerError::Validation(
+                "statement_file",
+                "The statement file could not be identified.",
+            ),
+            "duplicate_review" => LedgerError::Validation(
+                "duplicate_review",
+                "Review applies to a suspected duplicate, with a note of 8 to 200 characters.",
+            ),
+            "reconciliation_period" => LedgerError::Validation(
+                "reconciliation_period",
+                "Enter a statement period and opening and closing balances in BHD.",
+            ),
+            "reconciliation_finalized" => LedgerError::Conflict(
+                "reconciliation_finalized",
+                "This reconciliation is finalized. Reopen it before changing matches.",
+            ),
+            "statement_line" | "statement_already_matched" => LedgerError::Conflict(
+                "statement_line",
+                "That statement line cannot be matched on this bank account.",
+            ),
+            "matching_draft" => LedgerError::Validation(
+                "matching_draft",
+                "Only a posted book entry can be matched.",
+            ),
+            "cross_bank" => LedgerError::Validation(
+                "cross_bank",
+                "Match book entries on the selected bank account only.",
+            ),
+            "overmatch" => LedgerError::Conflict(
+                "overmatch",
+                "That match is larger than the amount still available.",
+            ),
+            "wrong_sign" => LedgerError::Validation(
+                "wrong_sign",
+                "The matched book entries do not have the same net direction as the statement line.",
+            ),
+            "statement_arithmetic" => LedgerError::Validation(
+                "statement_arithmetic",
+                "The opening balance plus the included statement lines does not equal the closing balance.",
+            ),
+            "statement_continuity" => LedgerError::Validation(
+                "statement_continuity",
+                "The opening balance must equal the previous finalized statement closing balance.",
+            ),
+            "statement_overlap" => LedgerError::Conflict(
+                "statement_overlap",
+                "This statement period overlaps a finalized reconciliation.",
+            ),
+            "duplicate_unresolved" => LedgerError::Validation(
+                "duplicate_unresolved",
+                "Review every suspected duplicate before finalizing.",
+            ),
+            "statement_unaccounted" => LedgerError::Validation(
+                "statement_unaccounted",
+                "Every included statement line must be fully matched before finalizing.",
+            ),
+            "reconciliation_difference" => LedgerError::Validation(
+                "reconciliation_difference",
+                "The reconciliation difference must be exactly 0.000 before finalizing. No plug is posted.",
+            ),
+            "reopen_reason" => LedgerError::Validation(
+                "reopen_reason",
+                "Give a reason of 8 to 200 characters to reopen a finalized reconciliation.",
+            ),
+            "cheque_fields" | "cheque_status" => LedgerError::Validation(
+                "cheque_fields",
+                "Check the cheque number, direction, amount, and status note. A cheque register entry does not post to the ledger.",
+            ),
+            "company_wide_required" => LedgerError::Validation(
+                "company_wide_required",
+                "A complete bank statement needs access to every vertical. This filtered view is not a company reconciliation.",
             ),
             _ => {
                 tracing::warn!("database request failed");

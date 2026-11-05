@@ -1,7 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 
 import 'invoice_word.dart';
@@ -563,7 +563,7 @@ List<_ZipEntry> _readZip(Uint8List bytes) {
     final compressed = bytes.sublist(dataStart, dataStart + compressedSize);
     final data = method == 0
         ? Uint8List.fromList(compressed)
-        : Uint8List.fromList(ZLibDecoder(raw: true).convert(compressed));
+        : ZLibDecoder().decodeBytes(compressed, raw: true);
     entries.add(_ZipEntry(name, data));
     cursor += 46 + nameLength + extraLength + commentLength;
   }

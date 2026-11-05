@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'banking_api.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'money.dart';
@@ -38,6 +39,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
   String _toPay = '0.000';
   String? _cash;
   String? _bank;
+  List<Map<String, String>> _extraBanks = const [];
   List<Map<String, dynamic>> _invoices = const [];
   var _loaded = false;
   var _busy = false;
@@ -124,6 +126,25 @@ class _HomeDashboardState extends State<HomeDashboard> {
         }
         purchases = formatBhd(posted);
         toPay = bills['total_outstanding'] as String? ?? '0.000';
+        final banks = await BankingApi(
+          client: widget.ledger.client,
+          baseUri: widget.ledger.baseUri,
+          scope: widget.ledger.scope,
+        ).getJson(widget.token, 'companies/${widget.companyId}/bank-accounts');
+        final mappedBank = _rows(controls['control_accounts'])
+            .where((row) => row['role'] == 'default_bank')
+            .map((row) => row['account_id'])
+            .whereType<String>()
+            .toSet();
+        _extraBanks = [
+          for (final account in _rows(banks['accounts']))
+            if (account['ledger_account_id'] is String &&
+                !mappedBank.contains(account['ledger_account_id']))
+              {
+                'name': '${account['display_name']}',
+                'balance': '${account['book_balance']}',
+              },
+        ];
       } on LedgerException catch (error) {
         if (error.statusCode == 401) {
           rethrow;
@@ -306,8 +327,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
             _SummaryCard(
               label: 'Bank Balance',
               value: _bank == null ? 'Not configured' : _bhd(_bank!),
-              detail: 'Mapped default bank account',
+              detail: 'Mapped default bank book balance. This is not customer income.',
             ),
+            for (final account in _extraBanks)
+              _SummaryCard(
+                label: '${account['name']} book balance',
+                value: _bhd(account['balance'] ?? ''),
+                detail: 'Posted ledger balance for this bank register. This is not a statement balance.',
+              ),
           ]),
           const SizedBox(height: 16),
           _cardGrid([
@@ -321,7 +348,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
               title: 'Money In & Money Out',
               body: _cash == null
                   ? 'Map a default cash account under Records before cash is shown.'
-                  : 'Cash in hand ${_bhd(_cash!)}. Payments in are recorded under Sale.',
+                  : 'Cash in hand ${_bhd(_cash!)}. Customer receipts are under Sale. Internal transfers are under Banking and are not income.',
             ),
           ], columns: 2),
           const SizedBox(height: 16),

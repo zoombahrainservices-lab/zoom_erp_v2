@@ -11,7 +11,9 @@ use crate::sales_pdf;
 #[path = "sales_ops.rs"]
 mod ops;
 use ops::*;
-pub use ops::{aging_csv, aging_report, reconciliation, statement, statement_csv};
+pub use ops::{
+    activity_csv, activity_page, aging_csv, aging_report, reconciliation, statement, statement_csv,
+};
 
 pub(crate) const ON_ACCOUNT_POLICY: &str = "A customer receipt debits cash or bank and credits receivables for the full amount when it is posted. Any amount not allocated to invoices stays on account for that customer. Allocating it later does not post cash or revenue again.";
 pub(crate) const OPENING_NOTE: &str = "Opening balances posted to receivables are not assigned to a customer. They are excluded from this statement and appear as the unassigned difference on receivables reconciliation.";
@@ -170,6 +172,8 @@ pub struct Invoice {
     pub tax_total: String,
     pub total: String,
     pub outstanding: String,
+    pub allocated_receipts: String,
+    pub applied_credits: String,
     pub customer_name: String,
     pub customer_address: String,
     pub customer_tax_identifier: String,
@@ -184,6 +188,8 @@ pub struct Invoice {
     pub journal_number: Option<i64>,
     pub journal_reference: Option<String>,
     pub lines: Vec<DocumentLine>,
+    pub linked_receipts: Vec<LinkedDocument>,
+    pub linked_corrections: Vec<LinkedDocument>,
 }
 
 #[derive(Debug, Serialize)]
@@ -199,6 +205,8 @@ pub struct InvoiceSummary {
     pub organization_id: Uuid,
     pub total: String,
     pub outstanding: String,
+    pub allocated_receipts: String,
+    pub applied_credits: String,
     pub operation_reference: String,
 }
 
@@ -378,6 +386,74 @@ pub struct Reconciliation {
     pub customer_subledger_total: String,
     pub unassigned_balance: String,
     pub note: String,
+    pub scope: Option<ReportScope>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkedDocument {
+    pub id: Uuid,
+    pub document_type: String,
+    pub document_number: String,
+    pub document_date: String,
+    pub amount: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivityRow {
+    pub id: Uuid,
+    pub document_type: String,
+    pub document_date: String,
+    pub document_number: String,
+    pub reference: String,
+    pub customer_name: String,
+    pub organization_id: Uuid,
+    pub total: String,
+    pub allocated_receipts: String,
+    pub credits: String,
+    pub outstanding: String,
+    pub state: String,
+    pub settlement: String,
+    pub overdue: bool,
+    pub due_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivitySummary {
+    pub as_of: String,
+    pub open_invoice_amount: String,
+    pub overdue_invoice_amount: String,
+    pub unapplied_customer_receipts: String,
+    pub available_customer_credits: String,
+    pub open_additional_charges: String,
+    pub open_party_openings: String,
+    pub net_customer_receivable: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityFilter<'a> {
+    pub organization_id: Option<Uuid>,
+    pub document_type: Option<&'a str>,
+    pub document_status: Option<&'a str>,
+    pub settlement: Option<&'a str>,
+    pub overdue: Option<bool>,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub view: &'a str,
+    pub as_of: &'a str,
+    pub query: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+    pub limit: i64,
+    pub vertical: &'a RowFilter,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ActivityPage {
+    pub rows: Vec<ActivityRow>,
+    pub next_cursor: Option<String>,
+    pub summary: ActivitySummary,
+    pub reconciliation: Option<Reconciliation>,
     pub scope: Option<ReportScope>,
 }
 
@@ -846,12 +922,21 @@ pub async fn list_invoices(
                 i.document_number, i.state,
                 CASE WHEN i.state = 'draft' OR i.customer_name = '' THEN o.name ELSE i.customer_name END AS customer_name,
                 i.organization_id, i.total::text AS total,
-                CASE WHEN i.state = 'issued' THEN
-                    (i.total - COALESCE((
-                        SELECT SUM(amount) FROM receipt_allocations
-                        WHERE invoice_id = i.id AND release_date IS NULL
-                    ), 0))::text
-                ELSE '0.000' END AS outstanding,
+                CASE WHEN i.state = 'issued' THEN (
+                    i.total
+                    - COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                                WHERE invoice_id = i.id AND release_date IS NULL), 0)
+                    - COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                                WHERE invoice_id = i.id AND release_date IS NULL), 0)
+                )::text ELSE '0.000' END AS outstanding,
+                CASE WHEN i.state = 'issued' THEN COALESCE((
+                    SELECT SUM(amount) FROM receipt_allocations
+                    WHERE invoice_id = i.id AND release_date IS NULL
+                ), 0)::text ELSE '0.000' END AS allocated_receipts,
+                CASE WHEN i.state = 'issued' THEN COALESCE((
+                    SELECT SUM(amount) FROM customer_credit_allocations
+                    WHERE invoice_id = i.id AND release_date IS NULL
+                ), 0)::text ELSE '0.000' END AS applied_credits,
                 i.operation_reference, i.created_at::text AS created_at
          FROM sales_invoices i
          INNER JOIN organizations o ON o.id = i.organization_id
@@ -882,10 +967,11 @@ pub async fn list_invoices(
         "SELECT COUNT(*)::bigint, COALESCE(SUM(total), 0)::text,
                 COALESCE(SUM(
                     CASE WHEN state = 'issued' THEN
-                        total - COALESCE((
-                            SELECT SUM(amount) FROM receipt_allocations
-                            WHERE invoice_id = sales_invoices.id AND release_date IS NULL
-                        ), 0)
+                        total
+                        - COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                                    WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0)
+                        - COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                                    WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0)
                     ELSE 0 END
                 ), 0)::text
          FROM sales_invoices
@@ -1253,6 +1339,89 @@ pub async fn post_receipt(
     receipt(pool, company_id, receipt_id).await
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn record_invoice_payment(
+    pool: &PgPool,
+    company_id: Uuid,
+    session: &[u8],
+    invoice_id: Uuid,
+    key: &str,
+    receipt_date: &str,
+    cash_account_id: Uuid,
+    amount: &str,
+    reference: &str,
+    description: &str,
+    organization_id: Option<Uuid>,
+    allocations: Vec<AllocationInput>,
+) -> Result<Receipt, LedgerError> {
+    let row = sqlx::query_as::<_, (Option<Uuid>, bool, Option<Uuid>, String)>(
+        "SELECT vertical_id, group_numbering, organization_id, state
+         FROM sales_invoices WHERE id = $1 AND company_id = $2",
+    )
+    .bind(invoice_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(ledger::database)?
+    .ok_or(LedgerError::NotFound)?;
+    if row.3 != "issued" {
+        return Err(LedgerError::Validation(
+            "invoice_payment",
+            "Mark an issued invoice as paid.",
+        ));
+    }
+    let customer = row.2.ok_or(LedgerError::Validation(
+        "invoice_payment",
+        "This invoice has no customer.",
+    ))?;
+    if organization_id.is_some_and(|organization| organization != customer) {
+        return Err(LedgerError::Validation(
+            "invoice_customer",
+            "The receipt must use the customer on the invoice.",
+        ));
+    }
+    if allocations.is_empty()
+        || allocations
+            .iter()
+            .any(|allocation| allocation.invoice_id != invoice_id)
+    {
+        return Err(LedgerError::Validation(
+            "invoice_allocation",
+            "Allocate this payment only to this invoice.",
+        ));
+    }
+    // The receipt uses the invoice's company. A missing file does not change that.
+    let group_numbering = row.1 || row.0.is_none();
+    let vertical_id = if group_numbering { None } else { row.0 };
+    crate::numbering::ensure_series_if_absent(
+        pool,
+        company_id,
+        session,
+        vertical_id,
+        group_numbering,
+        &["RCT", "JNL"],
+    )
+    .await?;
+    post_receipt(
+        pool,
+        company_id,
+        session,
+        key,
+        ReceiptInput {
+            vertical_id,
+            group_numbering,
+            organization_id: customer,
+            receipt_date: receipt_date.to_owned(),
+            cash_account_id,
+            amount: amount.to_owned(),
+            reference: reference.to_owned(),
+            description: description.to_owned(),
+            allocations,
+        },
+    )
+    .await
+}
+
 pub async fn allocate_receipt(
     pool: &PgPool,
     company_id: Uuid,
@@ -1341,11 +1510,11 @@ pub fn quotations_csv(page: &QuotationPage) -> String {
 
 pub fn invoices_csv(page: &InvoicePage) -> String {
     let mut csv = String::from(
-        "date,due,number,state,settlement,overdue,customer,operation_reference,total,outstanding\n",
+        "date,due,number,state,settlement,overdue,customer,operation_reference,total,outstanding,allocated_receipts,applied_credits\n",
     );
     for row in &page.invoices {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{}\n",
             row.invoice_date,
             row.due_date,
             csv_cell(row.document_number.as_deref().unwrap_or("")),
@@ -1355,7 +1524,9 @@ pub fn invoices_csv(page: &InvoicePage) -> String {
             csv_cell(&row.customer_name),
             csv_cell(&row.operation_reference),
             row.total,
-            row.outstanding
+            row.outstanding,
+            row.allocated_receipts,
+            row.applied_credits
         ));
     }
     csv.push_str(&format!(

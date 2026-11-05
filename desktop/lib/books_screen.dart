@@ -1,9 +1,8 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import 'date_fields.dart';
 import 'ledger_api.dart';
+import 'local_files.dart';
 import 'ledger_page.dart';
 import 'report_excel.dart';
 import 'zoom_design.dart';
@@ -222,16 +221,11 @@ class _BooksScreenState extends State<BooksScreen> {
     final name = _report == 'Trial balance' || _report == 'Balance sheet'
         ? '${_report.toLowerCase().replaceAll(' ', '-')}-$to.xlsx'
         : '${_report.toLowerCase().replaceAll(' ', '-')}-$from-to-$to.xlsx';
-    final home =
-        Platform.environment['USERPROFILE'] ?? Directory.systemTemp.path;
-    final downloads = Directory('$home\\Downloads');
-    final folder = downloads.existsSync() ? downloads : Directory.systemTemp;
-    final file = File('${folder.path}\\$name');
-    await file.writeAsBytes(bytes, flush: true);
+    final saved = await saveToDownloads(name, bytes);
     if (!mounted) {
       return;
     }
-    setState(() => _notice = 'Saved ${file.path}');
+    setState(() => _notice = saved);
   }
 
   String _partyName(Object? value) {

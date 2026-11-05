@@ -50,6 +50,22 @@ class ConnectionApi {
   final Uri baseUri;
   final Duration timeout;
 
+  Future<bool> isDemonstration() async {
+    try {
+      final response = await client
+          .get(baseUri.resolve('/health'))
+          .timeout(timeout);
+      if (response.statusCode != 200) {
+        return false;
+      }
+      final decoded = jsonDecode(response.body);
+      return decoded is Map<String, dynamic> &&
+          decoded['environment'] == 'demonstration';
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<ConnectionReport> check() async {
     final results = await Future.wait([
       _check(baseUri.resolve('/health')),

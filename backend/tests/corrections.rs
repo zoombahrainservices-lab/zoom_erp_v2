@@ -299,6 +299,22 @@ async fn corrections_keep_originals_and_do_not_change_revenue_twice() {
     )
     .await;
     assert_eq!(replay["id"], credit["id"]);
+    let credited_invoice = ok(
+        &app,
+        "GET",
+        &format!(
+            "/companies/{company}/invoices/{}",
+            unpaid["id"].as_str().unwrap()
+        ),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(credited_invoice["outstanding"], "0.000");
+    assert_eq!(credited_invoice["applied_credits"], "110.000");
+    assert_eq!(credited_invoice["allocated_receipts"], "0.000");
+    assert_eq!(credited_invoice["settlement"], "credited");
+    assert_eq!(credited_invoice["overdue"], false);
     expect_balance(
         &app,
         &admin,
@@ -737,6 +753,85 @@ async fn corrections_keep_originals_and_do_not_change_revenue_twice() {
     )
     .await;
     assert_eq!(supplier_statement["closing_balance"], "0.000");
+
+    let mixed = issue(
+        &app,
+        &admin,
+        company,
+        customer_id,
+        "2026-06-01",
+        zero_id,
+        &revenue,
+        "110.000",
+        "mixed-110",
+    )
+    .await;
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/receipts"),
+        &admin,
+        Some(&receipt(
+            customer_id,
+            "2026-06-02",
+            &cash,
+            "40.000",
+            "mixed-receipt-40",
+            mixed["id"].as_str().unwrap(),
+        )),
+    )
+    .await;
+    let mixed_credit = correction(
+        &app,
+        &admin,
+        company,
+        true,
+        mixed["id"].as_str().unwrap(),
+        "credit",
+        "2026-06-03",
+        "mixed-credit-22",
+        "0",
+        Some("22.000"),
+    )
+    .await;
+    assert_eq!(mixed_credit["total"], "22.000");
+    let mixed_invoice = ok(
+        &app,
+        "GET",
+        &format!(
+            "/companies/{company}/invoices/{}",
+            mixed["id"].as_str().unwrap()
+        ),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(mixed_invoice["total"], "110.000");
+    assert_eq!(mixed_invoice["allocated_receipts"], "40.000");
+    assert_eq!(mixed_invoice["applied_credits"], "22.000");
+    assert_eq!(mixed_invoice["outstanding"], "48.000");
+    assert_eq!(mixed_invoice["settlement"], "part_settled");
+    let activity = ok(
+        &app,
+        "GET",
+        &format!(
+            "/companies/{company}/reports/receivables-activity?view=outstanding&as_of=2026-11-05&organization_id={customer_id}"
+        ),
+        &admin,
+        None,
+    )
+    .await;
+    let rows = activity["rows"].as_array().unwrap();
+    let mixed_row = rows
+        .iter()
+        .find(|row| row["id"] == mixed["id"])
+        .expect("outstanding activity includes the invoice");
+    assert_eq!(mixed_row["outstanding"], "48.000");
+    assert_eq!(mixed_row["settlement"], "part_settled");
+    assert_eq!(mixed_row["document_type"], "invoice");
+    let summary = &activity["summary"];
+    assert!(summary["open_invoice_amount"].is_string());
+    assert!(summary.get("control_balance").is_none());
 }
 
 fn test_config() -> Config {
