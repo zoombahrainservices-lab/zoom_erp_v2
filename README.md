@@ -13,7 +13,7 @@ PostgreSQL 18 is the official Docker image used here. Its data volume is mounted
 Open PowerShell. These commands do not change system execution policy.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Initialize-LocalConfig.ps1
 ```
 
@@ -28,7 +28,7 @@ That creates `.env` in the project root. Passwords are random 32-byte values wri
 Docker Desktop must already be running. This publishes PostgreSQL only on `127.0.0.1`.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 docker compose up -d
 docker inspect --format "{{.State.Health.Status}}" zoom-accounting-postgres
 ```
@@ -42,7 +42,7 @@ The administration role is created by the PostgreSQL image. The application role
 Use a second terminal. This process stays in the foreground.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Start-Backend.ps1
 ```
 
@@ -55,7 +55,7 @@ Stop it with Ctrl+C. That asks the process to shut down and close its database p
 Use a third terminal.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2\desktop
+cd C:\Users\DELL\Desktop\zoom_erp_v2\desktop
 flutter run -d windows
 ```
 
@@ -101,7 +101,7 @@ Stop the API with Ctrl+C in its terminal.
 Stop PostgreSQL without deleting its data:
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 docker compose stop
 ```
 
@@ -111,7 +111,7 @@ Start it again later with `docker compose start`.
 
 ## Where local data is stored
 
-- Secrets and local settings: `.env` in `C:\Users\DELL\Desktop\zoom-erp-v2`.
+- Secrets and local settings: `.env` in `C:\Users\DELL\Desktop\zoom_erp_v2`.
 - Database files: Docker named volume `zoom_accounting_postgres`. They are not stored in the project folder. Docker Desktop keeps that volume in its own disk. `docker volume inspect zoom_accounting_postgres` shows Docker's mount point and does not show passwords.
 
 ## Apply database migrations
@@ -119,7 +119,7 @@ Start it again later with `docker compose start`.
 PostgreSQL must be healthy. This adds tables. It does not delete the Docker volume or existing rows.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Apply-Migrations.ps1
 ```
 
@@ -132,7 +132,7 @@ Run this again after a new migration file is added. It does not reset data.
 This writes a custom-format dump under `backups\` and checks that `pg_restore --list` can read it. When attachment files are stored on disk, it also writes `backups\<dump>.attachments.json` and copies those files to `backups\<dump>.files`. The copy includes the SHA-256 checksum. A database dump by itself does not contain those files. Older attachments stored inside the database are already inside the dump. The folder is gitignored. The script does not print passwords and does not restore over the business database or the live attachment directory.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Backup-Database.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\Verify-Restore.ps1
 ```
@@ -148,11 +148,11 @@ Uploaded payment proof is stored under `%LOCALAPPDATA%\ZoomAccounting\attachment
 There is no default password and no registration page. The password is typed twice into a hidden prompt. It is not a command argument.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-admin --username YOUR_NAME
 ```
 
-A platform administrator is not a member of any company. The company list stays empty until membership is granted.
+A platform administrator is given company administrator access, with every vertical, to every company each time they sign in (migration `0009`). Revoking that membership does not last past their next sign-in. Whether platform administrators should keep this automatic financial access is an open decision.
 
 Create a company, a normal user, and a membership with one of these roles: `company_administrator`, `accountant`, or `viewer`.
 
@@ -201,7 +201,7 @@ Sessions expire after 30 minutes without a request, and after 12 hours even if t
 
 - A business group contains legal companies. A company contains business verticals. Customers and suppliers are separate.
 - Roles are per company: `company_administrator`, `accountant`, `viewer`.
-- Being in a group gives no access to its companies' books. Platform and group administrators get no financial access without an explicit membership.
+- Being in a group gives no access to its companies' books. Group administrators get no financial access without an explicit membership. Platform administrators receive one automatically at sign-in, as described above.
 - Company administrators manage members only in their own company. Nobody can change their own membership.
 - The server checks every list, detail, create, edit, post, allocation, reversal, statement, report, PDF, and search. A hidden record returns 404.
 - Quotations, invoices, receipts, opening balances, and manual journals carry a vertical. The journal gets it when posted, and a posted vertical cannot change. A receipt is allocated only to invoices in the same vertical.
@@ -227,16 +227,26 @@ Use a terminal whose PATH includes Rust and Flutter.
 PostgreSQL must be healthy, and migrations must already be applied. This command loads the test database `zoom_accounting_test` without printing passwords. It runs formatting, Clippy, the default tests, and the PostgreSQL tests.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-RustTests.ps1
 ```
 
-The default `cargo test` inside that script does not require PostgreSQL. The ignored tests do, and they refuse to run unless `DATABASE_NAME` is `zoom_accounting_test`.
+The default `cargo test` inside that script does not require PostgreSQL. The ignored tests do, and they refuse to run unless `DATABASE_NAME` is `zoom_accounting_test`. `cargo test` also checks that applied migrations keep their recorded bytes. Change behavior in a new migration file, never in an applied one.
 
-Flutter:
+Before a migration reaches the business database, prove it on isolated copies. This installs every migration into `zoom_accounting_fresh`, restores the newest backup into `zoom_accounting_migrate_check` and upgrades it, both with the normal runner, and compares their catalogs with `zoom_accounting`, which is only read:
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2\desktop
+cd C:\Users\DELL\Desktop\zoom_erp_v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Backup-Database.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\Test-MigrationPath.ps1
+```
+
+`Apply-Migrations.ps1` is the only deployment path. Do not run migration SQL with `psql` or insert rows into `_sqlx_migrations` by hand.
+
+Flutter (`flutter test` builds a native PDF helper, so load the Visual C++ environment first, for example from a Developer PowerShell for Visual Studio):
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom_erp_v2\desktop
 dart format --output=none --set-exit-if-changed .
 flutter analyze
 flutter test
@@ -253,7 +263,7 @@ curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/db-he
 Database failure check:
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 docker compose stop postgres
 curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/health
 curl.exe -s -w "`nHTTP %{http_code}`n" --max-time 10 http://127.0.0.1:8080/db-health
@@ -304,7 +314,7 @@ The optional starter chart is a button on an empty chart of accounts. It is not 
 Use a disposable company. Do not post this example into `zoomrealestate`.
 
 ```powershell
-cd C:\Users\DELL\Desktop\zoom-erp-v2
+cd C:\Users\DELL\Desktop\zoom_erp_v2
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 create-company --name "Ledger Test"
 powershell -ExecutionPolicy Bypass -File .\scripts\Invoke-Admin.ps1 grant-membership --username YOUR_NAME --company "Ledger Test" --role company_administrator --all-verticals
 ```

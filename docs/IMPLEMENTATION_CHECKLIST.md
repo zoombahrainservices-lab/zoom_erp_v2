@@ -127,6 +127,48 @@ The browser target uses the same screens and the same Rust API. It does not repl
 | Shared transaction testing | Not ready. The lost-response purchase and correction retry has a database test and was not clicked through in the browser or on the Windows purchase form |
 | Unverified payment route | The working tree contains `POST /companies/{company}/invoices/{invoice}/record-payment` and a Sales “Mark as paid” action. This session did not call that route and did not click the action |
 
+## 14. Monthly-close programme: baseline, migrations, and subledgers (5 November 2026)
+
+Source checkpoints: `fb185e8` (all earlier uncommitted work, no secrets), `9d23630` (migration integrity), `39cb155` (subledger reconciliation). The project folder is `C:\Users\DELL\Desktop\zoom_erp_v2`. `C:\Users\DELL\Desktop\zoom-erp-v2` holds only an empty `scripts\init-app-role.sh` directory that Docker created from a mount path that did not exist.
+
+### Baseline at the start of this work
+
+| Item | Result |
+| --- | --- |
+| Running services | Business API: debug build of 12:55 on `127.0.0.1:8080`, role `zoom_app`, database `zoom_accounting`. Preview proxy on `127.0.0.1:8090` forwarding to 8080. Cloudflare Quick Tunnel to 8090 since 11:16. PostgreSQL 18.6 on loopback 5432. Windows release client built 10:41 and open, older than client edits up to 12:55. Web bundle built 12:57 |
+| Schema | 23 migrations on `zoom_accounting` and `zoom_accounting_test`. 22 on `zoom_accounting_demo` |
+| Ledger | 1 company, 2 verticals (REA, ADV), 17 posted journals, 36 lines, debit and credit `28271.100`, 0 unbalanced, journal numbers 1 to 17 without duplicates, nothing outside a fiscal period, no cross-company account or vertical. The only fiscal period is `test`, 2 to 20 November 2026 |
+| Documents | 4 issued invoices, 4 posted and 1 reversed receipts, 7 posted, 12 draft, and 3 cancelled bills, 5 draft expenses, 1 draft quotation, 0 supplier payments |
+| Attachments | 3 filesystem files, all present with matching SHA-256. The same 2.29 MB file is attached to one receipt and two bills |
+| Privileged functions | `privileged_definitions_match()` true on business, test, and demo. It compares each database with hashes recorded in that same database, so it does not prove two databases agree |
+| Backup | `backups\zoom_accounting-20261105-133220.dump` restored into `zoom_accounting_restore_verify`. Every count, both fils totals, 23 migrations, and the 3 attachment checksums matched |
+
+### Migration integrity
+
+| Finding | Evidence |
+| --- | --- |
+| Migration 1 checksum mismatch | Line endings only. Versions 1, 2, 4–15, and 19–21 on business and test hold the SHA-384 of the LF files, which equal every git commit. The demonstration database was migrated on 5 November from CRLF working copies of the same SQL, so its checksums differ. No checksum row was edited |
+| Fresh clones would have failed | `.gitattributes` stored 0016–0018, 0022, and 0023 as LF while every database recorded CRLF. Migrations are now `-text`, so git keeps the exact bytes. A fresh clone with `core.autocrlf=true` reproduced all 23 business checksums |
+| Stale embedded migrations | `sqlx::migrate!` embeds bytes at compile time and there was no `build.rs`. Added `backend/build.rs` with `rerun-if-changed=migrations` |
+| Manual application of 0023 | Recorded with 0 ms on business and test. The business catalog is identical to a fresh install made by the normal runner: functions, owners, privileges, constraints, triggers, policies, function registry, and checksums. A restored pre-0023 backup upgraded through the runner matched apart from 12 restore artifacts (constraint parentheses and owner-only ACLs that `pg_dump` omits) |
+| Test database 0023 provenance | Its 0023 row was written before the file's last edit. One function, `assert_transfer_ledger`, differed from business only by CR characters. The test database was rebuilt through the runner on 5 November and now matches |
+| Demonstration database | Cannot be upgraded by the current runner because it recorded CRLF checksums for 1, 2, 4–15, and 19–21, and it lacks 0023 and 0024. It holds fictional seed data only. Rebuild decision pending |
+| Guard against recurrence | `backend/tests/migration_checksums.rs` pins all 23 applied checksums. Converting 0001 to CRLF made it fail. `scripts\Test-MigrationPath.ps1` proves a fresh install and a restored upgrade before deployment |
+
+### Subledgers and control accounts
+
+| Item | Result |
+| --- | --- |
+| Reconciliation reports | `GET /companies/{id}/reports/receivables-control` and `/payables-control`, `as_of` required. Document-derived party balances are matched to control-account lines through each document's journal and reversal journal. Each difference names its category, journal, document, party, and vertical. Unexplained difference is reported, not balanced away. A vertical report is labelled incomplete. The whole-company view needs every vertical |
+| Reports screen | Receivables reconciliation and Payables reconciliation, with Excel from the same rows. A difference row opens its journal |
+| Home | To Receive and To Pay show the control balance with open documents, unapplied receipts or payments, and credits, and say when the reconciliation has a difference. Total Sales is the server total of issued invoices in the dates. Total Purchases is posted bills only, over all bills |
+| Earlier Home discrepancy | Cause: Home showed gross open invoices as "what customers owe". Not present in business data: receivables control `0.000` equals the subledger, and payables control `14006.100` equals the seven open bills, with no unattributed line (read-only check with the report SQL) |
+| Wrong figures fixed | Bill list and bill outstanding ignored supplier credits. The bill list totals covered only the first 200 rows. Receipt and payment unallocated amounts ignored refunds and counted reversed receipts. On business the receipt list total unallocated was `1222.100` (reversed RCT-1) instead of `0.000`. All now use `bill_open_as_of`, `customer_receipt_unapplied`, and `supplier_payment_unapplied` |
+| New control | Migration `0024` rejects, at commit, a newly posted journal touching receivables or payables control that is not a customer or supplier document: manual journals, account-level openings, bank adjustments. Reversals stay allowed. Existing postings are unchanged. Business has no posting of that kind. PostgreSQL 18 runs deferred triggers as the SECURITY DEFINER role that queued them, so the exemption is by `session_user`. **Applied to `zoom_accounting_test` only. Not deployed to business** |
+| Scope labels | Payables aging and supplier statements now use the report filter and return the scope label, like receivables |
+| Regression fixed | An accountant could not issue an invoice when the JNL series was missing, because issuing tried to start the series with administrator rights. Issuing now continues without starting it |
+| Verification | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, 35 unit tests, the checksum test, and all 21 database tests on `zoom_accounting_test` passed. `flutter analyze` shows 5 earlier infos only. `flutter test` 56 passed. `flutter build web --release -o build\web-verify` and `flutter build windows --debug` completed. The web bundle has no database URL, session key, or `127.0.0.1:8080`. No UI click-through against a running API: the business API was not restarted and the served web bundle was not replaced |
+
 ## Decisions still required
 
 - Which purchases carry recoverable input VAT. The line flag is the accountant's choice.
@@ -135,4 +177,4 @@ The browser target uses the same screens and the same Rust API. It does not repl
 - The inventory costing method, before stock quantities are posted.
 - Ownership and consolidation method, before any group statement.
 - Whether a year-end close journal will be used. The reports already include current earnings, so a close must not count them twice.
-- Whether invited testers are on the office network or outside it, whether they will use computers, phone browsers, or both, and whether remote access should be a private VPN or an internet-accessible HTTPS address. No public tunnel, router change, or public firewall port was opened.
+- Whether invited testers are on the office network or outside it, whether they will use computers, phone browsers, or both, and whether remote access should be a private VPN or an internet-accessible HTTPS address. No router change or public firewall port was opened. A Cloudflare Quick Tunnel to `http://127.0.0.1:8090`, which forwards to the business API, was running on 5 November 2026. That makes the business sign-in page reachable from the internet without MFA.
