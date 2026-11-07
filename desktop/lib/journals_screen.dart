@@ -1,11 +1,10 @@
-import 'dart:math';
-
 import 'package:flutter/material.dart';
 
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'money.dart';
+import 'operation_recovery.dart';
 import 'work_context.dart';
 import 'zoom_design.dart';
 
@@ -18,6 +17,8 @@ class JournalsScreen extends StatefulWidget {
     required this.role,
     this.embedded = false,
     this.onSignedOut,
+    this.username = '',
+    this.serverIdentity = '',
     super.key,
   });
 
@@ -28,6 +29,8 @@ class JournalsScreen extends StatefulWidget {
   final String role;
   final bool embedded;
   final VoidCallback? onSignedOut;
+  final String username;
+  final String serverIdentity;
 
   @override
   State<JournalsScreen> createState() => _JournalsScreenState();
@@ -76,6 +79,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
   String? _error;
   String? _postKey;
   String? _postFingerprint;
+  final _operations = OperationStore();
   String? _savedBody;
   String? _reverseKey;
   DateTime? _yearStart;
@@ -470,7 +474,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
       }
       final fingerprint = '${current.id}|${current.version}';
       if (_postKey == null || _postFingerprint != fingerprint) {
-        _postKey = _newKey();
+        _postKey = await _rememberKey('post_journal', fingerprint);
         _postFingerprint = fingerprint;
       }
       final posted = await widget.api.postJournal(
@@ -483,6 +487,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
       if (!mounted) {
         return;
       }
+      await _operations.clear(widget.companyId, 'post_journal');
       _postKey = null;
       setState(() {
         _open = posted;
@@ -581,7 +586,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
     if (confirmed != true || !mounted) {
       return;
     }
-    _reverseKey ??= _newKey();
+    _reverseKey ??= await _rememberKey('reverse_journal', current.id);
     setState(() {
       _busy = true;
       _error = null;
@@ -598,6 +603,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
       if (!mounted) {
         return;
       }
+      await _operations.clear(widget.companyId, 'reverse_journal');
       _reverseKey = null;
       setState(() {
         _open = reversal;
@@ -648,12 +654,30 @@ class _JournalsScreenState extends State<JournalsScreen> {
     await _loadList();
   }
 
-  String _newKey() {
-    final random = Random.secure();
-    return List.generate(
-      16,
-      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-    ).join();
+  Future<String> _rememberKey(String action, String fingerprint) async {
+    _operations.use(
+      RecoveryScope(
+        server: widget.serverIdentity.isEmpty
+            ? widget.api.baseUri.origin
+            : widget.serverIdentity,
+        username: widget.username,
+      ),
+    );
+    await _operations.load();
+    final hashed = operationFingerprint(fingerprint);
+    final pending = _operations
+        .pending(widget.companyId, verticalId: widget.api.scope.verticalId)
+        .where((item) => item.action == action);
+    final attempt = pending.isEmpty
+        ? OperationAttempt(
+            companyId: widget.companyId,
+            action: action,
+          )
+        : pending.first;
+    attempt.prepare(hashed);
+    attempt.uncertain = true;
+    await _operations.save(attempt);
+    return attempt.key!;
   }
 
   @override

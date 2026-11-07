@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
@@ -30,6 +31,8 @@ const HOP = new Set([
   'host',
   'content-length',
   'x-zoom-access',
+  'x-forwarded-for',
+  'forwarded',
 ]);
 
 const MAX_PROXY_BYTES = 21 * 1024 * 1024;
@@ -117,40 +120,257 @@ function shellStatus(file) {
   return { configured: true, server: shell.server, mode: shell.mode };
 }
 
+function instanceId(file) {
+  if (!file) {
+    return crypto.randomBytes(16).toString('hex');
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (parsed && typeof parsed.instance === 'string' && /^[a-f0-9]{32}$/.test(parsed.instance)) {
+      return parsed.instance;
+    }
+  } catch {
+    // A missing file gets a new instance id below.
+  }
+  const instance = crypto.randomBytes(16).toString('hex');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ instance })}\n`);
+  return instance;
+}
+
+function probeIdentity(port) {
+  return new Promise((resolve) => {
+    const req = http.get(`http://127.0.0.1:${port}/client/identity`, { timeout: 400 }, (incoming) => {
+      const chunks = [];
+      incoming.on('data', (chunk) => chunks.push(chunk));
+      incoming.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
 function listen(options) {
   const webRoot = path.resolve(options.webRoot);
   const settingsPath = options.settingsPath;
-  const server = http.createServer((request, response) => {
-    handle(request, response, { webRoot, settingsPath }).catch(() => {
-      if (!response.headersSent) {
-        response.writeHead(502, {
-          'content-type': 'text/plain; charset=utf-8',
-          'cache-control': 'private, no-store',
-        });
-      }
-      response.end('The accounting server could not be reached.');
+  const recoveryPath = options.recoveryPath || null;
+  const instance = instanceId(options.instancePath);
+  const cookie = crypto.randomBytes(32).toString('hex');
+  const preferred = Number(options.preferredPort || options.port || 0);
+
+  const start = (port) => new Promise((resolve, reject) => {
+    const server = http.createServer((request, response) => {
+      const address = server.address();
+      const origin = address ? `http://127.0.0.1:${address.port}` : '';
+      handle(request, response, {
+        webRoot,
+        settingsPath,
+        recoveryPath,
+        instance,
+        cookie,
+        origin,
+      }).catch(() => {
+        if (!response.headersSent) {
+          response.writeHead(502, {
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'private, no-store',
+          });
+        }
+        response.end('The accounting server could not be reached.');
+      });
     });
-  });
-  return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(options.port || 0, '127.0.0.1', () => {
+    server.listen(port, '127.0.0.1', () => {
       const address = server.address();
       resolve({
         server,
         port: address.port,
         origin: `http://127.0.0.1:${address.port}`,
+        instance,
         close() {
           return new Promise((done) => server.close(() => done()));
         },
       });
     });
   });
+
+  return (async () => {
+    if (preferred > 0) {
+      const occupant = await probeIdentity(preferred);
+      if (
+        occupant
+        && occupant.product === 'zoom-accounting-client'
+        && occupant.instance === instance
+      ) {
+        return {
+          port: preferred,
+          origin: `http://127.0.0.1:${preferred}`,
+          instance,
+          attached: true,
+          close() {
+            return Promise.resolve();
+          },
+        };
+      }
+      if (!occupant) {
+        try {
+          return await start(preferred);
+        } catch (error) {
+          if (error.code !== 'EADDRINUSE') {
+            throw error;
+          }
+        }
+      }
+    }
+    return start(0);
+  })();
+}
+
+function cookieValue(request, name) {
+  const header = request.headers.cookie || '';
+  for (const part of header.split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === name) {
+      return rest.join('=');
+    }
+  }
+  return '';
+}
+
+function stamp(response, context) {
+  response.setHeader(
+    'set-cookie',
+    `zoom_shell=${context.cookie}; HttpOnly; SameSite=Strict; Path=/`,
+  );
+}
+
+function mutationAllowed(request, context) {
+  if (cookieValue(request, 'zoom_shell') !== context.cookie) {
+    return false;
+  }
+  const origin = request.headers.origin;
+  if (origin && origin !== context.origin) {
+    return false;
+  }
+  const site = String(request.headers['sec-fetch-site'] || '');
+  return site === '' || site === 'same-origin' || site === 'none';
+}
+
+function scopeKey(server, username) {
+  return crypto.createHash('sha256').update(`${server}\n${username}`).digest('hex');
+}
+
+function readRecovery(file) {
+  if (!file) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRecovery(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(data)}\n`);
+  if (fs.existsSync(file)) {
+    fs.unlinkSync(file);
+  }
+  fs.renameSync(temporary, file);
+}
+
+function recoveryRecords(body) {
+  if (!body || typeof body.server !== 'string' || typeof body.username !== 'string') {
+    return null;
+  }
+  if (body.server.length > 300 || body.username.length > 200 || !Array.isArray(body.records)) {
+    return null;
+  }
+  if (body.records.length > 40) {
+    return null;
+  }
+  const records = [];
+  for (const item of body.records) {
+    if (!item || typeof item !== 'object') {
+      return null;
+    }
+    records.push({
+      server: body.server,
+      username: body.username,
+      company_id: typeof item.company_id === 'string' ? item.company_id.slice(0, 80) : '',
+      action: typeof item.action === 'string' ? item.action.slice(0, 80) : '',
+      vertical_id: typeof item.vertical_id === 'string' ? item.vertical_id.slice(0, 80) : null,
+      key: typeof item.key === 'string' ? item.key.slice(0, 80) : null,
+      document_id: typeof item.document_id === 'string' ? item.document_id.slice(0, 80) : null,
+      version: Number.isInteger(item.version) ? item.version : null,
+      fingerprint: typeof item.fingerprint === 'string' ? item.fingerprint.slice(0, 80) : null,
+      uncertain: item.uncertain === true,
+    });
+  }
+  return { server: body.server, username: body.username, records };
 }
 
 async function handle(request, response, context) {
   const url = new URL(request.url, 'http://127.0.0.1');
+  stamp(response, context);
+  if (url.pathname === '/client/identity' && request.method === 'GET') {
+    sendJson(response, 200, { product: 'zoom-accounting-client', instance: context.instance });
+    return;
+  }
   if (url.pathname === '/client/settings' && request.method === 'GET') {
     sendJson(response, 200, shellStatus(context.settingsPath));
+    return;
+  }
+  if (url.pathname === '/client/recovery' && request.method === 'GET') {
+    if (!mutationAllowed(request, context) || !context.recoveryPath) {
+      sendJson(response, 403, { error: 'recovery_forbidden' });
+      return;
+    }
+    const stored = readRecovery(context.recoveryPath);
+    const key = scopeKey(url.searchParams.get('server') || '', url.searchParams.get('username') || '');
+    sendJson(response, 200, { records: stored[key] || [] });
+    return;
+  }
+  if (url.pathname === '/client/recovery' && request.method === 'PUT') {
+    if (!mutationAllowed(request, context) || !context.recoveryPath) {
+      sendJson(response, 403, { error: 'recovery_forbidden' });
+      return;
+    }
+    let decoded = null;
+    try {
+      decoded = JSON.parse(await readBody(request, 65536) || '{}');
+    } catch {
+      decoded = null;
+    }
+    const parsed = recoveryRecords(decoded);
+    if (!parsed) {
+      sendJson(response, 400, { error: 'invalid_recovery' });
+      return;
+    }
+    const stored = readRecovery(context.recoveryPath);
+    stored[scopeKey(parsed.server, parsed.username)] = parsed.records;
+    writeRecovery(context.recoveryPath, stored);
+    sendJson(response, 200, { saved: parsed.records.length });
+    return;
+  }
+  if (
+    (url.pathname === '/client/settings' || url.pathname === '/client/reconnect')
+    && request.method === 'POST'
+    && !mutationAllowed(request, context)
+  ) {
+    sendJson(response, 403, { error: 'client_origin_rejected' });
     return;
   }
   if (url.pathname === '/client/settings' && request.method === 'POST') {
@@ -211,7 +431,7 @@ async function handle(request, response, context) {
       });
       return;
     }
-    await proxy(request, response, shell.server, url);
+    await proxy(request, response, shell.server, url, shell.mode);
     return;
   }
   serveFile(request, response, context.webRoot, url.pathname);
@@ -247,7 +467,7 @@ function probe(server) {
   });
 }
 
-function proxy(request, response, server, url) {
+function proxy(request, response, server, url, mode) {
   return new Promise((resolve) => {
     const target = new URL(`${url.pathname}${url.search}`, server);
     const lib = target.protocol === 'https:' ? https : http;
@@ -257,6 +477,7 @@ function proxy(request, response, server, url) {
         headers[name] = value;
       }
     }
+    headers['x-zoom-access'] = mode === 'remote' ? 'remote' : 'local';
     const outgoing = lib.request(
       target,
       { method: request.method, headers, timeout: 60000 },

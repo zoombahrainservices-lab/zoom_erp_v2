@@ -17,9 +17,9 @@ Future<String> openForPrint(String filename, List<int> bytes) async {
   final opened = window.open(url, '_blank');
   if (opened == null) {
     final saved = await saveToDownloads(safe, bytes);
-    return 'The browser blocked the preview window. $saved';
+    return 'Nothing was printed. The preview window was blocked. $saved';
   }
-  return 'Opened $safe. If it does not print, use the browser print command in that tab.';
+  return 'Opened $safe for preview. Nothing has been printed until you use the print command in that tab.';
 }
 
 Future<String> saveToDownloads(String filename, List<int> bytes) async {

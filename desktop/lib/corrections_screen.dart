@@ -18,6 +18,8 @@ class CorrectionsScreen extends StatefulWidget {
     required this.customer,
     required this.canWrite,
     this.initialSourceId,
+    this.username = '',
+    this.serverIdentity = '',
     super.key,
   });
 
@@ -28,6 +30,8 @@ class CorrectionsScreen extends StatefulWidget {
   final bool customer;
   final bool canWrite;
   final String? initialSourceId;
+  final String username;
+  final String serverIdentity;
 
   @override
   State<CorrectionsScreen> createState() => _CorrectionsScreenState();
@@ -214,14 +218,14 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       action: action,
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = [
+    final fingerprint = operationFingerprint([
       id,
       _kind,
       _basis,
       _date.text.trim(),
       for (final line in lines)
         '${line['line_number']}:${line['quantity']}:${line['net_amount']}',
-    ].join('\u0001');
+    ].join('\u0001'));
     if (!_postAttempt!.prepare(fingerprint)) {
       setState(() {
         _uncertain = true;
@@ -315,13 +319,13 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       action: action,
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = [
+    final fingerprint = operationFingerprint([
       posted['id'],
       party,
       cash,
       _date.text.trim(),
       _refundAmount.text.trim(),
-    ].join('\u0001');
+    ].join('\u0001'));
     if (!_refundAttempt!.prepare(fingerprint)) {
       setState(() {
         _uncertain = true;
@@ -638,6 +642,14 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
   }
 
   Future<void> _restoreOperations() async {
+    _operations.use(
+      RecoveryScope(
+        server: widget.serverIdentity.isEmpty
+            ? widget.sales.baseUri.origin
+            : widget.serverIdentity,
+        username: widget.username,
+      ),
+    );
     await _operations.load();
     if (!mounted) {
       return;

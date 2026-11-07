@@ -7,7 +7,9 @@ function Get-ZoomClientBuild {
         [Parameter(Mandatory)][ValidateSet('web', 'windows')][string]$Platform
     )
     $desktop = Join-Path (Split-Path -Parent $PSScriptRoot) 'desktop'
-    $files = foreach ($part in @('lib', 'assets', 'pubspec.yaml', 'pubspec.lock', $Platform)) {
+    # Shared interface only. Windows and web binaries differ, but this id does not.
+    $unused = $Platform
+    $files = foreach ($part in @('lib', 'assets', 'pubspec.yaml', 'pubspec.lock', 'web\index.html', 'web\manifest.json', 'web\zoom_service_worker.js')) {
         $path = Join-Path $desktop $part
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             Get-Item -LiteralPath $path

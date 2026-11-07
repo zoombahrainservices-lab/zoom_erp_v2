@@ -172,7 +172,10 @@ class _NewPartyDialogState extends State<_NewPartyDialog> {
     return AlertDialog(
       title: Text(widget.title),
       content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420, maxHeight: 420),
+        constraints: BoxConstraints(
+          maxWidth: (MediaQuery.sizeOf(context).width - 48).clamp(160, 420).toDouble(),
+          maxHeight: (MediaQuery.sizeOf(context).height * 0.7).clamp(160, 420).toDouble(),
+        ),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,

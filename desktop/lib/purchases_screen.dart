@@ -25,6 +25,8 @@ class PurchasesScreen extends StatefulWidget {
     required this.companyId,
     required this.role,
     this.companyName = '',
+    this.username = '',
+    this.serverIdentity = '',
     super.key,
   });
 
@@ -34,6 +36,8 @@ class PurchasesScreen extends StatefulWidget {
   final String companyId;
   final String role;
   final String companyName;
+  final String username;
+  final String serverIdentity;
 
   @override
   State<PurchasesScreen> createState() => _PurchasesScreenState();
@@ -721,7 +725,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       action: 'post_payment',
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = [
+    final fingerprint = operationFingerprint([
       _supplierId,
       _paymentDate.text.trim(),
       _cashAccountId,
@@ -729,7 +733,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       _liabilityRole,
       _billId,
       allocation,
-    ].join('\u0001');
+    ].join('\u0001'));
     if (!_paymentOp!.prepare(fingerprint)) {
       setState(() {
         _uncertain = true;
@@ -781,7 +785,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       action: 'create_expense',
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = [
+    final fingerprint = operationFingerprint([
       _settlement,
       _supplierId,
       _expenseDate.text.trim(),
@@ -789,7 +793,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       _description.text.trim(),
       _supplierNumber.text.trim(),
       jsonLine(_line()),
-    ].join('\u0001');
+    ].join('\u0001'));
     if (_expenseCreate!.documentId == null) {
       if (!_expenseCreate!.prepare(fingerprint)) {
         setState(() {
@@ -919,14 +923,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       action: 'post_party_opening',
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = [
+    final fingerprint = operationFingerprint([
       _supplierId,
       _openingKind,
       _openingDate.text.trim(),
       _openingDue.text.trim(),
       _openingAmount.text.trim(),
       _supplierNumber.text.trim(),
-    ].join('\u0001');
+    ].join('\u0001'));
     if (!_openingOp!.prepare(fingerprint)) {
       setState(() {
         _uncertain = true;
@@ -1311,7 +1315,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   }
 
   String _billFingerprint() {
-    return [
+    return operationFingerprint([
       _supplierId,
       _companyCode,
       _billDate.text.trim(),
@@ -1320,7 +1324,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       _supplierNumber.text.trim(),
       _description.text.trim(),
       jsonLine(_line()),
-    ].join('\u0001');
+    ].join('\u0001'));
   }
 
   OperationAttempt? get _pendingAttempt {
@@ -1357,6 +1361,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   }
 
   Future<void> _restoreOperations() async {
+    _operations.use(
+      RecoveryScope(
+        server: widget.serverIdentity.isEmpty
+            ? widget.sales.baseUri.origin
+            : widget.serverIdentity,
+        username: widget.username,
+      ),
+    );
     await _operations.load();
     if (!mounted) {
       return;
@@ -1570,6 +1582,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
             companyId: widget.companyId,
             customer: false,
             canWrite: _canWrite,
+            username: widget.username,
+            serverIdentity: widget.serverIdentity,
           )
         else
           _statementPage(),

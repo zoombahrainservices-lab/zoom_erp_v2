@@ -1099,7 +1099,18 @@ pub async fn recover_operation(
             | "reverse_supplier_refund"
             | "apply_supplier_payment"
     );
-    if !purchase && !correction {
+    let sales = matches!(
+        action,
+        "create_quotation"
+            | "create_invoice"
+            | "issue_quotation"
+            | "convert_quotation"
+            | "issue_invoice"
+            | "post_receipt"
+            | "allocate_receipt"
+            | "reverse_receipt"
+    );
+    if !purchase && !correction && !sales {
         return Err(LedgerError::NotFound);
     }
     let document_id = if purchase {
@@ -1111,9 +1122,18 @@ pub async fn recover_operation(
         .bind(key)
         .fetch_optional(pool)
         .await
-    } else {
+    } else if correction {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT document_id FROM correction_idempotency_keys WHERE company_id = $1 AND action = $2 AND idempotency_key = $3",
+        )
+        .bind(company_id)
+        .bind(action)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+    } else {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT document_id FROM sales_idempotency_keys WHERE company_id = $1 AND action = $2 AND idempotency_key = $3",
         )
         .bind(company_id)
         .bind(action)
@@ -1189,9 +1209,17 @@ fn recovery_lookup(action: &str) -> (&'static str, &'static str) {
             "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM supplier_refunds WHERE id = $1 AND company_id = $2",
             "supplier_refund",
         ),
-        "apply_customer_receipt" => (
+        "apply_customer_receipt" | "post_receipt" | "allocate_receipt" | "reverse_receipt" => (
             "SELECT vertical_id, state, document_number, NULL::bigint AS version FROM customer_receipts WHERE id = $1 AND company_id = $2",
             "receipt",
+        ),
+        "create_invoice" | "issue_invoice" => (
+            "SELECT vertical_id, state, document_number, version FROM sales_invoices WHERE id = $1 AND company_id = $2",
+            "invoice",
+        ),
+        "create_quotation" | "issue_quotation" | "convert_quotation" => (
+            "SELECT vertical_id, state, document_number, version FROM sales_quotations WHERE id = $1 AND company_id = $2",
+            "quotation",
         ),
         _ => (
             "SELECT NULL::uuid, ''::text, NULL::text, NULL::bigint WHERE false",

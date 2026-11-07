@@ -175,6 +175,12 @@ function Start-Connector {
     if ($text -match 'REPLACE_WITH_' -or $text -match 'trycloudflare') {
         throw 'The external connector has no stable hostname. A quick tunnel is not started.'
     }
+    if ($text -notmatch 'http://127\.0\.0\.1:8090') {
+        throw 'The external connector must publish only the local web gateway on 127.0.0.1:8090.'
+    }
+    if ($text -match '5432' -or $text -match '127\.0\.0\.1:8080') {
+        throw 'The external connector must not publish PostgreSQL or the API port.'
+    }
     if (-not (Test-Path -LiteralPath $MfaMarker)) {
         throw 'MFA has not been verified. The external connector was not started.'
     }

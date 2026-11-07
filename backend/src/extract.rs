@@ -20,11 +20,16 @@ impl FromRequestParts<ApiState> for CurrentAccount {
                 "authentication_required",
             ));
         };
-        match session::authenticate(&state.pool, state.auth, &token).await {
+        let remote = crate::diagnostics::request_is_remote(&parts.headers);
+        match session::authenticate(&state.pool, state.auth, &token, remote).await {
             Ok(account) => Ok(CurrentAccount(account)),
             Err(SessionError::Unavailable) => Err(rejection(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "database_unavailable",
+            )),
+            Err(SessionError::RemoteSessionRequired) => Err(rejection(
+                StatusCode::UNAUTHORIZED,
+                "remote_sign_in_required",
             )),
             Err(
                 SessionError::InvalidCredentials

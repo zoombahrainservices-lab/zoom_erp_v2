@@ -17,7 +17,13 @@ if ($open.Count -gt 0) {
     exit 1
 }
 
-$build = Get-ZoomClientBuild -Platform windows
+$recordPath = Join-Path $Root 'desktop\build\client-build.json'
+if (Test-Path -LiteralPath $recordPath) {
+    $saved = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
+    $build = [pscustomobject]@{ Id = [string]$saved.Id; BuiltAt = [string]$saved.BuiltAt }
+} else {
+    $build = Get-ZoomClientBuild -Platform windows
+}
 Set-Location (Join-Path $Root 'desktop')
 flutter build windows --release "--dart-define=ZOOM_CLIENT_BUILD=$($build.Id)" "--dart-define=ZOOM_CLIENT_BUILT_AT=$($build.BuiltAt)"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

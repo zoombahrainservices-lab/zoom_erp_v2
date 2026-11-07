@@ -1,7 +1,9 @@
 {
     "name": "Zoom Accounting",
     "short_name": "Zoom Accounting",
+    "id": "/",
     "start_url": ".",
+    "scope": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",

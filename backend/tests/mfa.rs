@@ -78,8 +78,8 @@ async fn remote_sign_in_requires_a_confirmed_authenticator() {
             .unwrap(),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body, r#"{"error":"mfa_local_only"}"#);
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body, r#"{"error":"remote_sign_in_required"}"#);
 
     let (status, body) = send(
         &app,
@@ -160,6 +160,104 @@ async fn remote_sign_in_requires_a_confirmed_authenticator() {
     )
     .await;
     assert_eq!(companies.0, StatusCode::OK);
+
+    let local_remote = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri("/companies")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-zoom-access", "remote")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        local_remote.0,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        local_remote.1
+    );
+    assert!(local_remote.1.contains("remote_sign_in_required"));
+
+    let forged = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri("/companies")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-zoom-access", "local")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(forged.0, StatusCode::UNAUTHORIZED, "{}", forged.1);
+    assert!(forged.1.contains("remote_sign_in_required"));
+
+    let cloudflare = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri("/companies")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-zoom-access", "local")
+            .header("cf-ray", "forged")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(cloudflare.0, StatusCode::UNAUTHORIZED, "{}", cloudflare.1);
+
+    let still_local = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri("/companies")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(still_local.0, StatusCode::OK, "{}", still_local.1);
+
+    sqlx::query(
+        "UPDATE sessions SET revoked_at = now()
+         WHERE user_id = (SELECT id FROM users WHERE username = 'test.mfa')
+           AND token_hash <> $1",
+    )
+    .bind(zoom_accounting_backend::hash_token(remote_token).as_slice())
+    .execute(&migrator)
+    .await
+    .unwrap();
+    let revoked_remote = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri("/companies")
+            .header("authorization", format!("Bearer {remote_token}"))
+            .header("x-zoom-access", "remote")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(revoked_remote.0, StatusCode::OK, "{}", revoked_remote.1);
+    sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = (SELECT id FROM users WHERE username = 'test.mfa')")
+        .execute(&migrator)
+        .await
+        .unwrap();
+    let revoked = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri("/companies")
+            .header("authorization", format!("Bearer {remote_token}"))
+            .header("x-zoom-access", "remote")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(revoked.0, StatusCode::UNAUTHORIZED, "{}", revoked.1);
 
     let (status, body) = login(&app, "test.mfa", PASSWORD, true).await;
     let challenge = serde_json::from_str::<Value>(&body).unwrap()["challenge"]

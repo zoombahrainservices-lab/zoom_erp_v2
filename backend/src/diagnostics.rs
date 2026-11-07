@@ -12,6 +12,7 @@ pub struct Diagnostics {
     pub environment: &'static str,
     pub database: Database,
     pub access: Access,
+    pub client_build: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,18 +88,36 @@ pub async fn collect(state: &ApiState, headers: &HeaderMap) -> Diagnostics {
             via_cloudflare: headers.contains_key("cf-ray"),
             forwarded: headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded"),
         },
+        client_build: client_build_header(headers),
     }
 }
 
-/// A remote sign-in is one the gateway marked, or one that arrived through Cloudflare.
-/// A caller can only make this stricter. The gateway overwrites `x-zoom-access`.
+/// Remote means the trusted gateway said so, Cloudflare carried the request,
+/// or some proxy added a forwarding header. A client-supplied `local` value
+/// cannot cancel those signals. A direct loopback request with none of them
+/// stays local. Publishing port 8080 would be an unknown path and is not a
+/// supported remote login.
 pub fn request_is_remote(headers: &HeaderMap) -> bool {
-    headers.contains_key("cf-connecting-ip")
-        || headers.contains_key("cf-ray")
-        || headers
-            .get("x-zoom-access")
-            .and_then(|value| value.to_str().ok())
-            == Some("remote")
+    let marked_remote = headers
+        .get("x-zoom-access")
+        .and_then(|value| value.to_str().ok())
+        == Some("remote");
+    let cloudflare = headers.contains_key("cf-connecting-ip") || headers.contains_key("cf-ray");
+    let forwarded = headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded");
+    marked_remote || cloudflare || forwarded
+}
+
+pub fn client_build_header(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get("x-zoom-client")?.to_str().ok()?.trim();
+    if value.is_empty() || value.len() > 80 {
+        return None;
+    }
+    if !value.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-' | '_')
+    }) {
+        return None;
+    }
+    Some(value.to_owned())
 }
 
 /// Why this build must not serve the database, if it must not. The code writes columns the
@@ -285,6 +304,13 @@ mod tests {
         assert!(request_is_remote(&headers));
         headers.remove("x-zoom-access");
         headers.insert("cf-connecting-ip", "203.0.113.8".parse().unwrap());
+        assert!(request_is_remote(&headers));
+        headers.remove("cf-connecting-ip");
+        headers.insert("x-zoom-access", "local".parse().unwrap());
+        headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert!(request_is_remote(&headers));
+        headers.remove("x-forwarded-for");
+        headers.insert("forwarded", "for=203.0.113.10".parse().unwrap());
         assert!(request_is_remote(&headers));
     }
 }

@@ -1014,6 +1014,7 @@ struct DocumentBody {
     description: Option<String>,
     operation_reference: Option<String>,
     lines: Vec<LineBody>,
+    idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1047,6 +1048,7 @@ impl DocumentBody {
             reference: self.reference.unwrap_or_default(),
             description: self.description.unwrap_or_default(),
             operation_reference: self.operation_reference.unwrap_or_default(),
+            idempotency_key: self.idempotency_key,
             lines: self
                 .lines
                 .into_iter()

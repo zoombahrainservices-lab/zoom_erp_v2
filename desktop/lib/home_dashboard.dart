@@ -7,6 +7,7 @@ import 'ledger_page.dart';
 import 'money.dart';
 import 'sales_api.dart';
 import 'zoom_design.dart';
+import 'zoom_layout.dart';
 
 class HomeDashboard extends StatefulWidget {
   const HomeDashboard({
@@ -283,28 +284,45 @@ class _HomeDashboardState extends State<HomeDashboard> {
         const SizedBox(height: 4),
         Text(widget.companyName, style: ZoomType.muted),
         const SizedBox(height: ZoomSpace.section),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            SizedBox(
-              width: 220,
-              child: AccountingDateField(controller: _from, label: 'From'),
-            ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 220,
-              child: AccountingDateField(controller: _to, label: 'To'),
-            ),
-            const SizedBox(width: ZoomSpace.button),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: ZoomToolbarButton(
-                label: 'Apply',
-                onPressed: _busy ? null : _load,
+        zoomPhone(context)
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AccountingDateField(controller: _from, label: 'From'),
+                  const SizedBox(height: 8),
+                  AccountingDateField(controller: _to, label: 'To'),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ZoomToolbarButton(
+                      label: 'Apply',
+                      onPressed: _busy ? null : _load,
+                    ),
+                  ),
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  SizedBox(
+                    width: 220,
+                    child: AccountingDateField(controller: _from, label: 'From'),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 220,
+                    child: AccountingDateField(controller: _to, label: 'To'),
+                  ),
+                  const SizedBox(width: ZoomSpace.button),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: ZoomToolbarButton(
+                      label: 'Apply',
+                      onPressed: _busy ? null : _load,
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
         if (_status != null) ...[
           const SizedBox(height: 12),
           const LinearProgressIndicator(),

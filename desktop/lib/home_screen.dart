@@ -43,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
   late final ContextPreferences _preferences =
       widget.preferences ?? MemoryContextPreferences();
   String? _token;
+  String _serverIdentity = '';
   String? _usernameValue;
   List<CompanyAccess> _companies = const [];
   CompanyAccess? _selected;
@@ -133,6 +134,18 @@ class _HomeScreenState extends State<HomeScreen> {
   AdminApi get _adminApi =>
       AdminApi(client: widget.authApi.client, baseUri: widget.authApi.baseUri);
 
+  Future<void> _rememberServer() async {
+    try {
+      final shell = await widget.connectionApi.shell();
+      final server = shell?.server;
+      if (shell != null && shell.configured && server != null && server.isNotEmpty) {
+        _serverIdentity = server;
+        return;
+      }
+    } catch (_) {}
+    _serverIdentity = widget.connectionApi.baseUri.origin;
+  }
+
   void _clearSession(String? message) {
     _password.clear();
     _unsaved.clear();
@@ -140,6 +153,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _generation += 1;
       _mfaChallenge = null;
       _token = null;
+      _serverIdentity = '';
       _usernameValue = null;
       _companies = const [];
       _selected = null;
@@ -222,6 +236,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       final user = (result as LoginCompleted).user;
       _password.clear();
+      await _rememberServer();
       final companies = await widget.authApi.companies(user.token);
       final remembered = await _preferences.read(user.username);
       final administers = await _canAdminister(user.token);
@@ -434,6 +449,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _mfaCode.text.trim(),
       );
       _mfaCode.clear();
+      await _rememberServer();
       final companies = await widget.authApi.companies(user.token);
       final remembered = await _preferences.read(user.username);
       final administers = await _canAdminister(user.token);
@@ -520,6 +536,7 @@ class _HomeScreenState extends State<HomeScreen> {
           onConnection: _connectionStatus,
           onOverview: _companies.length > 1 ? _openOverview : null,
           onAdministration: _administers ? _openAdministration : null,
+          serverIdentity: _serverIdentity,
         ),
       );
     } else if (token != null) {
@@ -702,6 +719,13 @@ class _LoginPage extends StatelessWidget {
               : 'Enter the code from the authenticator app, or a recovery code.',
           textAlign: TextAlign.center,
         ),
+        if (kIsWeb && mfaChallenge == null) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'A browser can install this page for easier opening. That install is not an app-store release, and it does not save accounting work offline.',
+            textAlign: TextAlign.center,
+          ),
+        ],
         const SizedBox(height: 28),
         if (mfaChallenge == null) ...[
           TextField(

@@ -4,12 +4,16 @@ import 'dart:math';
 import 'operation_storage.dart';
 import 'operation_storage_factory.dart';
 
+export 'operation_storage.dart' show RecoveryScope, operationFingerprint;
+
 /// One logical save or post. The key stays until the outcome is known.
 class OperationAttempt {
   OperationAttempt({
     required this.companyId,
     required this.action,
     this.verticalId,
+    this.server,
+    this.username,
     this.key,
     this.documentId,
     this.version,
@@ -20,6 +24,8 @@ class OperationAttempt {
   final String companyId;
   final String action;
   final String? verticalId;
+  String? server;
+  String? username;
   String? key;
   String? documentId;
   int? version;
@@ -57,6 +63,8 @@ class OperationAttempt {
 
   Map<String, Object?> toJson() {
     return {
+      'server': server,
+      'username': username,
       'company_id': companyId,
       'action': action,
       'vertical_id': verticalId,
@@ -80,6 +88,8 @@ class OperationAttempt {
       companyId: companyId,
       action: action,
       verticalId: json['vertical_id'] as String?,
+      server: json['server'] as String?,
+      username: json['username'] as String?,
       key: key,
       documentId: json['document_id'] as String?,
       version: version is int ? version : null,
@@ -99,15 +109,34 @@ String newOperationKey() {
 
 /// Local identifiers only. Tokens and request bodies are not stored.
 class OperationStore {
-  OperationStore({OperationStorage? storage})
-    : _storage = storage ?? createOperationStorage();
+  OperationStore({OperationStorage? storage, RecoveryScope? scope})
+    : _storage = storage ?? createOperationStorage(),
+      _scope = scope;
 
   final OperationStorage _storage;
+  RecoveryScope? _scope;
   List<OperationAttempt> _records = [];
   var _loaded = false;
 
+  void use(RecoveryScope scope) {
+    if (_scope == scope) {
+      return;
+    }
+    _scope = scope;
+    _records = [];
+    _loaded = false;
+  }
+
+  RecoveryScope get _required {
+    final scope = _scope;
+    if (scope == null || scope.server.isEmpty) {
+      throw StateError('Recovery is not scoped to a server and user.');
+    }
+    return scope;
+  }
+
   Future<void> load() async {
-    final text = await _storage.readText();
+    final text = await _storage.readText(_required);
     if (text == null) {
       _records = [];
       _loaded = true;
@@ -128,12 +157,18 @@ class OperationStore {
     _loaded = true;
   }
 
-  List<OperationAttempt> pending(String companyId) {
+  List<OperationAttempt> pending(String companyId, {String? verticalId}) {
+    final scope = _scope;
     return [
       for (final record in _records)
         if (record.companyId == companyId &&
             record.uncertain &&
-            record.key != null)
+            record.key != null &&
+            (verticalId == null ||
+                record.verticalId == null ||
+                record.verticalId == verticalId) &&
+            (record.server == null || record.server == scope?.server) &&
+            (record.username == null || record.username == scope?.username))
           record,
     ];
   }
@@ -145,9 +180,12 @@ class OperationStore {
     _records.removeWhere(
       (record) =>
           record.companyId == attempt.companyId &&
-          record.action == attempt.action,
+          record.action == attempt.action &&
+          record.verticalId == attempt.verticalId,
     );
     if (attempt.key != null) {
+      attempt.server = _required.server;
+      attempt.username = _required.username;
       _records.add(attempt);
     }
     await _write();
@@ -167,6 +205,6 @@ class OperationStore {
     final payload = jsonEncode([
       for (final record in _records) record.toJson(),
     ]);
-    await _storage.writeText(payload);
+    await _storage.writeText(_required, payload);
   }
 }

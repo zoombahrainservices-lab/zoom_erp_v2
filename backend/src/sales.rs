@@ -1,5 +1,6 @@
 use rust_decimal::Decimal;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -42,6 +43,7 @@ pub struct DocumentInput {
     pub description: String,
     pub operation_reference: String,
     pub lines: Vec<LineInput>,
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -694,9 +696,38 @@ pub async fn create_quotation(
     session: &[u8],
     mut input: DocumentInput,
 ) -> Result<Quotation, LedgerError> {
+    if let Some(key) = input.idempotency_key.as_deref() {
+        ledger::validate_key(key)?;
+    }
     apply_document_company(pool, company_id, session, &mut input).await?;
+    let fingerprint = document_fingerprint(&input);
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    if let Some(existing) = reserve_sales(
+        &mut tx,
+        company_id,
+        session,
+        "create_quotation",
+        &input.idempotency_key,
+        &fingerprint,
+        input.vertical_id,
+    )
+    .await?
+    {
+        let quotation = load_quotation(&mut tx, company_id, existing).await?;
+        tx.commit().await.map_err(ledger::database)?;
+        return Ok(quotation);
+    }
     let id = insert_quotation(&mut tx, company_id, actor, &input).await?;
+    store_sales(
+        &mut tx,
+        company_id,
+        session,
+        "create_quotation",
+        &input.idempotency_key,
+        &fingerprint,
+        id,
+    )
+    .await?;
     let quotation = load_quotation(&mut tx, company_id, id).await?;
     crate::audit::record_document(
         &mut tx,
@@ -1046,9 +1077,39 @@ pub async fn create_invoice(
     session: &[u8],
     mut input: DocumentInput,
 ) -> Result<Invoice, LedgerError> {
+    if let Some(key) = input.idempotency_key.as_deref() {
+        ledger::validate_key(key)?;
+    }
     apply_document_company(pool, company_id, session, &mut input).await?;
+    let fingerprint = document_fingerprint(&input);
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    if let Some(existing) = reserve_sales(
+        &mut tx,
+        company_id,
+        session,
+        "create_invoice",
+        &input.idempotency_key,
+        &fingerprint,
+        input.vertical_id,
+    )
+    .await?
+    {
+        let today = current_date(pool).await?;
+        let invoice = load_invoice(&mut tx, company_id, existing, &today).await?;
+        tx.commit().await.map_err(ledger::database)?;
+        return Ok(invoice);
+    }
     let id = insert_invoice(&mut tx, company_id, actor, None, &input).await?;
+    store_sales(
+        &mut tx,
+        company_id,
+        session,
+        "create_invoice",
+        &input.idempotency_key,
+        &fingerprint,
+        id,
+    )
+    .await?;
     let today = current_date(pool).await?;
     let invoice = load_invoice(&mut tx, company_id, id, &today).await?;
     crate::audit::record_document(
@@ -1156,6 +1217,94 @@ pub async fn issue_invoice(
     .await
     .map_err(ledger::database)?;
     invoice(pool, company_id, invoice_id).await
+}
+
+fn document_fingerprint(input: &DocumentInput) -> String {
+    let mut hasher = Sha256::new();
+    let mut push = |value: &str| {
+        hasher.update(value.as_bytes());
+        hasher.update([0xff]);
+    };
+    push(&input.organization_id.to_string());
+    push(
+        &input
+            .vertical_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+    );
+    push(input.vertical_code.as_deref().unwrap_or(""));
+    push(&input.document_date);
+    push(input.secondary_date.as_deref().unwrap_or(""));
+    push(&input.reference);
+    push(&input.description);
+    push(&input.operation_reference);
+    for line in &input.lines {
+        push(&line.description);
+        push(&line.quantity);
+        push(&line.unit_price);
+        push(&line.discount_kind);
+        push(&line.discount_value);
+        push(&line.tax_code_id.to_string());
+    }
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+async fn reserve_sales(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    session: &[u8],
+    action: &str,
+    key: &Option<String>,
+    fingerprint: &str,
+    vertical_id: Option<Uuid>,
+) -> Result<Option<Uuid>, LedgerError> {
+    let Some(key) = key.as_deref() else {
+        return Ok(None);
+    };
+    sqlx::query_scalar("SELECT reserve_sales_idempotency_as_session($1, $2, $3, $4, $5, $6)")
+        .bind(company_id)
+        .bind(session)
+        .bind(action)
+        .bind(key)
+        .bind(fingerprint)
+        .bind(vertical_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(ledger::database)
+}
+
+async fn store_sales(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    session: &[u8],
+    action: &str,
+    key: &Option<String>,
+    fingerprint: &str,
+    document_id: Uuid,
+) -> Result<(), LedgerError> {
+    let Some(key) = key.as_deref() else {
+        return Ok(());
+    };
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT store_sales_idempotency_as_session($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(company_id)
+    .bind(session)
+    .bind(action)
+    .bind(key)
+    .bind(fingerprint)
+    .bind(document_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ledger::database)?;
+    Ok(())
 }
 
 async fn apply_document_company(

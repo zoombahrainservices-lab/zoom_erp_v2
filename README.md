@@ -113,6 +113,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Zoom-Server.ps1 status
 
 `packaging\` is a retired one-computer installer with its own database on port 55432. It is not this shared server, and it is not the Electron client in `client\`. Do not start it beside the company database.
 
+The desktop shell in `client\` is Electron 45.2.3 with electron-builder 26.18.1. `scripts\Build-ElectronClient.ps1` builds the Flutter web client once and packages that same output. It produces an unsigned Windows x64 NSIS installer. `npm run pack:mac` and `npm run pack:linux` in `client\` are configuration for macOS x64/arm64 DMG and Linux x64 AppImage/deb. Those packages are not built or signed on this computer. The previous Electron 33.4.11 installer, when copied aside, stays in `client\previous-release\` and is not the current package. The native Windows application remains `desktop\build\windows\x64\runner\Release\zoom_accounting.exe`.
+
+The named tunnel in `deploy\cloudflared\config.yml` stays stopped until a real hostname replaces `REPLACE_WITH_HOSTNAME` and a business user has enrolled an authenticator. A passing MFA test marker is not that enrollment. Do not publish PostgreSQL.
+
 ## Desktop client for other computers
 
 The Windows installer is `client\dist\ZoomAccounting-Client-Setup-1.0.0.exe`. It packages the Flutter web interface. It does not contain PostgreSQL, the business database, or server secrets. On first launch it asks for the server address and does not assume localhost. On this computer the address is `http://127.0.0.1:8080`. A remote computer must use the stable `https://` address once that hostname exists. The choice is saved in `%APPDATA%\ZoomAccountingClient\server.json` and is kept across reinstall and uninstall. macOS and Linux build settings are in `client\package.json` and have not been built.

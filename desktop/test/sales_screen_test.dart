@@ -320,6 +320,122 @@ void main() {
     expect(find.text('Download PDF'), findsOneWidget);
     expect(find.text('Line description'), findsNothing);
   });
+
+  testWidgets('a phone window keeps invoice fields and payment allocation reachable', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/organizations')) {
+        return http.Response(
+          jsonEncode({
+            'organizations': [
+              {'id': 'customer-1', 'name': 'srk', 'is_customer': true},
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/accounts')) {
+        return http.Response(
+          jsonEncode({
+            'accounts': [
+              {
+                'id': 'sales',
+                'code': '4000',
+                'name': 'Sales Revenue',
+                'account_type': 'income',
+                'reporting_category': 'revenue',
+                'active': true,
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/tax-codes')) {
+        return http.Response(jsonEncode({'tax_codes': []}), 200);
+      }
+      if (path.endsWith('/invoices')) {
+        return http.Response(
+          jsonEncode({
+            'invoices': [],
+            'total_count': 0,
+            'total_amount': '0.000',
+            'total_outstanding': '0.000',
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/quotations')) {
+        return http.Response(
+          jsonEncode({
+            'quotations': [],
+            'total_count': 0,
+            'total_amount': '0.000',
+          }),
+          200,
+        );
+      }
+      if (path.endsWith('/receipts')) {
+        return http.Response(
+          jsonEncode({
+            'receipts': [],
+            'total_count': 0,
+            'total_amount': '0.000',
+            'total_unallocated': '0.000',
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final api = LedgerApi(
+      client: client,
+      baseUri: Uri.parse('http://127.0.0.1:8080'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SalesScreen(
+              ledger: api,
+              sales: SalesApi(client: client, baseUri: api.baseUri),
+              token: 'memory-token',
+              companyId: 'company-a',
+              companyName: 'Test Company A',
+              role: 'accountant',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New invoice'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Issue date'), findsOneWidget);
+    expect(find.text('Invoice description'), findsOneWidget);
+    expect(find.text('+ Add line'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await tester.pump();
+    expect(find.text('Invoice description'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Back to invoices'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Payments in'));
+    await tester.pumpAndSettle();
+    expect(find.text('New payment in'), findsOneWidget);
+    expect(find.text('No payments yet.'), findsOneWidget);
+  });
 }
 
 Map<String, Object> _tax(

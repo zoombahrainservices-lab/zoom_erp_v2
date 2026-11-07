@@ -63,6 +63,7 @@ pub enum SessionError {
     MfaNotPending,
     InvalidCode,
     Throttled,
+    RemoteSessionRequired,
 }
 
 pub async fn login(
@@ -116,7 +117,7 @@ pub async fn login(
     if let Some(outcome) = mfa_after_password(pool, &user, remote).await? {
         return Ok(outcome);
     }
-    issue_session(pool, auth, &user)
+    issue_session(pool, auth, &user, "local")
         .await
         .map(LoginOutcome::Session)
 }
@@ -125,6 +126,7 @@ async fn issue_session(
     pool: &PgPool,
     auth: AuthSettings,
     user: &UserSecret,
+    assurance: &str,
 ) -> Result<LoginSuccess, SessionError> {
     let token = generate_token().map_err(|_| SessionError::Unavailable)?;
     let token_hash = hash_token(&token);
@@ -147,6 +149,7 @@ async fn issue_session(
         .execute(&mut *transaction)
         .await
         .map_err(unavailable)?;
+    note_assurance(&mut transaction, &token_hash, assurance).await?;
     sqlx::query(
         "INSERT INTO security_audit_events
             (event_type, outcome, actor_user_id, target_user_id, username)
@@ -167,6 +170,20 @@ async fn issue_session(
             token_hash,
         },
     })
+}
+
+async fn note_assurance(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    token_hash: &[u8],
+    assurance: &str,
+) -> Result<(), SessionError> {
+    sqlx::query("SELECT note_session_assurance($1, $2)")
+        .bind(token_hash)
+        .bind(assurance)
+        .execute(&mut **transaction)
+        .await
+        .map_err(unavailable)?;
+    Ok(())
 }
 
 async fn mfa_after_password(
@@ -456,6 +473,7 @@ pub async fn complete_mfa(
         .execute(&mut *transaction)
         .await
         .map_err(unavailable)?;
+    note_assurance(&mut transaction, &session_hash, "remote").await?;
     sqlx::query(
         "INSERT INTO security_audit_events
             (event_type, outcome, actor_user_id, target_user_id, username)
@@ -535,6 +553,7 @@ pub async fn authenticate(
     pool: &PgPool,
     auth: AuthSettings,
     token: &str,
+    remote: bool,
 ) -> Result<Account, SessionError> {
     if !valid_token_shape(token) {
         return Err(SessionError::Unauthenticated);
@@ -542,6 +561,16 @@ pub async fn authenticate(
     ensure_runtime_cannot_change_schema(pool).await?;
     let token_hash = hash_token(token);
     let _ = auth;
+    if remote {
+        let assurance = sqlx::query_scalar::<_, String>("SELECT session_assurance($1)")
+            .bind(token_hash.as_slice())
+            .fetch_one(pool)
+            .await
+            .map_err(session_lookup)?;
+        if assurance != "remote" {
+            return Err(SessionError::RemoteSessionRequired);
+        }
+    }
     let account = sqlx::query_as::<_, AccountRow>(
         "SELECT id, username, is_platform_admin FROM resolve_login_session($1)",
     )

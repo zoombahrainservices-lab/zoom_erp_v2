@@ -25,6 +25,9 @@ app.whenReady().then(async () => {
   const shell = await listen({
     webRoot: path.join(__dirname, 'web'),
     settingsPath: path.join(userData, 'server.json'),
+    recoveryPath: path.join(userData, 'recovery.json'),
+    instancePath: path.join(userData, 'instance.json'),
+    preferredPort: 8091,
   });
   fs.mkdirSync(userData, { recursive: true });
   fs.writeFileSync(shellFile, `${JSON.stringify({
@@ -66,7 +69,22 @@ app.whenReady().then(async () => {
       event.preventDefault();
     }
   };
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const lockedWeb = {
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    webviewTag: false,
+    nodeIntegrationInWorker: false,
+    nodeIntegrationInSubFrames: false,
+  };
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('blob:')) {
+      return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: lockedWeb } };
+    }
+    return { action: 'deny' };
+  });
   window.webContents.on('will-navigate', allowNavigation);
   window.webContents.on('will-redirect', allowNavigation);
 

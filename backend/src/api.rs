@@ -352,6 +352,7 @@ enum ApiError {
     MfaNotPending,
     InvalidCode,
     Throttled,
+    RemoteSessionRequired,
 }
 
 impl From<SessionError> for ApiError {
@@ -367,6 +368,7 @@ impl From<SessionError> for ApiError {
             SessionError::MfaNotPending => Self::MfaNotPending,
             SessionError::InvalidCode => Self::InvalidCode,
             SessionError::Throttled => Self::Throttled,
+            SessionError::RemoteSessionRequired => Self::RemoteSessionRequired,
         }
     }
 }
@@ -388,6 +390,7 @@ impl axum::response::IntoResponse for ApiError {
             Self::MfaNotPending => (StatusCode::CONFLICT, "mfa_not_pending"),
             Self::InvalidCode => (StatusCode::UNAUTHORIZED, "invalid_code"),
             Self::Throttled => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
+            Self::RemoteSessionRequired => (StatusCode::UNAUTHORIZED, "remote_sign_in_required"),
         };
         (status, Json(serde_json::json!({ "error": error }))).into_response()
     }

@@ -219,6 +219,32 @@ void main() {
     expect(find.text('Test Company A'), findsNothing);
   });
 
+  testWidgets('a phone window opens sections from the menu', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _authApi((request) async {
+      return _routes(
+        request,
+        [_company('company-a', 'Test Company A', 'accountant')],
+        verticals: [_north],
+      );
+    });
+
+    await _signIn(tester, api);
+
+    expect(find.byIcon(Icons.menu), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Sale'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sale'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   test('scope options never offer complete books without every vertical', () {
     const north = BusinessVertical(id: 'n', code: 'N', name: 'North');
     final limited = scopeOptions(

@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -15,6 +13,8 @@ import 'invoice_word.dart';
 import 'ledger_api.dart';
 import 'local_files.dart';
 import 'ledger_page.dart';
+import 'operation_recovery.dart';
+import 'zoom_layout.dart';
 import 'zoom_design.dart';
 import 'logo_png.dart';
 import 'money.dart';
@@ -44,6 +44,8 @@ class SalesScreen extends StatefulWidget {
     required this.role,
     this.initialArea = 'invoices',
     this.openEditor = false,
+    this.username = '',
+    this.serverIdentity = '',
     super.key,
   });
 
@@ -55,6 +57,8 @@ class SalesScreen extends StatefulWidget {
   final String role;
   final String initialArea;
   final bool openEditor;
+  final String username;
+  final String serverIdentity;
 
   @override
   State<SalesScreen> createState() => _SalesScreenState();
@@ -118,8 +122,7 @@ class _SalesScreenState extends State<SalesScreen> {
   String? _error;
   final _invoiceErrors = <String, String>{};
   String? _notice;
-  String? _commandKey;
-  String? _commandFingerprint;
+  final _operations = OperationStore();
   bool _busy = false;
   bool _loaded = false;
   bool _editing = false;
@@ -148,6 +151,50 @@ class _SalesScreenState extends State<SalesScreen> {
     _asOf.text = today;
     _area = widget.initialArea;
     _load();
+    _restoreOperations();
+  }
+
+  Future<String?> _stableKey(String action, String fingerprint) async {
+    _operations.use(_recoveryScope);
+    await _operations.load();
+    final hashed = operationFingerprint(fingerprint);
+    final pending = _operations
+        .pending(widget.companyId, verticalId: widget.sales.scope.verticalId)
+        .where((item) => item.action == action);
+    final attempt = pending.isEmpty
+        ? OperationAttempt(
+            companyId: widget.companyId,
+            action: action,
+            verticalId: widget.sales.scope.verticalId,
+          )
+        : pending.first;
+    if (!attempt.prepare(hashed)) {
+      return null;
+    }
+    attempt.uncertain = true;
+    await _operations.save(attempt);
+    return attempt.key;
+  }
+
+  Future<void> _clearAction(String action) async {
+    _operations.use(_recoveryScope);
+    await _operations.clear(widget.companyId, action);
+  }
+
+  Future<void> _restoreOperations() async {
+    _operations.use(_recoveryScope);
+    await _operations.load();
+    if (!mounted) {
+      return;
+    }
+    final pending = _operations.pending(widget.companyId);
+    if (pending.isEmpty) {
+      return;
+    }
+    setState(() {
+      _notice =
+          'A previous ${pending.first.action.replaceAll('_', ' ')} is still unchecked. Use Check status before posting it again.';
+    });
   }
 
   @override
@@ -299,7 +346,6 @@ class _SalesScreenState extends State<SalesScreen> {
     _lines
       ..clear()
       ..add(line);
-    _commandKey = null;
     setState(() => _editing = true);
     _contactsFor(_customerId);
   }
@@ -483,7 +529,35 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   String _fingerprint() {
-    return '$_area|${_documentBody()}';
+    return operationFingerprint('$_area|${_documentBody()}');
+  }
+
+  RecoveryScope get _recoveryScope {
+    return RecoveryScope(
+      server: widget.serverIdentity.isEmpty
+          ? widget.sales.baseUri.origin
+          : widget.serverIdentity,
+      username: widget.username,
+    );
+  }
+
+  String _salesAction(String path) {
+    if (path.endsWith('/issue')) {
+      return path.contains('quotation') ? 'issue_quotation' : 'issue_invoice';
+    }
+    if (path.endsWith('/convert')) {
+      return 'convert_quotation';
+    }
+    if (path.endsWith('/allocations')) {
+      return 'allocate_receipt';
+    }
+    if (path.endsWith('/reverse')) {
+      return 'reverse_receipt';
+    }
+    if (path == 'receipts') {
+      return 'post_receipt';
+    }
+    return 'create_${_area == 'quotations' ? 'quotation' : 'invoice'}';
   }
 
   Future<bool> _saveDraft({bool closeEditor = true}) async {
@@ -501,14 +575,30 @@ class _SalesScreenState extends State<SalesScreen> {
     });
     try {
       await _attachVatCodes();
+      final creating = _open?['id'] == null;
+      final action = _area == 'quotations' ? 'create_quotation' : 'create_invoice';
+      final key = creating ? await _stableKey(action, _fingerprint()) : null;
+      if (creating && key == null) {
+        setState(() {
+          _busy = false;
+          _error = 'Check the previous draft before changing it.';
+        });
+        return false;
+      }
       final saved = await widget.sales.saveDocument(
         widget.token,
         widget.companyId,
         _area,
-        _documentBody(),
+        {
+          ..._documentBody(),
+          if (key != null) 'idempotency_key': key,
+        },
         id: _open?['id'] as String?,
         version: _open?['version'] as int?,
       );
+      if (key != null) {
+        await _clearAction(action);
+      }
       if (!mounted) {
         return false;
       }
@@ -670,9 +760,13 @@ class _SalesScreenState extends State<SalesScreen> {
     if (confirmed != true || !mounted) {
       return;
     }
-    if (_commandKey == null || _commandFingerprint != fingerprint) {
-      _commandKey = _newKey();
-      _commandFingerprint = fingerprint;
+    final action = _salesAction(path);
+    final key = await _stableKey(action, fingerprint);
+    if (key == null) {
+      setState(() {
+        _error = 'Check the previous ${action.replaceAll('_', ' ')} before changing it.';
+      });
+      return;
     }
     setState(() {
       _busy = true;
@@ -683,9 +777,9 @@ class _SalesScreenState extends State<SalesScreen> {
         widget.token,
         widget.companyId,
         path,
-        {...body, 'idempotency_key': _commandKey},
+        {...body, 'idempotency_key': key},
       );
-      _commandKey = null;
+      await _clearAction(action);
       if (!mounted) {
         return;
       }
@@ -700,7 +794,7 @@ class _SalesScreenState extends State<SalesScreen> {
         return;
       }
       if (!error.uncertain) {
-        _commandKey = null;
+        await _clearAction(action);
       }
       setState(() {
         _busy = false;
@@ -811,14 +905,6 @@ class _SalesScreenState extends State<SalesScreen> {
     }
   }
 
-  String _newKey() {
-    final random = Random.secure();
-    return List.generate(
-      16,
-      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-    ).join();
-  }
-
   String _preview() {
     try {
       final priced = _lines.map((line) {
@@ -903,6 +989,8 @@ class _SalesScreenState extends State<SalesScreen> {
             customer: true,
             canWrite: _canWrite,
             initialSourceId: _correctionInvoiceId,
+            username: widget.username,
+            serverIdentity: widget.serverIdentity,
           )
         else if (_area == 'statement')
           Column(
@@ -1245,8 +1333,19 @@ class _SalesScreenState extends State<SalesScreen> {
       _notice = null;
     });
     try {
+      final payKey = await _stableKey(
+        'post_receipt',
+        '$invoiceId|$paidAmount|$accountId',
+      );
+      if (payKey == null) {
+        setState(() {
+          _busy = false;
+          _error = 'Check the previous receipt before changing it.';
+        });
+        return;
+      }
       final payload = <String, Object?>{
-        'idempotency_key': _newKey(),
+        'idempotency_key': payKey,
         'receipt_date': dateToApi(DateTime.now()),
         'cash_account_id': accountId,
         'amount': paidAmount,
@@ -1289,6 +1388,7 @@ class _SalesScreenState extends State<SalesScreen> {
           payload,
         );
       }
+      await _clearAction('post_receipt');
       if (!mounted) {
         return;
       }
@@ -1869,24 +1969,13 @@ class _SalesScreenState extends State<SalesScreen> {
 
   Widget _invoiceLine(int index, bool issued) {
     final line = _lines[index];
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            flex: 4,
-            child: TextField(
+    final item = TextField(
               controller: line.description,
               enabled: !issued && !_busy,
               onChanged: issued || _busy ? null : (_) => setState(() {}),
               decoration: _fieldDecoration(null, hint: 'Item'),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 2,
-            child: Column(
+            );
+    final quantity = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 FieldErrorText(_invoiceErrors['lines[$index].quantity']),
@@ -1901,12 +1990,8 @@ class _SalesScreenState extends State<SalesScreen> {
                   decoration: _fieldDecoration(null),
                 ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 2,
-            child: Column(
+            );
+    final price = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 FieldErrorText(_invoiceErrors['lines[$index].unit_price']),
@@ -1922,12 +2007,8 @@ class _SalesScreenState extends State<SalesScreen> {
                   decoration: _fieldDecoration(null, hint: '0.000'),
                 ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 3,
-            child: DropdownButtonFormField<String>(
+            );
+    final vat = DropdownButtonFormField<String>(
               key: ValueKey('vat-$index-${line.vat}'),
               initialValue: line.vat,
               isExpanded: true,
@@ -1939,14 +2020,9 @@ class _SalesScreenState extends State<SalesScreen> {
               onChanged: issued || _busy
                   ? null
                   : (value) => setState(() => line.vat = value ?? line.vat),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 2,
-            child: Text(_lineAmount(line), textAlign: TextAlign.right),
-          ),
-          SizedBox(
+            );
+    final amount = Text(_lineAmount(line), textAlign: TextAlign.right);
+    final remove = SizedBox(
             width: 40,
             child: !issued && _lines.length > 1
                 ? IconButton(
@@ -1959,9 +2035,36 @@ class _SalesScreenState extends State<SalesScreen> {
                     icon: const Icon(Icons.delete_outline),
                   )
                 : const SizedBox.shrink(),
-          ),
-        ],
-      ),
+          );
+    final fields = [item, quantity, price, vat, amount];
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: zoomPhone(context)
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final field in fields) ...[
+                  field,
+                  const SizedBox(height: 8),
+                ],
+                remove,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(flex: 4, child: item),
+                const SizedBox(width: 8),
+                Expanded(flex: 2, child: quantity),
+                const SizedBox(width: 8),
+                Expanded(flex: 2, child: price),
+                const SizedBox(width: 8),
+                Expanded(flex: 3, child: vat),
+                const SizedBox(width: 8),
+                Expanded(flex: 2, child: amount),
+                remove,
+              ],
+            ),
     );
   }
 
@@ -3226,6 +3329,9 @@ class _LineHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (zoomPhone(context)) {
+      return const SizedBox.shrink();
+    }
     return Container(
       height: 40,
       color: ZoomColors.heading,

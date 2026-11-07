@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zoom_accounting/operation_recovery.dart';
+import 'package:zoom_accounting/operation_storage.dart';
 import 'package:zoom_accounting/operation_storage_io.dart';
 
 void main() {
@@ -12,8 +13,10 @@ void main() {
         'zoom-operation-recovery',
       );
       addTearDown(() => directory.delete(recursive: true));
+      const scope = RecoveryScope(server: 'http://127.0.0.1:8080', username: 'ada');
       final store = OperationStore(
         storage: IoOperationStorage(directory: directory),
+        scope: scope,
       );
       final attempt = OperationAttempt(
         companyId: 'company-1',
@@ -35,6 +38,7 @@ void main() {
 
       final restored = OperationStore(
         storage: IoOperationStorage(directory: directory),
+        scope: scope,
       );
       await restored.load();
       final pending = restored.pending('company-1');
@@ -42,6 +46,32 @@ void main() {
       expect(pending.single.key, key);
       expect(pending.single.action, 'create_bill');
       expect(restored.pending('company-2'), isEmpty);
+      expect(restored.pending('company-1', verticalId: 'vertical-9'), isEmpty);
+      expect(
+        restored.pending('company-1', verticalId: 'vertical-1').single.key,
+        key,
+      );
+
+      final otherServer = OperationStore(
+        storage: IoOperationStorage(directory: directory),
+        scope: const RecoveryScope(
+          server: 'https://books.example',
+          username: 'ada',
+        ),
+      );
+      await otherServer.load();
+      expect(otherServer.pending('company-1'), isEmpty);
+
+      final otherUser = OperationStore(
+        storage: IoOperationStorage(directory: directory),
+        scope: const RecoveryScope(
+          server: 'http://127.0.0.1:8080',
+          username: 'other',
+        ),
+      );
+      await otherUser.load();
+      expect(otherUser.pending('company-1'), isEmpty);
+      expect(operationFingerprint('100.000'), isNot(contains('100.000')));
 
       pending.single.uncertain = false;
       expect(pending.single.prepare('payload-b'), isTrue);

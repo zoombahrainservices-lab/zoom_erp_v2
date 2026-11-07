@@ -211,8 +211,8 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
         builder: (context) => AlertDialog(
           title: Text(row['file_name'] as String? ?? 'Attachment'),
           content: SizedBox(
-            width: 640,
-            height: 420,
+            width: (MediaQuery.sizeOf(context).width - 48).clamp(160, 640).toDouble(),
+            height: (MediaQuery.sizeOf(context).height * 0.55).clamp(160, 420).toDouble(),
             child:
                 widget.previewBuilder?.call(data, type) ??
                 (type == 'application/pdf'

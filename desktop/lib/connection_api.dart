@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'build_info.dart';
 import 'client_shell.dart';
 
 enum EndpointKind { connected, unavailable, timedOut, invalid }
@@ -162,7 +163,10 @@ class ConnectionApi {
       response = await client
           .get(
             baseUri.resolve('/diagnostics'),
-            headers: {'authorization': 'Bearer $token'},
+            headers: {
+              'authorization': 'Bearer $token',
+              if (clientBuild.isNotEmpty) 'x-zoom-client': clientBuild,
+            },
           )
           .timeout(timeout);
     } on TimeoutException {

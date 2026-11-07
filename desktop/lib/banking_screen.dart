@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -9,6 +8,7 @@ import 'date_fields.dart';
 import 'field_error.dart';
 import 'ledger_api.dart';
 import 'local_files.dart';
+import 'operation_recovery.dart';
 import 'sales_api.dart';
 import 'zoom_design.dart';
 
@@ -32,6 +32,8 @@ class BankingScreen extends StatefulWidget {
     this.sales,
     this.canWrite = false,
     this.canManage = false,
+    this.username = '',
+    this.serverIdentity = '',
     super.key,
   });
 
@@ -43,6 +45,8 @@ class BankingScreen extends StatefulWidget {
   final SalesApi? sales;
   final bool canWrite;
   final bool canManage;
+  final String username;
+  final String serverIdentity;
 
   @override
   State<BankingScreen> createState() => _BankingScreenState();
@@ -65,6 +69,7 @@ class _BankingScreenState extends State<BankingScreen> {
   final _fields = <String, GlobalKey>{};
   final _focus = <String, FocusNode>{};
   final _keys = <String, String>{};
+  final _operations = OperationStore();
   var _area = 'Accounts';
   var _entry = 'internal_transfer';
   var _statementAction = 'match_transfer';
@@ -142,7 +147,31 @@ class _BankingScreenState extends State<BankingScreen> {
     _date.text = today;
     _from.text = today;
     _to.text = today;
+    _restoreKeys();
     _load();
+  }
+
+  RecoveryScope get _scope {
+    return RecoveryScope(
+      server: widget.serverIdentity.isEmpty
+          ? widget.ledger.baseUri.origin
+          : widget.serverIdentity,
+      username: widget.username,
+    );
+  }
+
+  Future<void> _restoreKeys() async {
+    _operations.use(_scope);
+    await _operations.load();
+    if (!mounted) {
+      return;
+    }
+    for (final record in _operations.pending(widget.companyId)) {
+      final key = record.key;
+      if (key != null) {
+        _keys[record.action] = key;
+      }
+    }
   }
 
   @override
@@ -182,15 +211,25 @@ class _BankingScreenState extends State<BankingScreen> {
 
   String _command(String action) {
     return _keys.putIfAbsent(action, () {
-      final random = Random.secure();
-      return List.generate(
-        16,
-        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-      ).join();
+      final key = newOperationKey();
+      final attempt = OperationAttempt(
+        companyId: widget.companyId,
+        action: action,
+        key: key,
+        fingerprint: operationFingerprint(action),
+        uncertain: true,
+      );
+      _operations.use(_scope);
+      _operations.save(attempt);
+      return key;
     });
   }
 
-  void _done(String action) => _keys.remove(action);
+  void _done(String action) {
+    _keys.remove(action);
+    _operations.use(_scope);
+    _operations.clear(widget.companyId, action);
+  }
 
   Future<void> _load() async {
     setState(() {
@@ -1588,7 +1627,9 @@ class _BankingScreenState extends State<BankingScreen> {
                 children: [
                   if (row['state'] == 'in_transit') ...[
                     SizedBox(
-                      width: 220,
+                      width: MediaQuery.sizeOf(context).width < 760
+                          ? MediaQuery.sizeOf(context).width - 48
+                          : 220,
                       child: LabeledField(
                         fieldKey: _key('clearance_date'),
                         error: _errors['clearance_date'],
