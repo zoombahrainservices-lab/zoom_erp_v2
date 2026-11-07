@@ -1291,20 +1291,19 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   Widget _recoveryActions() {
     return Align(
       alignment: Alignment.centerLeft,
-      child: Wrap(
-        spacing: 8,
+      child: ZoomButtonRow(
         children: [
-          TextButton(
+          ZoomQuietButton(
+            label: 'Check status',
             onPressed: _busy ? null : _checkStatus,
-            child: const Text('Check status'),
           ),
-          TextButton(
+          ZoomQuietButton(
+            label: 'Retry safely',
             onPressed: _busy ? null : _retryUncertain,
-            child: const Text('Retry safely'),
           ),
-          TextButton(
+          ZoomQuietButton(
+            label: 'Start a new transaction',
             onPressed: _busy ? null : _startFresh,
-            child: const Text('Start a new transaction'),
           ),
         ],
       ),
@@ -1892,23 +1891,18 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
               canAdd: false,
             ),
             _dateRow([(_from, 'From'), (_to, 'To'), (_asOf, 'Aging date')]),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            ZoomButtonRow(
               children: [
-                FilledButton(
+                ZoomToolbarButton(
+                  label: 'Show statement and aging',
                   onPressed: _busy ? null : _loadStatement,
-                  style: statementActionStyle(),
-                  child: const Text('Show statement and aging'),
                 ),
-                OutlinedButton(
+                ZoomOutlineButton(
                   key: const Key('purchase-statement-excel'),
+                  label: 'Download Excel',
                   onPressed: _busy || statement == null
                       ? null
                       : _downloadStatement,
-                  style: statementOutlineStyle(),
-                  child: const Text('Download Excel'),
                 ),
               ],
             ),
@@ -2789,8 +2783,13 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
         ),
         taxRate: parseTaxRate('${tax?['rate'] ?? '0'}'),
       );
+      final posted = purchaseLineCost(
+        priced,
+        recoverable: _recoverable && _taxAllowsRecovery(),
+      );
       money =
-          'Subtotal ${formatBhd(priced.extended)}    VAT ${formatBhd(priced.tax)}    Total ${formatBhd(priced.total)} BHD';
+          'Subtotal ${formatBhd(priced.extended)}    VAT ${formatBhd(priced.tax)}    Total ${formatBhd(priced.total)} BHD\n'
+          'Cost ${formatBhd(posted.cost)}    Recoverable VAT ${formatBhd(posted.inputVat)}';
     } on MoneyException {
       money = 'Total —';
     }
@@ -2860,39 +2859,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     required List<Widget> children,
     String? note,
   }) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF7F9FA),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFD0D7DC)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: zoomDarkBlue,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          if (note != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              note,
-              style: const TextStyle(color: Color(0xFF5C6B73), fontSize: 13),
-            ),
-          ],
-          const SizedBox(height: 16),
-          for (var index = 0; index < children.length; index++) ...[
-            if (index > 0) const SizedBox(height: 16),
-            children[index],
-          ],
-        ],
-      ),
-    );
+    return ZoomFormCard(title: title, note: note, children: children);
   }
 
   Widget _recordCard({
@@ -2900,33 +2867,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     required String detail,
     required List<Widget> children,
   }) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFD0D7DC)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: zoomDarkBlue,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          if (detail.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(detail, style: const TextStyle(color: Color(0xFF5C6B73))),
-          ],
-          if (children.isNotEmpty) const SizedBox(height: 12),
-          ...children,
-        ],
-      ),
-    );
+    return ZoomRecordCard(title: title, detail: detail, children: children);
   }
 
   Widget _amountTile(String label, String amount) {

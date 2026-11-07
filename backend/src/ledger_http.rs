@@ -1,11 +1,13 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::access::{self, AccessError, ReportScope, Scope, View};
+use crate::audit;
 use crate::company_setup::{self, OrganizationInput};
 use crate::extract::CurrentAccount;
 use crate::ledger::{self, LedgerError};
@@ -126,6 +128,75 @@ pub fn routes() -> Router<ApiState> {
             "/companies/{company_id}/organizations/{organization_id}/contacts",
             get(list_contacts).post(create_contact),
         )
+        .route("/companies/{company_id}/audit-events", get(audit_events))
+        .route(
+            "/companies/{company_id}/audit-events.csv",
+            get(audit_events_csv),
+        )
+}
+
+async fn audit_events(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<AuditQuery>,
+) -> Result<Json<audit::Page>, HttpError> {
+    authorize_audit(&state, &account, company_id).await?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    Ok(Json(
+        audit::list(&state.pool, company_id, query.into_filter(limit)).await?,
+    ))
+}
+
+async fn audit_events_csv(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(mut query): Query<AuditQuery>,
+) -> Result<axum::response::Response, HttpError> {
+    authorize_audit(&state, &account, company_id).await?;
+    query.cursor = None;
+    let page = audit::list(
+        &state.pool,
+        company_id,
+        query.into_filter(audit::EXPORT_LIMIT),
+    )
+    .await?;
+    if page.next_cursor.is_some() {
+        return Err(HttpError::Validation {
+            code: "export_too_large",
+            message: "Narrow the filters before exporting more than 10000 rows.",
+        });
+    }
+    audit::record_export(&state.pool, account.id, company_id, page.events.len()).await?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"audit-history.csv\"",
+            ),
+        ],
+        audit::csv(&page),
+    )
+        .into_response())
+}
+
+/// Audit history covers every vertical and company-level record, so it needs
+/// access to all verticals as well as the permission.
+async fn authorize_audit(
+    state: &ApiState,
+    account: &crate::session::Account,
+    company_id: Uuid,
+) -> Result<(), HttpError> {
+    let scope = authorize(state, account, company_id, "view_audit").await?;
+    if !scope.all_verticals {
+        return Err(HttpError::Denied {
+            code: "company_wide_required",
+            message: "Audit history covers every vertical, so it needs access to all verticals.",
+        });
+    }
+    Ok(())
 }
 
 async fn get_settings(
@@ -1310,6 +1381,33 @@ impl From<reports::TrialBalance> for TrialBalanceBody {
                     credit: account.credit,
                 })
                 .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    from: Option<String>,
+    to: Option<String>,
+    category: Option<String>,
+    actor: Option<String>,
+    search: Option<String>,
+    vertical: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+impl AuditQuery {
+    fn into_filter(self, limit: i64) -> audit::Filter {
+        audit::Filter {
+            from: self.from,
+            to: self.to,
+            category: self.category,
+            actor: self.actor,
+            search: self.search,
+            vertical: self.vertical,
+            cursor: self.cursor,
+            limit,
         }
     }
 }

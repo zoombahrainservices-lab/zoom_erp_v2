@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'banking_api.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
+import 'ledger_page.dart';
 import 'money.dart';
 import 'sales_api.dart';
 import 'zoom_design.dart';
@@ -297,7 +298,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             const SizedBox(width: ZoomSpace.button),
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
-              child: ZoomPrimaryButton(
+              child: ZoomToolbarButton(
                 label: 'Apply',
                 onPressed: _busy ? null : _load,
               ),
@@ -311,11 +312,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
           Text(_status!),
         ],
         if (_error != null) ...[
-          const SizedBox(height: 8),
-          Text(_error!, style: const TextStyle(color: Color(0xFFFFB4B4))),
-          TextButton(
-            onPressed: _busy ? null : _load,
-            child: const Text('Retry'),
+          LedgerErrorText(_error),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomOutlineButton(
+              label: 'Retry',
+              onPressed: _busy ? null : _load,
+            ),
           ),
         ],
         if (!_loaded && _status == null)
@@ -392,21 +395,25 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   : 'Cash in hand ${_bhd(_cash!)}. Customer receipts are under Sale. Internal transfers are under Banking and are not income.',
             ),
           ], columns: 2),
-          const SizedBox(height: 16),
+          const SizedBox(height: ZoomSpace.section),
           const Text('Recent transactions', style: ZoomType.sectionTitle),
-          if (period.isEmpty)
-            const Text('No invoices in this period.')
-          else
-            for (final invoice in period.take(8))
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  '${invoice['customer_name'] ?? ''}  ·  ${invoice['document_number'] ?? 'Draft'}',
-                ),
-                subtitle: Text(_saleSubtitle(invoice)),
-                trailing: Text(_bhd(invoice['total'] as String?)),
-                onTap: () => widget.onAction('invoices'),
-              ),
+          const SizedBox(height: ZoomSpace.chip),
+          ZoomTable(
+            headers: const ['Date', 'Number', 'Customer', 'Total', 'Settlement'],
+            amountFrom: 3,
+            empty: 'No invoices in this period.',
+            onRowTap: (_) => widget.onAction('invoices'),
+            rows: [
+              for (final invoice in period.take(8))
+                [
+                  invoice['invoice_date'] as String? ?? '',
+                  invoice['document_number'] as String? ?? 'Draft',
+                  '${invoice['customer_name'] ?? ''}',
+                  _bhd(invoice['total'] as String?),
+                  _settlement(invoice),
+                ],
+            ],
+          ),
           const SizedBox(height: 16),
           const Text('Shortcuts', style: ZoomType.sectionTitle),
           const SizedBox(height: ZoomSpace.chip),
@@ -473,8 +480,8 @@ class _Panel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(title, style: ZoomType.sectionTitle),
-          const SizedBox(height: 8),
-          Text(body),
+          const SizedBox(height: ZoomSpace.chip),
+          Text(body, style: ZoomType.body),
         ],
       ),
     );
@@ -516,7 +523,7 @@ class _SummaryCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          Text(detail),
+          Text(detail, style: ZoomType.muted),
         ],
       ),
     );
@@ -545,14 +552,11 @@ String _bhd(String? amount) {
   }
 }
 
-String _saleSubtitle(Map<String, dynamic> invoice) {
-  final settlement = switch (invoice['settlement']) {
+String _settlement(Map<String, dynamic> invoice) {
+  return switch (invoice['settlement']) {
     'paid' => 'Paid',
     'part_paid' => 'Part paid',
     'unpaid' => invoice['overdue'] == true ? 'Overdue' : 'Unpaid',
     _ => invoice['state'] as String? ?? '',
   };
-  final total = _bhd(invoice['total'] as String?);
-  final date = invoice['invoice_date'] as String? ?? '';
-  return '$date  ·  $total  ·  $settlement';
 }

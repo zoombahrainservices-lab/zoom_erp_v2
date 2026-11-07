@@ -82,6 +82,9 @@ SalesLineAmounts priceSalesLine({
   required BigInt taxRate,
 }) {
   final extended = _roundDiv(quantity * unitPrice, _quantityScale);
+  if (extended > maxBhdMillimes) {
+    throw const MoneyException('That line amount is outside the supported range.');
+  }
   final BigInt discount;
   if (discountKind == 'percent') {
     discount = _roundDiv(extended * discountValue, _percentDivisor);
@@ -121,12 +124,27 @@ SalesTotals sumSalesLines(List<SalesLineAmounts> lines) {
   if (total <= BigInt.zero) {
     throw const MoneyException('The document total must be greater than zero.');
   }
+  if (total > maxBhdMillimes) {
+    throw const MoneyException(
+      'The document total cannot exceed 99999999999999999.999 BHD.',
+    );
+  }
   return SalesTotals(
     subtotal: subtotal,
     discount: discount,
     tax: tax,
     total: total,
   );
+}
+
+/// Purchase cost and input VAT for one priced line, as posted by the server.
+({BigInt cost, BigInt inputVat}) purchaseLineCost(
+  SalesLineAmounts line, {
+  required bool recoverable,
+}) {
+  return recoverable
+      ? (cost: line.net, inputVat: line.tax)
+      : (cost: line.net + line.tax, inputVat: BigInt.zero);
 }
 
 BigInt _parseScaled(

@@ -29,7 +29,13 @@ impl FromRequestParts<ApiState> for CurrentAccount {
             Err(
                 SessionError::InvalidCredentials
                 | SessionError::Unauthenticated
-                | SessionError::NotFound,
+                | SessionError::NotFound
+                | SessionError::MfaEnrollmentRequired
+                | SessionError::MfaLocalOnly
+                | SessionError::MfaAlreadyEnrolled
+                | SessionError::MfaNotPending
+                | SessionError::InvalidCode
+                | SessionError::Throttled,
             ) => Err(rejection(
                 StatusCode::UNAUTHORIZED,
                 "authentication_required",

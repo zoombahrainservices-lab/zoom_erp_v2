@@ -134,9 +134,7 @@ ThemeData zoomTheme() {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: zoomOutlineButtonStyle(),
     ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: ZoomColors.ink),
-    ),
+    textButtonTheme: TextButtonThemeData(style: zoomQuietButtonStyle()),
     inputDecorationTheme: const InputDecorationTheme(
       isDense: true,
       filled: true,
@@ -410,6 +408,9 @@ class ZoomTable extends StatefulWidget {
     required this.rows,
     this.empty = 'Nothing to show.',
     this.amountFrom,
+    this.onRowTap,
+    this.trailing,
+    this.emptyKey,
     super.key,
   });
 
@@ -419,6 +420,14 @@ class ZoomTable extends StatefulWidget {
 
   /// Columns from this index align to the right. Use it for amounts.
   final int? amountFrom;
+
+  /// Called with the row index. The checkbox column stays hidden.
+  final void Function(int index)? onRowTap;
+
+  /// One widget per row, shown in a final column. Use it for Open.
+  final List<Widget>? trailing;
+
+  final Key? emptyKey;
 
   @override
   State<ZoomTable> createState() => _ZoomTableState();
@@ -436,8 +445,9 @@ class _ZoomTableState extends State<ZoomTable> {
   @override
   Widget build(BuildContext context) {
     if (widget.rows.isEmpty) {
-      return Text(widget.empty, style: ZoomType.body);
+      return Text(widget.empty, key: widget.emptyKey, style: ZoomType.body);
     }
+    final trailing = widget.trailing;
     return Scrollbar(
       controller: _scroll,
       thumbVisibility: true,
@@ -445,10 +455,13 @@ class _ZoomTableState extends State<ZoomTable> {
         controller: _scroll,
         scrollDirection: Axis.horizontal,
         child: DataTable(
+          showCheckboxColumn: false,
           headingRowHeight: 40,
           dataRowMinHeight: 40,
           dataRowMaxHeight: 56,
           headingRowColor: const WidgetStatePropertyAll(ZoomColors.heading),
+          headingTextStyle: ZoomType.tableHeader,
+          dataTextStyle: ZoomType.tableCell,
           border: TableBorder.all(color: ZoomColors.line),
           columns: [
             for (var index = 0; index < widget.headers.length; index += 1)
@@ -457,10 +470,19 @@ class _ZoomTableState extends State<ZoomTable> {
                     widget.amountFrom != null && index >= widget.amountFrom!,
                 label: Text(widget.headers[index], style: ZoomType.tableHeader),
               ),
+            if (trailing != null) const DataColumn(label: Text('')),
           ],
           rows: [
-            for (final row in widget.rows)
-              DataRow(cells: [for (final cell in row) DataCell(Text(cell))]),
+            for (var index = 0; index < widget.rows.length; index += 1)
+              DataRow(
+                onSelectChanged: widget.onRowTap == null
+                    ? null
+                    : (_) => widget.onRowTap!(index),
+                cells: [
+                  for (final cell in widget.rows[index]) DataCell(Text(cell)),
+                  if (trailing != null) DataCell(trailing[index]),
+                ],
+              ),
           ],
         ),
       ),

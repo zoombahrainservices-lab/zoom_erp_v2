@@ -1472,26 +1472,13 @@ class _SalesScreenState extends State<SalesScreen> {
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: ZoomColors.surface,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFD0D7DC)),
+            border: Border.all(color: ZoomColors.line),
           ),
           child: Column(
             children: [
-              const Row(
-                children: [
-                  Expanded(flex: 4, child: Text('Item')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 2, child: Text('Qty')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 2, child: Text('Price')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 3, child: Text('VAT')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 2, child: Text('Amount')),
-                  SizedBox(width: 40),
-                ],
-              ),
+              const _LineHeader(),
               for (var index = 0; index < _lines.length; index++)
                 _invoiceLine(index, issued),
               if (!issued)
@@ -1723,26 +1710,13 @@ class _SalesScreenState extends State<SalesScreen> {
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: ZoomColors.surface,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFD0D7DC)),
+            border: Border.all(color: ZoomColors.line),
           ),
           child: Column(
             children: [
-              const Row(
-                children: [
-                  Expanded(flex: 4, child: Text('Item')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 2, child: Text('Qty')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 2, child: Text('Price')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 3, child: Text('VAT')),
-                  SizedBox(width: 8),
-                  Expanded(flex: 2, child: Text('Amount')),
-                  SizedBox(width: 40),
-                ],
-              ),
+              const _LineHeader(),
               for (var index = 0; index < _lines.length; index++)
                 _invoiceLine(index, locked),
               if (!locked)
@@ -2432,14 +2406,13 @@ class _SalesScreenState extends State<SalesScreen> {
       return _receiptEditor();
     }
     final invoice = _area == 'invoices';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return ZoomFormCard(
+      title: invoice ? 'Invoice' : 'Quotation',
+      note: invoice
+          ? 'Save this draft before attaching payment proof. An attachment does not mark the invoice paid.'
+          : null,
       children: [
         _customerMenu(),
-        if (invoice)
-          const Text(
-            'Save this draft before attaching payment proof. An attachment does not mark the invoice paid.',
-          ),
         _contactMenu(),
         AccountingDateField(
           controller: _date,
@@ -2463,20 +2436,27 @@ class _SalesScreenState extends State<SalesScreen> {
             labelText: 'External job reference',
           ),
         ),
-        Text(_preview()),
+        Text(_preview(), style: ZoomType.body),
         for (var index = 0; index < _lines.length; index++) _lineEditor(index),
-        TextButton(
-          onPressed: () => setState(() => _lines.add(_LineDraft())),
-          child: const Text('Add line'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ZoomOutlineButton(
+            label: 'Add line',
+            onPressed: () => setState(() => _lines.add(_LineDraft())),
+          ),
         ),
-        FilledButton(
-          onPressed: _busy ? null : () => _saveDraft(),
-          style: ledgerButtonStyle(),
-          child: const Text('Save draft'),
-        ),
-        TextButton(
-          onPressed: _busy ? null : () => setState(() => _editing = false),
-          child: const Text('Back'),
+        ZoomButtonRow(
+          expand: true,
+          children: [
+            ZoomQuietButton(
+              label: 'Back',
+              onPressed: _busy ? null : () => setState(() => _editing = false),
+            ),
+            ZoomPrimaryButton(
+              label: 'Save draft',
+              onPressed: _busy ? null : () => _saveDraft(),
+            ),
+          ],
         ),
       ],
     );
@@ -2536,15 +2516,18 @@ class _SalesScreenState extends State<SalesScreen> {
             ),
           ),
         ),
-        FilledButton(
-          onPressed: _busy ? null : _postReceipt,
-          style: ledgerButtonStyle(),
-          child: const Text('Post receipt'),
-        ),
-        const SizedBox(height: 8),
-        TextButton(
-          onPressed: _busy ? null : () => setState(() => _editing = false),
-          child: const Text('Back'),
+        ZoomButtonRow(
+          expand: true,
+          children: [
+            ZoomQuietButton(
+              label: 'Back',
+              onPressed: _busy ? null : () => setState(() => _editing = false),
+            ),
+            ZoomPrimaryButton(
+              label: 'Post receipt',
+              onPressed: _busy ? null : _postReceipt,
+            ),
+          ],
         ),
       ],
     );
@@ -2639,10 +2622,7 @@ class _SalesScreenState extends State<SalesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          heading,
-          style: const TextStyle(fontSize: 20, color: zoomDarkBlue),
-        ),
+        Text(heading, style: ZoomType.sectionTitle),
         Text(document['company_legal_name'] as String? ?? widget.companyName),
         Text('$number  ${document['customer_name'] ?? ''}'),
         Text('Total ${document['total'] ?? document['amount'] ?? ''}'),
@@ -2680,52 +2660,55 @@ class _SalesScreenState extends State<SalesScreen> {
           _stampPicker(),
           const SizedBox(height: 12),
         ],
-        FilledButton(
-          onPressed: _busy
-              ? null
-              : () {
-                  if (_area == 'invoices' && document['state'] == 'draft') {
-                    _writeTaxInvoice(_savedInvoice(document), pdf: true);
-                  } else if (_area == 'quotations') {
-                    _writeQuotation(_savedQuotation(document));
-                  } else {
-                    _printServerPdf(_area, id, '$number.pdf', print: false);
-                  }
-                },
-          style: ledgerButtonStyle(),
-          child: Text(
-            _area == 'invoices' && document['state'] == 'draft'
-                ? 'Download draft PDF'
-                : 'Download PDF',
-          ),
-        ),
-        if (_area == 'invoices' || _area == 'receipts')
-          OutlinedButton(
-            onPressed: _busy
-                ? null
-                : () => _printServerPdf(_area, id, '$number.pdf', print: true),
-            child: Text(
-              _area == 'invoices' && document['state'] == 'draft'
-                  ? 'Print draft'
-                  : 'Print',
+        ZoomButtonRow(
+          children: [
+            ZoomOutlineButton(
+              label: _area == 'invoices' && document['state'] == 'draft'
+                  ? 'Download draft PDF'
+                  : 'Download PDF',
+              onPressed: _busy
+                  ? null
+                  : () {
+                      if (_area == 'invoices' && document['state'] == 'draft') {
+                        _writeTaxInvoice(_savedInvoice(document), pdf: true);
+                      } else if (_area == 'quotations') {
+                        _writeQuotation(_savedQuotation(document));
+                      } else {
+                        _printServerPdf(_area, id, '$number.pdf', print: false);
+                      }
+                    },
             ),
-          ),
-        if (_area == 'invoices')
-          OutlinedButton(
-            onPressed: _busy
-                ? null
-                : () => _writeTaxInvoice(_savedInvoice(document), pdf: false),
-            child: const Text('Download Word'),
-          ),
-        if (_canWrite &&
-            _area == 'invoices' &&
-            document['state'] == 'issued' &&
-            _stillOpen('${document['outstanding'] ?? ''}'.trim()))
-          FilledButton(
-            onPressed: _busy ? null : () => _markPaid(document),
-            style: ledgerButtonStyle(),
-            child: const Text('Record payment'),
-          ),
+            if (_area == 'invoices' || _area == 'receipts')
+              ZoomOutlineButton(
+                label: _area == 'invoices' && document['state'] == 'draft'
+                    ? 'Print draft'
+                    : 'Print',
+                onPressed: _busy
+                    ? null
+                    : () => _printServerPdf(
+                        _area,
+                        id,
+                        '$number.pdf',
+                        print: true,
+                      ),
+              ),
+            if (_area == 'invoices')
+              ZoomOutlineButton(
+                label: 'Download Word',
+                onPressed: _busy
+                    ? null
+                    : () => _writeTaxInvoice(_savedInvoice(document), pdf: false),
+              ),
+            if (_canWrite &&
+                _area == 'invoices' &&
+                document['state'] == 'issued' &&
+                _stillOpen('${document['outstanding'] ?? ''}'.trim()))
+              ZoomPrimaryButton(
+                label: 'Record payment',
+                onPressed: _busy ? null : () => _markPaid(document),
+              ),
+          ],
+        ),
         if (_canWrite && document['state'] == 'issued' && _area == 'invoices')
           PopupMenuButton<String>(
             onSelected: (value) {
@@ -2782,84 +2765,93 @@ class _SalesScreenState extends State<SalesScreen> {
                 '${linked['document_type']} ${linked['document_number']} ${linked['amount']} ${linked['state']}',
               ),
             ),
-        if (_canWrite &&
-            document['state'] == 'draft' &&
-            _area != 'receipts') ...[
-          FilledButton(
-            onPressed: _busy ? null : () => _editOpen(document),
-            style: ledgerButtonStyle(),
-            child: const Text('Edit draft'),
-          ),
-          FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _versionCommand(
-                    'Cancel draft',
-                    '$_area/$id/cancel',
-                    document['version'] as int,
-                  ),
-            style: ledgerButtonStyle(),
-            child: const Text('Cancel draft'),
-          ),
-        ],
         if (_canWrite && document['state'] == 'draft' && _area != 'receipts')
-          FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _confirmedCommand('Issue $number', '$_area/$id/issue', {
-                    'version': document['version'],
-                  }, 'issue|$id|${document['version']}'),
-            style: ledgerButtonStyle(),
-            child: const Text('Issue'),
+          ZoomButtonRow(
+            children: [
+              ZoomOutlineButton(
+                label: 'Edit draft',
+                onPressed: _busy ? null : () => _editOpen(document),
+              ),
+              ZoomQuietButton(
+                label: 'Cancel draft',
+                onPressed: _busy
+                    ? null
+                    : () => _versionCommand(
+                        'Cancel draft',
+                        '$_area/$id/cancel',
+                        document['version'] as int,
+                      ),
+              ),
+              ZoomPrimaryButton(
+                label: 'Issue',
+                onPressed: _busy
+                    ? null
+                    : () => _confirmedCommand(
+                        'Issue $number',
+                        '$_area/$id/issue',
+                        {'version': document['version']},
+                        'issue|$id|${document['version']}',
+                      ),
+              ),
+            ],
           ),
         if (_canWrite && _area == 'quotations' && document['state'] == 'issued')
-          FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _versionCommand(
-                    'Accept quotation',
-                    'quotations/$id/accept',
-                    null,
-                  ),
-            style: ledgerButtonStyle(),
-            child: const Text('Accept'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'Accept',
+              onPressed: _busy
+                  ? null
+                  : () => _versionCommand(
+                      'Accept quotation',
+                      'quotations/$id/accept',
+                      null,
+                    ),
+            ),
+          ),
+        if (_canWrite &&
+            _area == 'quotations' &&
+            (document['state'] == 'issued' || document['state'] == 'accepted'))
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomQuietButton(
+              label: 'Cancel quotation',
+              onPressed: _busy
+                  ? null
+                  : () => _versionCommand(
+                      'Cancel quotation',
+                      'quotations/$id/cancel',
+                      document['version'] as int,
+                    ),
+            ),
           ),
         if (_canWrite &&
             _area == 'quotations' &&
             (document['state'] == 'issued' ||
                 document['state'] == 'accepted')) ...[
-          FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _versionCommand(
-                    'Cancel quotation',
-                    'quotations/$id/cancel',
-                    document['version'] as int,
-                  ),
-            style: ledgerButtonStyle(),
-            child: const Text('Cancel quotation'),
-          ),
           _accountMenu(
             'Revenue account for the invoice',
             _revenueAccountId,
             'income',
             (value) => _revenueAccountId = value,
           ),
-          FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _confirmedCommand(
-                    'Convert to invoice',
-                    'quotations/$id/convert',
-                    {
-                      'invoice_date': _date.text.trim(),
-                      'due_date': _secondary.text.trim(),
-                      'revenue_account_id': _revenueAccountId,
-                    },
-                    'convert|$id|${_date.text}|${_secondary.text}|$_revenueAccountId',
-                  ),
-            style: ledgerButtonStyle(),
-            child: const Text('Convert to invoice'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'Convert to invoice',
+              onPressed: _busy
+                  ? null
+                  : () => _confirmedCommand(
+                      'Convert to invoice',
+                      'quotations/$id/convert',
+                      {
+                        'invoice_date': _date.text.trim(),
+                        'due_date': _secondary.text.trim(),
+                        'revenue_account_id': _revenueAccountId,
+                      },
+                      'convert|$id|${_date.text}|${_secondary.text}|$_revenueAccountId',
+                    ),
+            ),
           ),
         ],
         if (_canWrite &&
@@ -2871,33 +2863,40 @@ class _SalesScreenState extends State<SalesScreen> {
             controller: _allocateAmount,
             decoration: const InputDecoration(labelText: 'Allocation amount'),
           ),
-          FilledButton(
-            onPressed: _busy ? null : () => _allocate(id),
-            style: ledgerButtonStyle(),
-            child: const Text('Allocate to invoice'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'Allocate to invoice',
+              onPressed: _busy ? null : () => _allocate(id),
+            ),
           ),
         ],
         if (_canWrite && _area == 'receipts' && document['state'] == 'posted')
-          FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _confirmedCommand(
-                    'Reverse receipt',
-                    'receipts/$id/reverse',
-                    {
-                      'reversal_date': _date.text.trim(),
-                      'reason': _reason.text.trim().isEmpty
-                          ? 'Reversed from the sales screen'
-                          : _reason.text.trim(),
-                    },
-                    'reverse|$id|${_date.text}|${_reason.text}',
-                  ),
-            style: ledgerButtonStyle(),
-            child: const Text('Reverse receipt'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomDangerButton(
+              label: 'Reverse receipt',
+              onPressed: _busy
+                  ? null
+                  : () => _confirmedCommand(
+                      'Reverse receipt',
+                      'receipts/$id/reverse',
+                      {
+                        'reversal_date': _date.text.trim(),
+                        'reason': _reason.text.trim().isEmpty
+                            ? 'Reversed from the sales screen'
+                            : _reason.text.trim(),
+                      },
+                      'reverse|$id|${_date.text}|${_reason.text}',
+                    ),
+            ),
           ),
-        TextButton(
-          onPressed: () => setState(() => _open = null),
-          child: const Text('Back to the list'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ZoomQuietButton(
+            label: 'Back to the list',
+            onPressed: () => setState(() => _open = null),
+          ),
         ),
       ],
     );
@@ -3218,6 +3217,40 @@ class _SalesScreenState extends State<SalesScreen> {
           ),
       ],
       onChanged: (selected) => setState(() => assign(selected)),
+    );
+  }
+}
+
+class _LineHeader extends StatelessWidget {
+  const _LineHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 40,
+      color: ZoomColors.heading,
+      padding: const EdgeInsets.symmetric(horizontal: ZoomSpace.chip),
+      child: const Row(
+        children: [
+          Expanded(flex: 4, child: Text('Item', style: ZoomType.tableHeader)),
+          SizedBox(width: ZoomSpace.chip),
+          Expanded(flex: 2, child: Text('Qty', style: ZoomType.tableHeader)),
+          SizedBox(width: ZoomSpace.chip),
+          Expanded(flex: 2, child: Text('Price', style: ZoomType.tableHeader)),
+          SizedBox(width: ZoomSpace.chip),
+          Expanded(flex: 3, child: Text('VAT', style: ZoomType.tableHeader)),
+          SizedBox(width: ZoomSpace.chip),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Amount',
+              textAlign: TextAlign.right,
+              style: ZoomType.tableHeader,
+            ),
+          ),
+          SizedBox(width: 40),
+        ],
+      ),
     );
   }
 }

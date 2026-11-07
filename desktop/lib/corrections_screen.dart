@@ -7,6 +7,7 @@ import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'operation_recovery.dart';
 import 'sales_api.dart';
+import 'zoom_design.dart';
 
 class CorrectionsScreen extends StatefulWidget {
   const CorrectionsScreen({
@@ -588,23 +589,21 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
             ),
           ],
         ],
-        if (_error != null)
-          Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!)),
+        if (_error != null) LedgerErrorText(_error),
         if (_uncertain)
-          Wrap(
-            spacing: 8,
+          ZoomButtonRow(
             children: [
-              TextButton(
+              ZoomQuietButton(
+                label: 'Check status',
                 onPressed: _busy ? null : _checkStatus,
-                child: const Text('Check status'),
               ),
-              TextButton(
+              ZoomQuietButton(
+                label: 'Retry safely',
                 onPressed: _busy ? null : _retryUncertain,
-                child: const Text('Retry safely'),
               ),
-              TextButton(
+              ZoomQuietButton(
+                label: 'Start a new transaction',
                 onPressed: _busy ? null : _startFresh,
-                child: const Text('Start a new transaction'),
               ),
             ],
           ),

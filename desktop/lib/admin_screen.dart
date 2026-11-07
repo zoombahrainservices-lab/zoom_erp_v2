@@ -796,14 +796,21 @@ class _GroupOverviewScreenState extends State<GroupOverviewScreen> {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: DataTable(
+                  showCheckboxColumn: false,
+                  headingRowHeight: 40,
+                  dataRowMinHeight: 40,
+                  dataRowMaxHeight: 56,
+                  headingRowColor: const WidgetStatePropertyAll(ZoomColors.heading),
+                  headingTextStyle: ZoomType.tableHeader,
+                  dataTextStyle: ZoomType.tableCell,
                   border: TableBorder.all(color: ZoomColors.line),
                   columns: const [
                     DataColumn(label: Text('Company')),
                     DataColumn(label: Text('Group')),
                     DataColumn(label: Text('Your access')),
                     DataColumn(label: Text('Currency')),
-                    DataColumn(label: Text('Receivables outstanding')),
-                    DataColumn(label: Text('Unallocated receipts')),
+                    DataColumn(label: Text('Receivables outstanding'), numeric: true),
+                    DataColumn(label: Text('Unallocated receipts'), numeric: true),
                   ],
                   rows: [
                     for (final company in _rows(overview['companies']))

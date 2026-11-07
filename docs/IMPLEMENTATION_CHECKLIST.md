@@ -181,11 +181,78 @@ Source checkpoints: `fb185e8` (all earlier uncommitted work, no secrets), `9d236
 | Windows | `flutter build windows --release` at 15:12 after the client was closed. `Release\data\app.so` contains the new reports and `http://127.0.0.1:8080` |
 | Not yet done | A signed-in click-through of Home and the two reconciliations against the business API, in Windows and in the browser |
 
+## 15. Pricing, audit history, and diagnostics (5 November 2026)
+
+Uncommitted work on top of `604e30e`. These three improvements do not complete sections 3 to 10; those keep the status recorded above. Migrations `0025` and `0026` were deployed to the business database on 5 November 2026 at 13:34 UTC (see Deployment below). `zoom_accounting_demo` is still at migration 24.
+
+### Pricing and rounding
+
+| Item | Result |
+| --- | --- |
+| Specification | `docs/PRICING.md` describes calculation version 1 as the code runs it: order of operations, half-away-from-zero to 3 decimals, per-line tax, tax-exclusive only, recoverable input VAT, proportional correction slices, and limits. PostgreSQL is authoritative for anything that posts |
+| Shared golden cases | `docs/pricing_golden_cases.json` runs in the Rust unit tests, `desktop/test/pricing_golden_test.dart`, and `backend/tests/pricing.rs` against PostgreSQL. All three agree on every case, including half-fils boundaries, the maximum total, discounts, and correction remainders |
+| Defect: API overflow | A very large quantity × price panicked the Rust API. Quantity is now limited to 999999999999.9999 like the database column, arithmetic is checked, and the API returns `amount_invalid` or `document_total_limit`. Flutter refuses the same inputs in the preview |
+| Defect: SQL double rounding | `sales_line_amounts` computed `÷ 100` with numeric division, which rounds a percentage discount on a line above about 100,000,000 BHD twice. Such an invoice was refused at issue with `amounts_changed`; nothing posted wrongly. Migration `0025` multiplies by 0.01. The PostgreSQL golden test failed at 24 and passes at 25. Every stored invoice line and bill line with a recorded rate in business matches the 0025 formula (read-only check), so no existing amount would change |
+| Issued documents | Not repriced. Only the draft recheck at issue uses the function |
+
+### Audit history
+
+| Item | Result |
+| --- | --- |
+| API | `GET /companies/{id}/audit-events`: newest first, keyset pagination (`cursor`, `limit` up to 100), filters `from` and `to` (RFC 3339 instants, `to` exclusive), `category`, `actor`, `search`, `vertical`. `GET /companies/{id}/audit-events.csv`: the same filters, at most 10,000 rows (otherwise 422 `export_too_large`), formula-safe cells. Each export is itself recorded as `audit_history_exported` |
+| Access | New permission `view_audit` for company administrators and accountants, and only with every vertical (`company_wide_required`), because company-wide events have no vertical. Viewer 403, another company 404, no session 401, for the list and the export |
+| Each row | Actor, target user, event, outcome, UTC time (shown in local time with its offset), document kind and number, journal number, vertical, reason, the original document or journal it corrects, and the journal that reversed it |
+| Links | Derived from data that already exists: the journal's source document, `reversal_of_journal_id`, the original invoice or bill of a correction, and the document an attachment was linked to. No historical event was created. Events recorded before this work show only what they recorded |
+| New events | `quotation_saved`, `sales_invoice_saved`, `supplier_bill_saved`, `supplier_bill_cancelled`, `direct_expense_saved`, and `audit_history_exported`. Quotation accept and cancel and invoice cancel now carry the document link. Details hold totals and versions, not party, bank, or credential data |
+| Protection | `0026` revokes UPDATE, DELETE, and TRUNCATE on `security_audit_events` from `zoom_app`. A trigger refuses any change by a session other than the migration owner or a superuser, even if a grant is added back. The database stamps the time of each insert, so a backdated event is not possible. All verified in `backend/tests/audit.rs` |
+| Limit | `zoom_app` can still insert events, because that is how the API records them. A compromised API process could add a false event, but not change or remove one |
+| Platform administrators | `zoom_app` cannot set `is_platform_admin` or call `ensure_platform_admin_access`. `/admin/users` never creates a platform administrator. `/setup` is refused once any user exists. A platform administrator's automatic company access is recorded as `platform_company_access` under their username. Verified by `platform_administration_cannot_be_obtained_by_ordinary_users`. Unchanged: `create_first_administrator` makes a platform administrator if the users table is ever empty |
+| Screen | Setup → Audit history, shown only to company administrators and accountants with every vertical. Date range, activity, vertical, username, and search, Show more, and Export CSV |
+
+### About and diagnostics
+
+| Item | Result |
+| --- | --- |
+| API build id | `backend/build.rs` sets package version, git commit (with `-modified` for uncommitted changes), and a fingerprint of `src`, `migrations`, `Cargo.toml`, `Cargo.lock`, and `build.rs`. `zoom-accounting-backend --version` prints it without reading configuration. Startup logs it |
+| `GET /diagnostics` | Any signed-in user. API build, build time, uptime, business or demonstration, database name and reachability, applied migrations compared with the migrations compiled into the API (`current`, `pending`, `api_older`, `mismatch`, `failed`, `unreadable`), whether the API listens only on loopback, and whether the request carried Cloudflare or forwarding headers (reported as headers, not proof). No address, credential, path, or client IP |
+| Startup guard | The API refuses to start when the database lacks a migration it includes, because new code writes the new audit columns. Run against business at 24, it stopped with "the database schema version could not be read, and this build needs migration 26. Back up, then run scripts/Apply-Migrations.ps1". Nothing was written |
+| Second launch | Instead of `os error 10048`: "127.0.0.1:8080 is already in use, usually by a backend that is still running…". Checked against the test database while 8080 was held. `Start-Backend.ps1` now checks the port first, names the process, prints its build (running it with no settings, so a build too old to know `--version` cannot start a second server), and says whether backend files changed after it started. It never stops a process. Run against process 24676 it reported "a build too old to report its version" and older code |
+| Client build id | `Build-Web.ps1` and the new `Build-Windows.ps1` compile in the pubspec version, commit, `-modified`, a fingerprint of `lib`, `assets`, `pubspec.*`, and the platform folder, and the build time. `flutter run` shows "Development run without a build id". `Build-Windows.ps1` refuses to build while that executable is open |
+| About screen | "About and connection" on the sign-in pages and in the account menu. Application build, Windows or browser, and access (this computer, or the external host the page came from). When signed in it also shows the service build, start time, books, database, schema state, and listening scope |
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| Rust | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, 43 unit tests, the checksum test, and all 21 PostgreSQL tests on `zoom_accounting_test` (including `pricing`, both `audit` tests, and `diagnostics`) passed |
+| Migration path | `Test-MigrationPath.ps1` with `backups\zoom_accounting-20261105-150648.dump`: fresh install 1–26 and restored upgrade 23 → 26 through the runner. Fresh and upgrade differ only by the 12 known restore artifacts. Business differs from fresh only by the 0025 and 0026 objects |
+| Flutter | `flutter analyze`: the 5 earlier infos only. `flutter test`: 113 passed |
+| Builds | Web `1.0.0+1-604e30e727-modified-3b04ac822812`, served by the preview on 8090, no database URL or session key in the bundle. Windows `1.0.0+1-604e30e727-modified-cbce32363f04` in `Release\data\app.so`. API `0.1.0+604e30e727-modified-6036fa2b4531`, now the running business API |
+| UI | Widget tests with a mock HTTP client only. Audit history and About were not clicked through signed in, in Windows or in the browser. That needs the owner to sign in |
+
+### Deployment (5 November 2026)
+
+| Step | Result |
+| --- | --- |
+| Before | No open sessions, no audit event in the previous 30 minutes, newest journal 09:49 UTC, Windows app closed |
+| Backup | `backups\zoom_accounting-20261105-163246.dump` with 3 attachment files. `Verify-Restore.ps1`: every count, both fils totals (`28271100`), 24 migrations, and all 3 attachments matched |
+| Migration path | `Test-MigrationPath.ps1` with that dump: restored upgrade 24 → 26 and fresh install 1–26 through the runner, differing only by the 12 known restore artifacts. On the upgraded copy: 17 posted journals, `28271.100` both sides, 179 audit events, every invoice line equal to the 0025 formula |
+| Apply | The business API (process 24676) was stopped, then `Apply-Migrations.ps1` applied 25 and 26 to `zoom_accounting` (`zoom_accounting_test` was already at 26) |
+| Business afterwards | 26 migrations, all successful, checksums identical to the test database and to a fresh install. 17 posted journals, debit and credit `28271.100`, 179 audit events, every invoice line equal to the 0025 formula, `privileged_definitions_match()` true. `zoom_app` has INSERT but not UPDATE, DELETE, or TRUNCATE on `security_audit_events`, and the three audit triggers are present |
+| API | Started through `Start-Backend.ps1` from `backend\target\debug`: process 7728, build `0.1.0+604e30e727-modified-6036fa2b4531`, built 13:34:09 UTC, listening on 127.0.0.1:8080. It passed the startup guard with no schema warning. `/health` 200, `/diagnostics` 401 without a session. A second `Start-Backend.ps1` reported "already running … as process 7728", the build, and "No backend file changed after it started. Nothing else was started". A launch that reached the bind printed the new "already in use" message |
+| Checksums | 0025 and 0026 pinned in `backend/tests/migration_checksums.rs`; the test passes |
+| Demonstration | `zoom_accounting_demo` is at 24. Not started since; the startup guard will refuse it as it refused business at 24, so run `Prepare-DemoDatabase.ps1` (which migrates it) before `Start-DemoBackend.ps1` |
+| Tunnel | Not started |
+
 ## Decisions still required
 
 - Correction of posted direct expenses (reversal and re-entry, or an expense credit document). Referred to the company's accountant on 5 November 2026.
 - Year-end close: reporting carry-forward only, or an explicit retained-earnings closing journal. Referred to the company's accountant on 5 November 2026. Whichever is chosen, current earnings must not be counted twice.
 - Platform administrators: the owner chose on 5 November 2026 to keep automatic company administrator access for platform administrators (migration 0009). Revoking one of those memberships does not last past the next sign-in.
+- Audit history access: currently company administrators and accountants with every vertical. Confirm whether accountants should see user and access events, and whether a member limited to some verticals should get a history filtered to them (currently refused).
+- Audit attribution: the runtime role can still insert audit events. Accept that, or move event recording into session-bound database functions like posting.
+- Whether `create_first_administrator` should stay able to create a platform administrator when the users table is empty.
+- Tax-inclusive prices and document-level tax rounding (see `docs/PRICING.md`). Neither is supported; either would be a new calculation version.
 
 - Which purchases carry recoverable input VAT. The line flag is the accountant's choice.
 - Whether employee reimbursements should remain a supplier payable or become part of payroll later.

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'zoom_design.dart';
 
 String _typeLabel(String type) {
   return switch (type) {
@@ -214,101 +215,137 @@ class _AccountsScreenState extends State<AccountsScreen> {
       title: 'Accounts',
       embedded: widget.embedded,
       children: [
-        const Text('Cash, sales, and the other accounts behind your invoices.'),
+        const Text(
+          'Cash, sales, and the other accounts behind your invoices.',
+          style: ZoomType.body,
+        ),
         LedgerErrorText(_error),
-        const SizedBox(height: 12),
-        for (final account in _accounts)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text('${account.code} ${account.name}'),
-            subtitle: Text(
-              '${_typeLabel(account.accountType)} · ${_categoryLabel(account.reportingCategory)}${account.active ? '' : ' · inactive'}',
-            ),
-            trailing: _canManage
-                ? TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _setActive(account, !account.active),
-                    child: Text(account.active ? 'Deactivate' : 'Activate'),
-                  )
-                : null,
-          ),
-        if (_accounts.isEmpty) const Text('No accounts yet.'),
+        const SizedBox(height: ZoomSpace.section),
+        ZoomTable(
+          headers: const ['Code', 'Name', 'Type', 'Category', 'Status'],
+          empty: 'No accounts yet.',
+          trailing: [
+            for (final account in _accounts)
+              if (!_canManage)
+                const SizedBox.shrink()
+              else if (account.active)
+                ZoomDangerButton(
+                  label: 'Deactivate',
+                  onPressed: _busy ? null : () => _setActive(account, false),
+                )
+              else
+                ZoomQuietButton(
+                  label: 'Activate',
+                  onPressed: _busy ? null : () => _setActive(account, true),
+                ),
+          ],
+          rows: [
+            for (final account in _accounts)
+              [
+                account.code,
+                account.name,
+                _typeLabel(account.accountType),
+                _categoryLabel(account.reportingCategory),
+                account.active ? 'Active' : 'Inactive',
+              ],
+          ],
+        ),
         if (_canManage && _accounts.isEmpty) ...[
-          const SizedBox(height: 12),
-          const Text('Add the usual accounts: cash, sales, and capital.'),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: _busy ? null : _starter,
-            child: const Text('Add usual accounts'),
+          const SizedBox(height: ZoomSpace.section),
+          const Text(
+            'Add the usual accounts: cash, sales, and capital.',
+            style: ZoomType.body,
+          ),
+          const SizedBox(height: ZoomSpace.chip),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomOutlineButton(
+              label: 'Add usual accounts',
+              onPressed: _busy ? null : _starter,
+            ),
           ),
         ],
         if (_canManage) ...[
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: _busy ? null : () => setState(() => _adding = !_adding),
-            style: ledgerButtonStyle(),
-            child: Text(_adding ? 'Close' : 'Add account'),
-          ),
-        ],
-        if (_canManage && _adding) ...[
-          const SizedBox(height: 8),
-          TextField(
-            controller: _code,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Account code'),
-          ),
-          TextField(
-            controller: _name,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Account name'),
-          ),
-          DropdownButtonFormField<String>(
-            key: ValueKey('account-type-$_type'),
-            initialValue: _type,
-            decoration: const InputDecoration(labelText: 'Account type'),
-            items: [
-              for (final type in accountTypes.keys)
-                DropdownMenuItem(value: type, child: Text(_typeLabel(type))),
-            ],
-            onChanged: _busy
-                ? null
-                : (value) {
-                    if (value == null) {
-                      return;
-                    }
-                    setState(() {
-                      _type = value;
-                      _category = accountTypes[value]!.first;
-                    });
-                  },
-          ),
-          DropdownButtonFormField<String>(
-            key: ValueKey('reporting-category-$_category'),
-            initialValue: _category,
-            decoration: const InputDecoration(labelText: 'Reporting category'),
-            items: [
-              for (final category in accountTypes[_type]!)
-                DropdownMenuItem(
-                  value: category,
-                  child: Text(_categoryLabel(category)),
+          const SizedBox(height: ZoomSpace.section),
+          if (!_adding)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ZoomPrimaryButton(
+                label: 'Add account',
+                onPressed: _busy ? null : () => setState(() => _adding = true),
+              ),
+            )
+          else
+            ZoomFormCard(
+              title: 'New account',
+              children: [
+                TextField(
+                  controller: _code,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Account code'),
                 ),
-            ],
-            onChanged: _busy
-                ? null
-                : (value) {
-                    if (value == null) {
-                      return;
-                    }
-                    setState(() => _category = value);
-                  },
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: _busy ? null : _create,
-            style: ledgerButtonStyle(),
-            child: const Text('Create account'),
-          ),
+                TextField(
+                  controller: _name,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Account name'),
+                ),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('account-type-$_type'),
+                  initialValue: _type,
+                  decoration: const InputDecoration(labelText: 'Account type'),
+                  items: [
+                    for (final type in accountTypes.keys)
+                      DropdownMenuItem(value: type, child: Text(_typeLabel(type))),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) {
+                          if (value == null) {
+                            return;
+                          }
+                          setState(() {
+                            _type = value;
+                            _category = accountTypes[value]!.first;
+                          });
+                        },
+                ),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('reporting-category-$_category'),
+                  initialValue: _category,
+                  decoration: const InputDecoration(
+                    labelText: 'Reporting category',
+                  ),
+                  items: [
+                    for (final category in accountTypes[_type]!)
+                      DropdownMenuItem(
+                        value: category,
+                        child: Text(_categoryLabel(category)),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) {
+                          if (value == null) {
+                            return;
+                          }
+                          setState(() => _category = value);
+                        },
+                ),
+                ZoomButtonRow(
+                  expand: true,
+                  children: [
+                    ZoomQuietButton(
+                      label: 'Close',
+                      onPressed: _busy ? null : () => setState(() => _adding = false),
+                    ),
+                    ZoomPrimaryButton(
+                      label: 'Create account',
+                      onPressed: _busy ? null : _create,
+                    ),
+                  ],
+                ),
+              ],
+            ),
         ],
         if (!widget.embedded)
           TextButton(

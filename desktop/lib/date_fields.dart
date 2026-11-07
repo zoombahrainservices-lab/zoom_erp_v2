@@ -30,6 +30,23 @@ String dateToDisplay(DateTime date) {
   return '$day/$month/${date.year}';
 }
 
+/// Local wall time of an RFC 3339 instant, with its UTC offset so readers in
+/// different time zones can compare entries.
+String instantToDisplay(String value) {
+  final parsed = DateTime.tryParse(value);
+  if (parsed == null) {
+    return value;
+  }
+  final local = parsed.toLocal();
+  String two(int number) => number.toString().padLeft(2, '0');
+  final offset = local.timeZoneOffset;
+  final minutes = offset.inMinutes.abs();
+  final sign = offset.isNegative ? '-' : '+';
+  return '${dateToDisplay(local)} '
+      '${two(local.hour)}:${two(local.minute)}:${two(local.second)} '
+      'UTC$sign${two(minutes ~/ 60)}:${two(minutes % 60)}';
+}
+
 DateTime? _validDate(int year, int month, int day) {
   if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1) {
     return null;
@@ -167,36 +184,42 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
       children: [
         FieldErrorText(shown),
         TextField(
-      focusNode: widget.focusNode,
-      controller: _display,
-      enabled: widget.enabled,
-      decoration: InputDecoration(
-        labelText: widget.label,
-        hintText: 'DD/MM/YYYY',
-        isDense: true,
-        filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.fromLTRB(12, 14, 8, 14),
-        enabledBorder: OutlineInputBorder(
-          borderSide: BorderSide(
-            color: shown == null ? const Color(0xFFD0D7DC) : fieldErrorColor,
-            width: shown == null ? 1 : 1.5,
+          focusNode: widget.focusNode,
+          controller: _display,
+          enabled: widget.enabled,
+          decoration: InputDecoration(
+            labelText: widget.label,
+            hintText: 'DD/MM/YYYY',
+            isDense: true,
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.fromLTRB(12, 14, 8, 14),
+            enabledBorder: OutlineInputBorder(
+              borderSide: BorderSide(
+                color: shown == null
+                    ? const Color(0xFFD0D7DC)
+                    : fieldErrorColor,
+                width: shown == null ? 1 : 1.5,
+              ),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderSide: BorderSide(
+                color: shown == null ? zoomLightBlue : fieldErrorColor,
+                width: 1.5,
+              ),
+            ),
+            border: const OutlineInputBorder(),
+            suffixIcon: IconButton(
+              tooltip: 'Choose date',
+              onPressed: widget.enabled ? _pick : null,
+              icon: const Icon(
+                Icons.calendar_month,
+                color: zoomDarkBlue,
+                size: 20,
+              ),
+            ),
           ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderSide: BorderSide(
-            color: shown == null ? zoomLightBlue : fieldErrorColor,
-            width: 1.5,
-          ),
-        ),
-        border: const OutlineInputBorder(),
-        suffixIcon: IconButton(
-          tooltip: 'Choose date',
-          onPressed: widget.enabled ? _pick : null,
-          icon: const Icon(Icons.calendar_month, color: zoomDarkBlue, size: 20),
-        ),
-      ),
-      onChanged: _typed,
+          onChanged: _typed,
         ),
       ],
     );

@@ -87,7 +87,11 @@ class LedgerErrorText extends StatelessWidget {
       child: Text(
         message!,
         key: const Key('ledger-error'),
-        style: const TextStyle(color: Color(0xFF8A2B2B)),
+        style: const TextStyle(
+          color: Color(0xFF8A2B2B),
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }

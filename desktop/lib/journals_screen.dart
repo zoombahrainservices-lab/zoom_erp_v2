@@ -7,6 +7,7 @@ import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'money.dart';
 import 'work_context.dart';
+import 'zoom_design.dart';
 
 class JournalsScreen extends StatefulWidget {
   const JournalsScreen({
@@ -666,6 +667,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
       children: [
         const Text(
           'A normal sale is made under Sale. Use an adjustment only to correct the books by hand.',
+          style: ZoomType.body,
         ),
         const SizedBox(height: 12),
         DropdownButton<String>(
@@ -695,65 +697,74 @@ class _JournalsScreenState extends State<JournalsScreen> {
           financialYearStart: _yearStart,
           financialYearEnd: _yearEnd,
         ),
-        const SizedBox(height: 8),
-        OutlinedButton(
-          onPressed: _busy
-              ? null
-              : () {
-                  _cursors
-                    ..clear()
-                    ..add(null);
-                  _loadList();
-                },
-          child: const Text('Apply filters'),
+        const SizedBox(height: ZoomSpace.chip),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ZoomToolbarButton(
+            label: 'Apply filters',
+            onPressed: _busy
+                ? null
+                : () {
+                    _cursors
+                      ..clear()
+                      ..add(null);
+                    _loadList();
+                  },
+          ),
         ),
         if (_busy && _journals.isEmpty)
-          const Text('Loading journals...')
+          const Text('Loading journals...', style: ZoomType.body)
         else if (_error != null) ...[
           LedgerErrorText(_error),
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton(
+            child: ZoomQuietButton(
               key: const Key('journal-retry'),
+              label: 'Retry',
               onPressed: _busy ? null : _loadList,
-              child: const Text('Retry'),
             ),
           ),
         ] else ...[
-          for (final journal in _journals)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                journal.postedNumber == null
-                    ? journal.description
-                    : '${journal.postedNumber} ${journal.description}',
-              ),
-              subtitle: Text(
-                '${journal.accountingDate ?? 'No date'} · ${journal.state}',
-              ),
-              onTap: _busy ? null : () => _openJournal(journal.id),
-            ),
-          if (_journals.isEmpty)
-            const Text('No journals on this page.', key: Key('journals-empty')),
-          Row(
+          const SizedBox(height: ZoomSpace.section),
+          ZoomTable(
+            headers: const ['Date', 'Number', 'Description', 'State'],
+            empty: 'No journals on this page.',
+            emptyKey: const Key('journals-empty'),
+            onRowTap: _busy ? null : (index) => _openJournal(_journals[index].id),
+            rows: [
+              for (final journal in _journals)
+                [
+                  journal.accountingDate ?? '',
+                  journal.postedNumber?.toString() ?? '',
+                  journal.description,
+                  journal.state,
+                ],
+            ],
+          ),
+          const SizedBox(height: ZoomSpace.button),
+          ZoomButtonRow(
             children: [
-              TextButton(
+              ZoomOutlineButton(
+                label: 'Previous',
                 onPressed: _busy || _cursors.length <= 1 ? null : _previousPage,
-                child: const Text('Previous'),
               ),
-              TextButton(
+              ZoomOutlineButton(
+                label: 'Next',
                 onPressed: _busy || _pendingCursor == null ? null : _nextPage,
-                child: const Text('Next'),
               ),
             ],
           ),
         ],
-        if (_canWrite)
-          FilledButton(
-            onPressed: _busy ? null : _newDraft,
-            style: ledgerButtonStyle(),
-            child: const Text('New adjustment'),
+        if (_canWrite) ...[
+          const SizedBox(height: ZoomSpace.section),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'New adjustment',
+              onPressed: _busy ? null : _newDraft,
+            ),
           ),
+        ],
         if (!widget.embedded)
           TextButton(
             onPressed: _busy ? null : () => Navigator.pop(context),
@@ -869,16 +880,19 @@ class _JournalsScreenState extends State<JournalsScreen> {
               onChanged: (_) => setState(() {}),
             ),
             if (!readOnly && _lines.length > 2)
-              TextButton(
-                onPressed: _busy
-                    ? null
-                    : () {
-                        final removed = _lines.removeAt(index);
-                        removed.dispose();
-                        setState(() {});
-                        _publishUnsaved();
-                      },
-                child: const Text('Remove line'),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomDangerButton(
+                  label: 'Remove line',
+                  onPressed: _busy
+                      ? null
+                      : () {
+                          final removed = _lines.removeAt(index);
+                          removed.dispose();
+                          setState(() {});
+                          _publishUnsaved();
+                        },
+                ),
               ),
             const Divider(),
           ],
@@ -889,45 +903,55 @@ class _JournalsScreenState extends State<JournalsScreen> {
           LedgerErrorText(_error),
           const SizedBox(height: 12),
           if (!readOnly && _canWrite) ...[
-            OutlinedButton(
-              onPressed: _busy
-                  ? null
-                  : () {
-                      setState(() => _lines.add(_LineEditors(_onEdit)));
-                      _publishUnsaved();
-                    },
-              child: const Text('Add line'),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ZoomOutlineButton(
+                label: 'Add line',
+                onPressed: _busy
+                    ? null
+                    : () {
+                        setState(() => _lines.add(_LineEditors(_onEdit)));
+                        _publishUnsaved();
+                      },
+              ),
             ),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: _busy ? null : _save,
-              style: ledgerButtonStyle(),
-              child: const Text('Save draft'),
-            ),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: _busy ? null : _post,
-              style: ledgerButtonStyle(),
-              child: const Text('Post'),
+            const SizedBox(height: ZoomSpace.button),
+            ZoomButtonRow(
+              expand: true,
+              children: [
+                ZoomOutlineButton(
+                  label: 'Save draft',
+                  onPressed: _busy ? null : _save,
+                ),
+                ZoomPrimaryButton(label: 'Post', onPressed: _busy ? null : _post),
+              ],
             ),
             if (journal != null)
-              TextButton(
-                onPressed: _busy ? null : _cancelDraft,
-                child: const Text('Cancel draft'),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomQuietButton(
+                  label: 'Cancel draft',
+                  onPressed: _busy ? null : _cancelDraft,
+                ),
               ),
           ],
           if (readOnly &&
               _canWrite &&
               journal?.state == 'posted' &&
               journal?.reversedByJournalId == null)
-            FilledButton(
-              onPressed: _busy ? null : _reverse,
-              style: ledgerButtonStyle(),
-              child: const Text('Reverse'),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ZoomDangerButton(
+                label: 'Reverse',
+                onPressed: _busy ? null : _reverse,
+              ),
             ),
-          TextButton(
-            onPressed: _busy ? null : _closeEditor,
-            child: const Text('Back to list'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomQuietButton(
+              label: 'Back to list',
+              onPressed: _busy ? null : _closeEditor,
+            ),
           ),
         ],
       ),

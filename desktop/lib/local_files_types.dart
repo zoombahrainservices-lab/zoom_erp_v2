@@ -16,6 +16,9 @@ class LocalFileException implements Exception {
   String toString() => message;
 }
 
+const desktopInstallerDownload =
+    '/downloads/ZoomAccounting-Client-Setup-1.0.0.exe';
+
 String sanitizeDownloadName(String filename) {
   final safe = filename.replaceAll(RegExp(r'[<>:"/\\|?*]'), '-').trim();
   if (safe.isEmpty || safe == '.' || safe == '..') {

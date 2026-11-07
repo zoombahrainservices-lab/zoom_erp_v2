@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'zoom_design.dart';
 
 class RecordsScreen extends StatefulWidget {
   const RecordsScreen({
@@ -270,40 +271,51 @@ class _RecordsScreenState extends State<RecordsScreen> {
       children: [
         const Text(
           'Name and address printed on invoices, which account tracks money customers owe, and the next invoice number.',
+          style: ZoomType.body,
         ),
         LedgerErrorText(_error),
         if (_canManage) ...[
-          TextField(
-            controller: _legalName,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Legal name'),
+          ZoomFormCard(
+            title: 'Document details',
+            children: [
+              TextField(
+                controller: _legalName,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Legal name'),
+              ),
+              TextField(
+                controller: _address,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Address'),
+              ),
+              TextField(
+                controller: _tax,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Tax identifier'),
+              ),
+              TextField(
+                controller: _phone,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Phone'),
+              ),
+              TextField(
+                controller: _email,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Email'),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomPrimaryButton(
+                  label: 'Save document details',
+                  onPressed: _busy ? null : _saveProfile,
+                ),
+              ),
+            ],
           ),
-          TextField(
-            controller: _address,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Address'),
-          ),
-          TextField(
-            controller: _tax,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Tax identifier'),
-          ),
-          TextField(
-            controller: _phone,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Phone'),
-          ),
-          TextField(
-            controller: _email,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Email'),
-          ),
-          FilledButton(
-            onPressed: _busy ? null : _saveProfile,
-            style: ledgerButtonStyle(),
-            child: const Text('Save document details'),
-          ),
-          const SizedBox(height: 16),
+          const SizedBox(height: ZoomSpace.section),
+          ZoomFormCard(
+            title: 'Control account',
+            children: [
           DropdownButtonFormField<String>(
             key: ValueKey('role-$_roleName'),
             initialValue: _roleName,
@@ -367,17 +379,22 @@ class _RecordsScreenState extends State<RecordsScreen> {
             value: _controlAccountId,
             onChanged: (value) => setState(() => _controlAccountId = value),
           ),
-          FilledButton(
-            onPressed: _busy ? null : _saveControl,
-            style: ledgerButtonStyle(),
-            child: const Text('Save control account'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'Save control account',
+              onPressed: _busy ? null : _saveControl,
+            ),
           ),
-          const SizedBox(height: 16),
-          const Text(
-            'Document numbers are continuous. The year is shown and does not restart the series. The next candidate is informational and is not reserved.',
+            ],
           ),
-          const SizedBox(height: 8),
-          Text(_numberingText()),
+          const SizedBox(height: ZoomSpace.section),
+          ZoomFormCard(
+            title: 'Document numbers',
+            note:
+                'Document numbers are continuous. The year is shown and does not restart the series. The next candidate is informational and is not reserved.',
+            children: [
+          Text(_numberingText(), style: ZoomType.body),
           if (_bindings.isNotEmpty)
             DropdownButtonFormField<String>(
               key: ValueKey('binding-$_bindingId'),
@@ -449,12 +466,19 @@ class _RecordsScreenState extends State<RecordsScreen> {
               labelText: 'Reason, 8 to 200 characters',
             ),
           ),
-          FilledButton(
-            onPressed: _busy || !_canManage ? null : _saveSequence,
-            style: ledgerButtonStyle(),
-            child: const Text('Initialize or advance series'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'Initialize or advance series',
+              onPressed: _busy || !_canManage ? null : _saveSequence,
+            ),
           ),
-          const SizedBox(height: 16),
+            ],
+          ),
+          const SizedBox(height: ZoomSpace.section),
+          ZoomFormCard(
+            title: 'Opening balance',
+            children: [
           _accountPicker(
             label: 'Account to open',
             value: _openingAccountId,
@@ -475,10 +499,14 @@ class _RecordsScreenState extends State<RecordsScreen> {
             enabled: !_busy,
             decoration: const InputDecoration(labelText: 'Credit'),
           ),
-          FilledButton(
-            onPressed: _busy ? null : _postOpening,
-            style: ledgerButtonStyle(),
-            child: const Text('Post opening balance'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ZoomPrimaryButton(
+              label: 'Post opening balance',
+              onPressed: _busy ? null : _postOpening,
+            ),
+          ),
+            ],
           ),
         ] else
           const Text('A company administrator maintains these records.'),

@@ -1260,6 +1260,10 @@ fn math_error(code: &'static str) -> LedgerError {
             "invoice_total",
             "The document total must be greater than zero.",
         ),
+        "document_total_limit" => LedgerError::Validation(
+            "document_total_limit",
+            "The document total cannot exceed 99999999999999999.999 BHD.",
+        ),
         _ => LedgerError::Validation(
             "amount_invalid",
             "Enter a non-negative decimal amount such as 100.000.",

@@ -14,6 +14,9 @@ pub use crate::state::ApiState;
 pub fn router(state: ApiState) -> Router {
     let session_routes = Router::new()
         .route("/login", post(login))
+        .route("/login/mfa", post(login_mfa))
+        .route("/session/mfa", get(mfa_status).post(begin_mfa))
+        .route("/session/mfa/confirm", post(confirm_mfa))
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024));
     let ledger =
         crate::ledger_http::routes().layer(axum::extract::DefaultBodyLimit::max(64 * 1024));
@@ -32,6 +35,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/setup", get(setup_status).post(setup_create))
         .route("/logout", post(logout))
         .route("/session", get(current_session))
+        .route("/diagnostics", get(diagnostics))
         .route("/companies", get(list_companies))
         .route("/companies/{id}", get(company_details))
         .merge(session_routes)
@@ -85,6 +89,7 @@ async fn setup_create(
 
 async fn login(
     State(state): State<ApiState>,
+    headers: HeaderMap,
     body: Result<Json<LoginBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<LoginResponse>, ApiError> {
     let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
@@ -94,19 +99,84 @@ async fn login(
         &state.hashes,
         &body.username,
         &body.password,
+        crate::diagnostics::request_is_remote(&headers),
     )
     .await
     {
-        Ok(success) => Ok(Json(LoginResponse {
-            token: success.token,
-            user: UserBody::from(success.account),
-        })),
-        Err(SessionError::InvalidCredentials) => Err(ApiError::InvalidCredentials),
-        Err(SessionError::Unavailable) => Err(ApiError::Unavailable),
-        Err(SessionError::Unauthenticated | SessionError::NotFound) => {
-            Err(ApiError::InvalidCredentials)
+        Ok(session::LoginOutcome::Session(success)) => Ok(Json(LoginResponse::session(success))),
+        Ok(session::LoginOutcome::MfaRequired { challenge }) => {
+            Ok(Json(LoginResponse::mfa(challenge)))
         }
+        Err(error) => Err(ApiError::from(error)),
     }
+}
+
+async fn login_mfa(
+    State(state): State<ApiState>,
+    body: Result<Json<MfaLoginBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<LoginResponse>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    match session::complete_mfa(&state.pool, state.auth, &body.challenge, &body.code).await {
+        Ok(success) => Ok(Json(LoginResponse::session(success))),
+        Err(error) => Err(ApiError::from(error)),
+    }
+}
+
+async fn mfa_status(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = session::mfa_view(&state.pool, account.id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({
+        "enrolled": view.enrolled,
+        "pending": view.pending,
+    })))
+}
+
+async fn begin_mfa(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    CurrentAccount(account): CurrentAccount,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let enrollment = session::begin_mfa(
+        &state.pool,
+        account.id,
+        &account.username,
+        crate::diagnostics::request_is_remote(&headers),
+    )
+    .await
+    .map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({
+        "secret": enrollment.secret,
+        "otpauth_uri": enrollment.otpauth_uri,
+        "algorithm": "SHA256",
+        "digits": 6,
+        "period": 30,
+    })))
+}
+
+async fn confirm_mfa(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    CurrentAccount(account): CurrentAccount,
+    body: Result<Json<MfaCodeBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    let confirmed = session::confirm_mfa(
+        &state.pool,
+        account.id,
+        &account.username,
+        &body.code,
+        crate::diagnostics::request_is_remote(&headers),
+    )
+    .await
+    .map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({
+        "enrolled": true,
+        "recovery_codes": confirmed.recovery_codes,
+    })))
 }
 
 async fn logout(State(state): State<ApiState>, headers: HeaderMap) -> Result<StatusCode, ApiError> {
@@ -121,6 +191,14 @@ async fn logout(State(state): State<ApiState>, headers: HeaderMap) -> Result<Sta
 
 async fn current_session(CurrentAccount(account): CurrentAccount) -> Json<UserBody> {
     Json(UserBody::from(account))
+}
+
+async fn diagnostics(
+    State(state): State<ApiState>,
+    CurrentAccount(_account): CurrentAccount,
+    headers: HeaderMap,
+) -> Json<crate::diagnostics::Diagnostics> {
+    Json(crate::diagnostics::collect(&state, &headers).await)
 }
 
 async fn list_companies(
@@ -159,10 +237,51 @@ struct LoginBody {
     password: String,
 }
 
+#[derive(Deserialize)]
+struct MfaLoginBody {
+    challenge: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct MfaCodeBody {
+    code: String,
+}
+
 #[derive(Serialize)]
 struct LoginResponse {
-    token: String,
-    user: UserBody,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<UserBody>,
+    #[serde(skip_serializing_if = "is_false")]
+    mfa_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    challenge: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl LoginResponse {
+    fn session(success: session::LoginSuccess) -> Self {
+        Self {
+            token: Some(success.token),
+            user: Some(UserBody::from(success.account)),
+            mfa_required: false,
+            challenge: None,
+        }
+    }
+
+    fn mfa(challenge: String) -> Self {
+        Self {
+            token: None,
+            user: None,
+            mfa_required: true,
+            challenge: Some(challenge),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -227,6 +346,12 @@ enum ApiError {
     AuthenticationRequired,
     NotFound,
     Unavailable,
+    MfaEnrollmentRequired,
+    MfaLocalOnly,
+    MfaAlreadyEnrolled,
+    MfaNotPending,
+    InvalidCode,
+    Throttled,
 }
 
 impl From<SessionError> for ApiError {
@@ -236,6 +361,12 @@ impl From<SessionError> for ApiError {
             SessionError::Unauthenticated => Self::AuthenticationRequired,
             SessionError::NotFound => Self::NotFound,
             SessionError::Unavailable => Self::Unavailable,
+            SessionError::MfaEnrollmentRequired => Self::MfaEnrollmentRequired,
+            SessionError::MfaLocalOnly => Self::MfaLocalOnly,
+            SessionError::MfaAlreadyEnrolled => Self::MfaAlreadyEnrolled,
+            SessionError::MfaNotPending => Self::MfaNotPending,
+            SessionError::InvalidCode => Self::InvalidCode,
+            SessionError::Throttled => Self::Throttled,
         }
     }
 }
@@ -251,6 +382,12 @@ impl axum::response::IntoResponse for ApiError {
             Self::AuthenticationRequired => (StatusCode::UNAUTHORIZED, "authentication_required"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "database_unavailable"),
+            Self::MfaEnrollmentRequired => (StatusCode::FORBIDDEN, "mfa_enrollment_required"),
+            Self::MfaLocalOnly => (StatusCode::FORBIDDEN, "mfa_local_only"),
+            Self::MfaAlreadyEnrolled => (StatusCode::CONFLICT, "mfa_already_enrolled"),
+            Self::MfaNotPending => (StatusCode::CONFLICT, "mfa_not_pending"),
+            Self::InvalidCode => (StatusCode::UNAUTHORIZED, "invalid_code"),
+            Self::Throttled => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
         };
         (status, Json(serde_json::json!({ "error": error }))).into_response()
     }

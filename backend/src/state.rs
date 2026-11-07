@@ -19,6 +19,14 @@ pub struct ApiState {
     pub previews: Arc<Semaphore>,
     pub max_attachment_bytes: usize,
     pub demonstration: bool,
+    pub runtime: RuntimeInfo,
+}
+
+#[derive(Clone, Debug)]
+pub struct RuntimeInfo {
+    pub database_name: String,
+    pub bind: Option<std::net::SocketAddr>,
+    pub started: std::time::Instant,
 }
 
 impl ApiState {
@@ -46,6 +54,11 @@ impl ApiState {
             previews: Arc::new(Semaphore::new(4)),
             max_attachment_bytes,
             demonstration: false,
+            runtime: RuntimeInfo {
+                database_name: String::new(),
+                bind: None,
+                started: std::time::Instant::now(),
+            },
         })
     }
 }

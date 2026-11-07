@@ -698,6 +698,15 @@ pub async fn create_quotation(
     let mut tx = pool.begin().await.map_err(ledger::database)?;
     let id = insert_quotation(&mut tx, company_id, actor, &input).await?;
     let quotation = load_quotation(&mut tx, company_id, id).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "quotation_saved",
+        actor,
+        company_id,
+        ("sales_quotation", id),
+        &format!("draft created; total {} BHD", quotation.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(quotation)
 }
@@ -705,7 +714,7 @@ pub async fn create_quotation(
 pub async fn update_quotation(
     pool: &PgPool,
     company_id: Uuid,
-    _actor: Uuid,
+    actor: Uuid,
     session: &[u8],
     quotation_id: Uuid,
     version: i64,
@@ -713,6 +722,8 @@ pub async fn update_quotation(
 ) -> Result<Quotation, LedgerError> {
     apply_document_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let previous =
+        crate::audit::draft_total(&mut tx, "sales_quotations", company_id, quotation_id).await?;
     let header = commercial_header(&mut tx, company_id, &input, false).await?;
     let prepared = prepare_lines(&mut tx, company_id, &input.lines, false).await?;
     let updated = sqlx::query(
@@ -748,6 +759,15 @@ pub async fn update_quotation(
     }
     replace_quotation_lines(&mut tx, quotation_id, &prepared.0).await?;
     let quotation = load_quotation(&mut tx, company_id, quotation_id).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "quotation_saved",
+        actor,
+        company_id,
+        ("sales_quotation", quotation_id),
+        &crate::audit::draft_change(quotation.version, previous.as_deref(), &quotation.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(quotation)
 }
@@ -811,12 +831,12 @@ pub async fn accept_quotation(
             .execute(&mut *tx)
             .await
             .map_err(ledger::database)?;
-            audit(
+            crate::audit::record_document(
                 &mut tx,
                 "quotation_accepted",
                 actor,
                 company_id,
-                None,
+                ("sales_quotation", quotation_id),
                 "quotation accepted",
             )
             .await?;
@@ -857,12 +877,12 @@ pub async fn cancel_quotation(
     if updated.rows_affected() == 0 {
         return Err(draft_state(&mut tx, "sales_quotations", company_id, quotation_id).await);
     }
-    audit(
+    crate::audit::record_document(
         &mut tx,
         "quotation_cancelled",
         actor,
         company_id,
-        None,
+        ("sales_quotation", quotation_id),
         "quotation cancelled",
     )
     .await?;
@@ -1031,6 +1051,15 @@ pub async fn create_invoice(
     let id = insert_invoice(&mut tx, company_id, actor, None, &input).await?;
     let today = current_date(pool).await?;
     let invoice = load_invoice(&mut tx, company_id, id, &today).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "sales_invoice_saved",
+        actor,
+        company_id,
+        ("sales_invoice", id),
+        &format!("draft created; total {} BHD", invoice.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(invoice)
 }
@@ -1038,7 +1067,7 @@ pub async fn create_invoice(
 pub async fn update_invoice(
     pool: &PgPool,
     company_id: Uuid,
-    _actor: Uuid,
+    actor: Uuid,
     session: &[u8],
     invoice_id: Uuid,
     version: i64,
@@ -1046,6 +1075,8 @@ pub async fn update_invoice(
 ) -> Result<Invoice, LedgerError> {
     apply_document_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let previous =
+        crate::audit::draft_total(&mut tx, "sales_invoices", company_id, invoice_id).await?;
     let header = commercial_header(&mut tx, company_id, &input, true).await?;
     let prepared = prepare_lines(&mut tx, company_id, &input.lines, true).await?;
     let updated = sqlx::query(
@@ -1082,6 +1113,15 @@ pub async fn update_invoice(
     replace_invoice_lines(&mut tx, invoice_id, &prepared.0).await?;
     let today = current_date(pool).await?;
     let invoice = load_invoice(&mut tx, company_id, invoice_id, &today).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "sales_invoice_saved",
+        actor,
+        company_id,
+        ("sales_invoice", invoice_id),
+        &crate::audit::draft_change(invoice.version, previous.as_deref(), &invoice.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(invoice)
 }
@@ -1194,12 +1234,12 @@ pub async fn cancel_invoice(
     if updated.rows_affected() == 0 {
         return Err(invoice_miss(&mut tx, company_id, invoice_id).await);
     }
-    audit(
+    crate::audit::record_document(
         &mut tx,
         "sales_invoice_cancelled",
         actor,
         company_id,
-        None,
+        ("sales_invoice", invoice_id),
         "sales invoice cancelled",
     )
     .await?;

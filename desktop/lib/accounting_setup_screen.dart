@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'zoom_design.dart';
 
 class AccountingSetupScreen extends StatefulWidget {
   const AccountingSetupScreen({
@@ -143,13 +144,13 @@ class _AccountingSetupScreenState extends State<AccountingSetupScreen> {
           'Close ${period.name}? Posted journals in this period stay unchanged.',
         ),
         actions: [
-          TextButton(
+          ZoomQuietButton(
+            label: 'Cancel',
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
           ),
-          TextButton(
+          ZoomPrimaryButton(
+            label: 'Close period',
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Close period'),
           ),
         ],
       ),
@@ -196,6 +197,7 @@ class _AccountingSetupScreenState extends State<AccountingSetupScreen> {
       children: [
         const Text(
           'Amounts are in Bahraini dinar, with three decimal places. Sales cannot be saved until a year is open.',
+          style: ZoomType.body,
         ),
         LedgerErrorText(_error),
         const SizedBox(height: 16),
@@ -205,10 +207,12 @@ class _AccountingSetupScreenState extends State<AccountingSetupScreen> {
           const Text('Accounting is not configured for this company.'),
           if (_canManage) ...[
             const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _busy ? null : _configure,
-              style: ledgerButtonStyle(),
-              child: const Text('Configure BHD'),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ZoomPrimaryButton(
+                label: 'Configure BHD',
+                onPressed: _busy ? null : _configure,
+              ),
             ),
           ],
         ] else ...[
@@ -216,40 +220,51 @@ class _AccountingSetupScreenState extends State<AccountingSetupScreen> {
             'Currency ${settings.currencyCode}, ${settings.decimalPlaces} decimal places.',
           ),
           const SizedBox(height: 16),
-          for (final period in _periods)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text('${period.name} (${period.state})'),
-              subtitle: Text('${period.startsOn} to ${period.endsOn}'),
-              trailing: _canManage && period.state == 'open'
-                  ? TextButton(
-                      onPressed: _busy ? null : () => _close(period),
-                      child: const Text('Close'),
-                    )
-                  : null,
-            ),
+          ZoomTable(
+            headers: const ['Period', 'State', 'Starts', 'Ends'],
+            empty: 'No year is open yet.',
+            trailing: [
+              for (final period in _periods)
+                _canManage && period.state == 'open'
+                    ? ZoomQuietButton(
+                        label: 'Close',
+                        onPressed: _busy ? null : () => _close(period),
+                      )
+                    : const SizedBox.shrink(),
+            ],
+            rows: [
+              for (final period in _periods)
+                [period.name, period.state, period.startsOn, period.endsOn],
+            ],
+          ),
           if (_canManage) ...[
-            const SizedBox(height: 8),
-            TextField(
-              controller: _name,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Period name'),
-            ),
-            AccountingDateField(
-              controller: _starts,
-              label: 'Starts on',
-              enabled: !_busy,
-            ),
-            AccountingDateField(
-              controller: _ends,
-              label: 'Ends on',
-              enabled: !_busy,
-            ),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _busy ? null : _createPeriod,
-              style: ledgerButtonStyle(),
-              child: const Text('Add open period'),
+            const SizedBox(height: ZoomSpace.section),
+            ZoomFormCard(
+              title: 'New period',
+              children: [
+                TextField(
+                  controller: _name,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Period name'),
+                ),
+                AccountingDateField(
+                  controller: _starts,
+                  label: 'Starts on',
+                  enabled: !_busy,
+                ),
+                AccountingDateField(
+                  controller: _ends,
+                  label: 'Ends on',
+                  enabled: !_busy,
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ZoomPrimaryButton(
+                    label: 'Add open period',
+                    onPressed: _busy ? null : _createPeriod,
+                  ),
+                ),
+              ],
             ),
           ],
         ],

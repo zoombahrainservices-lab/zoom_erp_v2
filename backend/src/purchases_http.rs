@@ -185,7 +185,7 @@ async fn cancel_bill(
     scope.require_visible(vertical)?;
     scope.require_writable(&state.pool, vertical).await?;
     Ok(Json(
-        purchases::cancel_bill(&state.pool, company_id, bill_id, body.version).await?,
+        purchases::cancel_bill(&state.pool, company_id, account.id, bill_id, body.version).await?,
     ))
 }
 

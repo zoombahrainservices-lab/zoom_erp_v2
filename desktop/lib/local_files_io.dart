@@ -53,6 +53,8 @@ Future<PickedLocalFile?> pickAttachment() async {
   return PickedLocalFile(name: name, bytes: bytes);
 }
 
+void openDesktopInstaller() {}
+
 /// Null when the person cancels the save dialog.
 Future<String?> saveChosenCopy(String filename, List<int> bytes) async {
   final path = await FilePicker.platform.saveFile(

@@ -1,3 +1,22 @@
+RETIRED SINGLE-COMPUTER INSTALLER
+
+This folder is not the shared Zoom Accounting client. Do not install it when
+you want the company books on the central Windows server.
+
+It builds a separate program and a private database on port 55432. Those books
+are not the business database used by the Flutter application, the browser, or
+the Electron client in client\. Installing or starting it does not connect
+another computer to the company server, and running it at the same time as the
+shared server can look like a second set of books.
+
+The shared application is:
+- Interface source: desktop\
+- Desktop shell for other computers: client\ (Electron)
+- API and business database: the Rust server and PostgreSQL on this PC
+
+Leave any copy already installed. Uninstalling it is a separate decision and
+is not required for the shared server.
+
 Zoom Accounting
 Windows setup for one computer
 

@@ -4,6 +4,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'connection_screen.dart';
 import 'ledger_api.dart';
 import 'verticals.dart';
+import 'zoom_design.dart';
 
 class CompaniesScreen extends StatefulWidget {
   const CompaniesScreen({
@@ -95,29 +96,23 @@ class _CompaniesMatrix extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text(
-          'Companies',
-          style: TextStyle(
-            color: zoomDarkBlue,
-            fontSize: 26,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
+        const Text('Companies', style: ZoomType.pageTitle),
         const SizedBox(height: 4),
         const Text(
           'Company matrix. Three-letter codes for mapping across the ERP.',
-          style: TextStyle(color: Color(0xFF5C6B73)),
+          style: ZoomType.muted,
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: ZoomSpace.section),
         DecoratedBox(
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: ZoomColors.surface,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFD5DEE3)),
+            border: Border.all(color: ZoomColors.line),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Table(
+              border: TableBorder.all(color: ZoomColors.line),
               columnWidths: const {
                 0: FixedColumnWidth(76),
                 1: FixedColumnWidth(210),
@@ -128,7 +123,7 @@ class _CompaniesMatrix extends StatelessWidget {
               defaultVerticalAlignment: TableCellVerticalAlignment.middle,
               children: [
                 const TableRow(
-                  decoration: BoxDecoration(color: Color(0xFFF4F8FA)),
+                  decoration: BoxDecoration(color: ZoomColors.heading),
                   children: [
                     _Head('Code'),
                     _Head('Name'),
@@ -140,12 +135,7 @@ class _CompaniesMatrix extends StatelessWidget {
                 for (var index = 0; index < verticals.length; index += 1)
                   TableRow(
                     decoration: BoxDecoration(
-                      color: index.isOdd
-                          ? const Color(0xFFF8FBFC)
-                          : Colors.white,
-                      border: const Border(
-                        top: BorderSide(color: Color(0xFFE4EAEE)),
-                      ),
+                      color: index.isOdd ? ZoomColors.card : ZoomColors.surface,
                     ),
                     children: [
                       _Cell(
@@ -238,11 +228,7 @@ class _Head extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       child: Text(
         label,
-        style: const TextStyle(
-          fontWeight: FontWeight.w700,
-          fontSize: 13,
-          color: zoomDarkBlue,
-        ),
+        style: ZoomType.tableHeader,
       ),
     );
   }

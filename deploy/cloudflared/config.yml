@@ -1,0 +1,13 @@
+# Named Cloudflare Tunnel for the accounting gateway on this computer.
+# This file is not a running tunnel. Replace the hostname, tunnel id, and
+# credentials path, then start it only through scripts\Zoom-Server.ps1 start -External
+# after MFA has been verified. Do not use a trycloudflare.com quick tunnel.
+# Do not publish PostgreSQL. The only published origin is the local gateway.
+tunnel: REPLACE_WITH_TUNNEL_ID
+credentials-file: C:\Users\DELL\.cloudflared\REPLACE_WITH_TUNNEL_ID.json
+ingress:
+  - hostname: REPLACE_WITH_HOSTNAME
+    service: http://127.0.0.1:8090
+    originRequest:
+      noTLSVerify: false
+  - service: http_status:404

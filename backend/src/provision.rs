@@ -47,9 +47,11 @@ pub fn normalize_role(input: &str) -> Option<&'static str> {
     }
 }
 
+// The migration files are embedded when this crate is compiled.
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    // The migration files are embedded when this crate is compiled.
-    sqlx::migrate!("./migrations").run(pool).await
+    MIGRATOR.run(pool).await
 }
 
 pub async fn create_user(

@@ -19,7 +19,12 @@ Future<void> main(List<String> args) async {
   stdout.writeln('Zoom Accounting at http://127.0.0.1:8090');
   await for (final incoming in server) {
     try {
-      if (_isApi(incoming.uri.path)) {
+      if (incoming.uri.path == desktopInstallerRoute) {
+        await _installer(incoming);
+      } else if (incoming.uri.path.startsWith('/client/')) {
+        incoming.response.statusCode = HttpStatus.notFound;
+        await incoming.response.close();
+      } else if (_isApi(incoming.uri.path)) {
         await _proxy(incoming, api);
       } else {
         await _file(incoming, root);
@@ -35,6 +40,64 @@ Future<void> main(List<String> args) async {
   }
 }
 
+/// `remote` when the request came through Cloudflare or from another computer.
+/// The gateway sets this itself and does not trust a client-supplied value.
+String zoomAccessHeader({
+  required bool loopbackPeer,
+  String? cloudflareRay,
+  String? cloudflareIp,
+}) {
+  final throughCloudflare =
+      (cloudflareRay != null && cloudflareRay.isNotEmpty) ||
+      (cloudflareIp != null && cloudflareIp.isNotEmpty);
+  if (throughCloudflare || !loopbackPeer) {
+    return 'remote';
+  }
+  return 'local';
+}
+
+const desktopInstallerName = 'ZoomAccounting-Client-Setup-1.0.0.exe';
+
+/// Same-origin download for the Windows desktop client. Only this file.
+const desktopInstallerRoute = '/downloads/$desktopInstallerName';
+
+File? desktopInstallerFile() {
+  final file = File(
+    'client${Platform.pathSeparator}dist${Platform.pathSeparator}$desktopInstallerName',
+  );
+  if (!file.existsSync()) {
+    return null;
+  }
+  return file.absolute;
+}
+
+Future<void> _installer(HttpRequest request) async {
+  if (request.method != 'GET' && request.method != 'HEAD') {
+    request.response.statusCode = HttpStatus.methodNotAllowed;
+    await request.response.close();
+    return;
+  }
+  final file = desktopInstallerFile();
+  if (file == null) {
+    request.response.statusCode = HttpStatus.notFound;
+    await request.response.close();
+    return;
+  }
+  request.response.headers.contentType = ContentType('application', 'octet-stream');
+  request.response.headers.set(
+    'Content-Disposition',
+    'attachment; filename="$desktopInstallerName"',
+  );
+  request.response.headers.set('Cache-Control', 'private, max-age=3600');
+  request.response.contentLength = file.lengthSync();
+  if (request.method == 'HEAD') {
+    await request.response.close();
+    return;
+  }
+  await request.response.addStream(file.openRead());
+  await request.response.close();
+}
+
 bool _isApi(String path) {
   const exact = {
     '/health',
@@ -46,10 +109,13 @@ bool _isApi(String path) {
     '/companies',
     '/group-overview',
     '/admin',
+    '/diagnostics',
   };
   return exact.contains(path) ||
       path.startsWith('/companies/') ||
-      path.startsWith('/admin/');
+      path.startsWith('/admin/') ||
+      path.startsWith('/login/') ||
+      path.startsWith('/session/');
 }
 
 void _doNotCache(HttpResponse response) {
@@ -68,6 +134,7 @@ const _hop = {
   'upgrade',
   'host',
   'content-length',
+  'x-zoom-access',
 };
 
 Future<void> _proxy(HttpRequest incoming, Uri api) async {
@@ -86,6 +153,15 @@ Future<void> _proxy(HttpRequest incoming, Uri api) async {
         outgoing.headers.add(name, value);
       }
     });
+    final peer = incoming.connectionInfo?.remoteAddress;
+    outgoing.headers.set(
+      'x-zoom-access',
+      zoomAccessHeader(
+        loopbackPeer: peer != null && peer.isLoopback,
+        cloudflareRay: incoming.headers.value('cf-ray'),
+        cloudflareIp: incoming.headers.value('cf-connecting-ip'),
+      ),
+    );
     await outgoing.addStream(incoming);
     final response = await outgoing.close();
     incoming.response.statusCode = response.statusCode;

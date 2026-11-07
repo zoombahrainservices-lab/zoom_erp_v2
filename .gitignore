@@ -19,6 +19,11 @@ desktop/coverage/
 # Installer output and downloaded database binaries
 dist/
 packaging/cache/
+client/node_modules/
+client/dist/
+client/web/
+client/previous-release/
+*.dump
 
 # Editors and operating system files
 .idea/

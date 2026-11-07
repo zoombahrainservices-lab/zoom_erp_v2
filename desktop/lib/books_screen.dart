@@ -118,6 +118,7 @@ class _BooksScreenState extends State<BooksScreen> {
       children: [
         const Text(
           'Posted journals only. Profit, cash flow, and the balance sheet are management statements.',
+          style: ZoomType.body,
         ),
         const SizedBox(height: 12),
         ZoomChoiceBar(
@@ -464,9 +465,9 @@ class _BooksScreenState extends State<BooksScreen> {
           ),
         ),
         actions: [
-          TextButton(
+          ZoomQuietButton(
+            label: 'Close',
             onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
           ),
         ],
       ),
@@ -762,50 +763,38 @@ class _ReportTable extends StatelessWidget {
       children: [
         if (empty != null)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(empty!, key: const Key('books-empty')),
+            padding: const EdgeInsets.only(bottom: ZoomSpace.chip),
+            child: Text(empty!, key: const Key('books-empty'), style: ZoomType.body),
           ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: ZoomColors.line),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Table(
-              columnWidths: columnWidths,
-              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+        Table(
+          columnWidths: columnWidths,
+          border: TableBorder.all(color: ZoomColors.line),
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+          children: [
+            TableRow(
+              decoration: const BoxDecoration(color: ZoomColors.heading),
               children: [
-                TableRow(
-                  decoration: const BoxDecoration(color: ZoomColors.canvas),
-                  children: [
-                    for (var index = 0; index < headers.length; index += 1)
-                      _cell(headers[index], index, header: true),
-                  ],
-                ),
-                for (final row in rows)
-                  TableRow(
-                    decoration: BoxDecoration(
-                      color: row.bold ? ZoomColors.canvas : ZoomColors.surface,
-                      border: const Border(
-                        top: BorderSide(color: ZoomColors.lineSoft),
-                      ),
-                    ),
-                    children: [
-                      for (var index = 0; index < row.cells.length; index += 1)
-                        _cell(
-                          row.cells[index],
-                          index,
-                          bold: row.bold,
-                          cellKey: index == 0 ? row.rowKey : null,
-                          onTap: row.onTap,
-                        ),
-                    ],
-                  ),
+                for (var index = 0; index < headers.length; index += 1)
+                  _cell(headers[index], index, header: true),
               ],
             ),
-          ),
+            for (final row in rows)
+              TableRow(
+                decoration: BoxDecoration(
+                  color: row.bold ? ZoomColors.heading : ZoomColors.surface,
+                ),
+                children: [
+                  for (var index = 0; index < row.cells.length; index += 1)
+                    _cell(
+                      row.cells[index],
+                      index,
+                      bold: row.bold,
+                      cellKey: index == 0 ? row.rowKey : null,
+                      onTap: row.onTap,
+                    ),
+                ],
+              ),
+          ],
         ),
       ],
     );
@@ -820,19 +809,24 @@ class _ReportTable extends StatelessWidget {
     VoidCallback? onTap,
   }) {
     final amount = index >= amountFrom;
-    final cell = Padding(
+    final cell = ConstrainedBox(
       key: cellKey,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      child: Text(
-        value,
-        textAlign: amount ? TextAlign.right : TextAlign.left,
-        style: TextStyle(
-          fontWeight: header || bold ? FontWeight.w700 : FontWeight.w400,
-          fontSize: 13,
-          color: header ? ZoomColors.ink : ZoomColors.body,
-          decoration: onTap != null && index == 0
-              ? TextDecoration.underline
-              : null,
+      constraints: const BoxConstraints(minHeight: 40),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Align(
+          alignment: amount ? Alignment.centerRight : Alignment.centerLeft,
+          child: Text(
+            value,
+            textAlign: amount ? TextAlign.right : TextAlign.left,
+            style: (header ? ZoomType.tableHeader : ZoomType.tableCell)
+                .copyWith(
+                  fontWeight: header || bold ? FontWeight.w700 : FontWeight.w400,
+                  decoration: onTap != null && index == 0
+                      ? TextDecoration.underline
+                      : null,
+                ),
+          ),
         ),
       ),
     );

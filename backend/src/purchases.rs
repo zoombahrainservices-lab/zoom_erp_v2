@@ -257,6 +257,15 @@ pub async fn create_bill(
     )
     .await?;
     let bill = load_bill(&mut tx, company_id, id).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "supplier_bill_saved",
+        actor,
+        company_id,
+        ("supplier_bill", id),
+        &format!("draft created; total {} BHD", bill.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(bill)
 }
@@ -264,7 +273,7 @@ pub async fn create_bill(
 pub async fn update_bill(
     pool: &PgPool,
     company_id: Uuid,
-    _actor: Uuid,
+    actor: Uuid,
     session: &[u8],
     bill_id: Uuid,
     version: i64,
@@ -272,6 +281,8 @@ pub async fn update_bill(
 ) -> Result<Bill, LedgerError> {
     apply_bill_company(pool, company_id, session, &mut input).await?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let previous =
+        crate::audit::draft_total(&mut tx, "supplier_bills", company_id, bill_id).await?;
     require_supplier(&mut tx, company_id, input.organization_id).await?;
     let supplier_document = supplier_invoice_reference(&input.supplier_document_number)?;
     let prepared = prepare_lines(&mut tx, company_id, &input.lines).await?;
@@ -313,6 +324,15 @@ pub async fn update_bill(
     }
     replace_bill_lines(&mut tx, bill_id, &prepared.0).await?;
     let bill = load_bill(&mut tx, company_id, bill_id).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "supplier_bill_saved",
+        actor,
+        company_id,
+        ("supplier_bill", bill_id),
+        &crate::audit::draft_change(bill.version, previous.as_deref(), &bill.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(bill)
 }
@@ -320,6 +340,7 @@ pub async fn update_bill(
 pub async fn cancel_bill(
     pool: &PgPool,
     company_id: Uuid,
+    actor: Uuid,
     bill_id: Uuid,
     version: i64,
 ) -> Result<Bill, LedgerError> {
@@ -338,6 +359,15 @@ pub async fn cancel_bill(
     if updated.rows_affected() == 0 {
         return Err(LedgerError::NotFound);
     }
+    crate::audit::record_document(
+        &mut tx,
+        "supplier_bill_cancelled",
+        actor,
+        company_id,
+        ("supplier_bill", bill_id),
+        "supplier bill draft cancelled",
+    )
+    .await?;
     let bill = load_bill(&mut tx, company_id, bill_id).await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(bill)
@@ -554,6 +584,15 @@ pub async fn create_expense(
     )
     .await?;
     let expense = load_expense(&mut tx, company_id, id).await?;
+    crate::audit::record_document(
+        &mut tx,
+        "direct_expense_saved",
+        actor,
+        company_id,
+        ("direct_expense", id),
+        &format!("draft created; total {} BHD", expense.total),
+    )
+    .await?;
     tx.commit().await.map_err(ledger::database)?;
     Ok(expense)
 }
@@ -1318,8 +1357,12 @@ async fn prepare_lines(
             amounts: priced,
         });
     }
-    let totals = sales_math::sum_lines(&amounts).map_err(|_| {
-        LedgerError::Validation("no_lines", "Add at least one line with an amount.")
+    let totals = sales_math::sum_lines(&amounts).map_err(|code| match code {
+        "document_total_limit" => LedgerError::Validation(
+            "document_total_limit",
+            "The document total cannot exceed 99999999999999999.999 BHD.",
+        ),
+        _ => LedgerError::Validation("no_lines", "Add at least one line with an amount."),
     })?;
     Ok((prepared, totals))
 }

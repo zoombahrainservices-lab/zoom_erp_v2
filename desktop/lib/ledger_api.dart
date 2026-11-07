@@ -694,6 +694,41 @@ class LedgerApi {
     );
   }
 
+  /// One page of the company's audit history, newest first.
+  Future<Map<String, dynamic>> auditEvents(
+    String token,
+    String companyId,
+    Map<String, String> filter, {
+    String? cursor,
+  }) async {
+    final query = Uri(
+      queryParameters: {...filter, 'cursor': ?cursor},
+    ).query;
+    final response = await _send(
+      'GET',
+      'companies/$companyId/audit-events?$query',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<List<int>> auditCsv(
+    String token,
+    String companyId,
+    Map<String, String> filter,
+  ) async {
+    final query = Uri(queryParameters: filter).query;
+    final response = await _send(
+      'GET',
+      'companies/$companyId/audit-events.csv?$query',
+      token,
+    );
+    if (response.statusCode != 200) {
+      _okMap(response);
+    }
+    return response.bodyBytes;
+  }
+
   Map<String, dynamic> _okMap(http.Response response, {bool write = false}) {
     if (response.statusCode == 401) {
       throw const LedgerException('Sign in again.', statusCode: 401);

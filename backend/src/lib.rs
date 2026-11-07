@@ -3,6 +3,7 @@ mod admin_http;
 mod api;
 mod attachments;
 mod attachments_http;
+mod audit;
 mod banking;
 mod banking_http;
 mod company_setup;
@@ -10,9 +11,11 @@ mod config;
 mod corrections;
 mod corrections_http;
 mod db;
+mod diagnostics;
 mod extract;
 mod ledger;
 mod ledger_http;
+mod mfa;
 mod money;
 mod numbering;
 mod party_reconciliation;
@@ -42,6 +45,8 @@ pub use api::router as api_router;
 pub use attachments::{ManifestEntry, verify_restored_files};
 pub use config::{Config, ConfigError, DatabaseConfig};
 pub use db::{DatabaseProbe, DatabaseStatus, PgProbe, lazy_pool};
+pub use diagnostics::request_is_remote;
+pub use mfa::{base32_decode, totp_sha256};
 pub use provision::{
     ProvisionError, VerticalGrant, create_company, create_group, create_user, create_vertical,
     disable_user, grant_membership, link_company, migrate, revoke_membership,
@@ -49,6 +54,15 @@ pub use provision::{
 pub use routes::router;
 pub use state::{ApiState, isolated_api_state};
 pub use token::hash_token;
+
+/// Identifies the compiled source: package version, git commit (with `-modified` for
+/// uncommitted changes) and a fingerprint of the files the binary was built from.
+pub const BUILD_ID: &str = env!("ZOOM_BUILD_ID");
+pub const BUILT_AT: &str = env!("ZOOM_BUILT_AT");
+
+pub fn version_line() -> String {
+    format!("zoom-accounting-backend {BUILD_ID} (built {BUILT_AT})")
+}
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     init_tracing();
@@ -65,6 +79,18 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         return Err(
             "the session mac key is not installed for this database. Run scripts/Apply-Migrations.ps1"
                 .into(),
+        );
+    }
+    let schema = diagnostics::startup_schema(&pool).await;
+    if let Some(problem) = diagnostics::startup_problem(&schema) {
+        return Err(problem.into());
+    }
+    if schema.status != "current" {
+        tracing::warn!(
+            status = schema.status,
+            applied = ?schema.applied_version,
+            expected = ?schema.expected_version,
+            "the database schema differs from this build"
         );
     }
     let probe = Arc::new(PgProbe::new(
@@ -87,6 +113,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         )
     })?;
     state.demonstration = config.demonstration;
+    state.runtime.database_name = config.database.name.clone();
+    state.runtime.bind = Some(config.bind);
     let app = browser_cors(api::router(state), &config.cors_origins);
     if !config.cors_origins.is_empty() {
         tracing::info!(
@@ -94,8 +122,25 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
             "browser cross-origin access is limited to the configured origins"
         );
     }
-    let listener = TcpListener::bind(config.bind).await?;
-    tracing::info!(%config.bind, database = %config.database.name, "backend listening");
+    let listener = match TcpListener::bind(config.bind).await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(format!(
+                "{} is already in use, usually by a backend that is still running. \
+                 scripts/Start-Backend.ps1 names the process and its build; stop it before starting another",
+                config.bind
+            )
+            .into());
+        }
+        Err(error) => return Err(format!("could not listen on {}: {error}", config.bind).into()),
+    };
+    tracing::info!(
+        %config.bind,
+        database = %config.database.name,
+        build = BUILD_ID,
+        built_at = BUILT_AT,
+        "backend listening"
+    );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;

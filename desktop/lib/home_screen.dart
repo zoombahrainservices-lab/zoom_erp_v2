@@ -1,11 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'admin_api.dart';
+import 'client_shell.dart';
 import 'demonstration_banner.dart';
 import 'admin_screen.dart';
 import 'auth_api.dart';
 import 'connection_api.dart';
 import 'connection_screen.dart';
+import 'local_files.dart';
+import 'mfa_screen.dart';
 import 'ledger_api.dart';
 import 'work_context.dart';
 import 'workspace.dart';
@@ -31,7 +35,11 @@ class _HomeScreenState extends State<HomeScreen> {
   final _username = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
+  final _mfaCode = TextEditingController();
   bool _setup = false;
+  bool _needsServer = false;
+  bool _offerDesktop = false;
+  String? _mfaChallenge;
   late final ContextPreferences _preferences =
       widget.preferences ?? MemoryContextPreferences();
   String? _token;
@@ -54,7 +62,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _lookForSetup();
+    _prepare();
   }
 
   @override
@@ -62,7 +70,50 @@ class _HomeScreenState extends State<HomeScreen> {
     _username.dispose();
     _password.dispose();
     _confirm.dispose();
+    _mfaCode.dispose();
     super.dispose();
+  }
+
+  Future<void> _prepare() async {
+    if (kIsWeb) {
+      final shell = await widget.connectionApi.shell();
+      if (!mounted) {
+        return;
+      }
+      if (shell == null) {
+        setState(() => _offerDesktop = true);
+      } else if (!shell.configured) {
+        setState(() => _needsServer = true);
+        return;
+      }
+    }
+    await _lookForSetup();
+  }
+
+  Future<void> _saveServer(String address) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.connectionApi.saveServer(address);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _needsServer = false;
+        _busy = false;
+      });
+      await _lookForSetup();
+    } on ServerAddressException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
   }
 
   Future<void> _lookForSetup() async {
@@ -87,6 +138,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _unsaved.clear();
     setState(() {
       _generation += 1;
+      _mfaChallenge = null;
       _token = null;
       _usernameValue = null;
       _companies = const [];
@@ -153,10 +205,22 @@ class _HomeScreenState extends State<HomeScreen> {
       _error = null;
     });
     try {
-      final user = await widget.authApi.login(
+      final result = await widget.authApi.login(
         _username.text.trim(),
         _password.text,
       );
+      if (result is LoginNeedsMfa) {
+        _password.clear();
+        if (!mounted || generation != _generation) {
+          return;
+        }
+        setState(() {
+          _mfaChallenge = result.challenge;
+          _busy = false;
+        });
+        return;
+      }
+      final user = (result as LoginCompleted).user;
       _password.clear();
       final companies = await widget.authApi.companies(user.token);
       final remembered = await _preferences.read(user.username);
@@ -354,12 +418,83 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _connectionStatus() {
+  Future<void> _submitMfa() async {
+    final challenge = _mfaChallenge;
+    if (_busy || challenge == null) {
+      return;
+    }
+    final generation = ++_generation;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final user = await widget.authApi.completeMfa(
+        challenge,
+        _mfaCode.text.trim(),
+      );
+      _mfaCode.clear();
+      final companies = await widget.authApi.companies(user.token);
+      final remembered = await _preferences.read(user.username);
+      final administers = await _canAdminister(user.token);
+      if (!mounted || generation != _generation) {
+        return;
+      }
+      setState(() {
+        _mfaChallenge = null;
+        _token = user.token;
+        _usernameValue = user.username;
+        _companies = companies;
+        _remembered = remembered;
+        _administers = user.platformAdministrator || administers;
+        _selected = null;
+        _busy = false;
+      });
+      if (companies.length == 1) {
+        await _openCompany(companies.single);
+      }
+    } on AuthException catch (error) {
+      if (!mounted || generation != _generation) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  void _openMfa() {
+    final token = _token;
+    if (token == null) {
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ConnectionScreen(api: widget.connectionApi),
+        builder: (_) => MfaScreen(api: widget.authApi, token: token),
       ),
     );
+  }
+
+  void _connectionStatus() {
+    _openConnection();
+  }
+
+  Future<void> _openConnection() async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => ConnectionScreen(
+          api: widget.connectionApi,
+          token: _token,
+          manageServer: kIsWeb,
+          onServerChanged: () => Navigator.of(context).pop(true),
+        ),
+      ),
+    );
+    if (!mounted || changed != true) {
+      return;
+    }
+    _clearSession('The server address changed. Sign in again.');
   }
 
   @override
@@ -399,6 +534,14 @@ class _HomeScreenState extends State<HomeScreen> {
         onConnection: _connectionStatus,
         onOverview: _companies.isEmpty ? null : _openOverview,
         onAdministration: _administers ? _openAdministration : null,
+        onAuthenticator: _openMfa,
+      );
+    } else if (_needsServer) {
+      page = ServerAddressPage(
+        busy: _busy,
+        error: _error,
+        onSave: _saveServer,
+        onConnection: _connectionStatus,
       );
     } else if (_setup) {
       page = _SetupPage(
@@ -416,8 +559,17 @@ class _HomeScreenState extends State<HomeScreen> {
         password: _password,
         busy: _busy,
         error: _error,
-        onSubmit: _login,
+        mfaChallenge: _mfaChallenge,
+        mfaCode: _mfaCode,
+        onSubmit: _mfaChallenge == null ? _login : _submitMfa,
+        onCancelMfa: _mfaChallenge == null
+            ? null
+            : () => setState(() {
+                _mfaChallenge = null;
+                _error = null;
+              }),
         onConnection: _connectionStatus,
+        offerDesktop: _offerDesktop,
       );
     }
     return DemonstrationFrame(enabled: _demonstration, child: page);
@@ -498,7 +650,7 @@ class _SetupPage extends StatelessWidget {
         const SizedBox(height: 8),
         TextButton(
           onPressed: busy ? null : onConnection,
-          child: const Text('Connection status'),
+          child: const Text('About and connection'),
         ),
       ],
     );
@@ -513,43 +665,70 @@ class _LoginPage extends StatelessWidget {
     required this.error,
     required this.onSubmit,
     required this.onConnection,
+    required this.offerDesktop,
+    this.mfaChallenge,
+    this.mfaCode,
+    this.onCancelMfa,
   });
 
   final TextEditingController username;
   final TextEditingController password;
   final bool busy;
   final String? error;
+  final String? mfaChallenge;
+  final TextEditingController? mfaCode;
   final VoidCallback onSubmit;
+  final VoidCallback? onCancelMfa;
   final VoidCallback onConnection;
+  final bool offerDesktop;
 
   @override
   Widget build(BuildContext context) {
     return _Page(
       children: [
-        const _Title('Sign in'),
+        Text(
+          mfaChallenge == null ? 'Sign in' : 'Authenticator code',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: Color(0xFF065274),
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         const SizedBox(height: 8),
-        const Text(
-          'Use the account created for this computer.',
+        Text(
+          mfaChallenge == null
+              ? 'Use the account created for this computer.'
+              : 'Enter the code from the authenticator app, or a recovery code.',
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 28),
-        TextField(
-          key: const Key('login-username'),
-          controller: username,
-          enabled: !busy,
-          autocorrect: false,
-          decoration: const InputDecoration(labelText: 'Username'),
-          textInputAction: TextInputAction.next,
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('login-password'),
-          controller: password,
-          enabled: !busy,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'Password'),
-          onSubmitted: (_) => onSubmit(),
-        ),
+        if (mfaChallenge == null) ...[
+          TextField(
+            key: const Key('login-username'),
+            controller: username,
+            enabled: !busy,
+            autocorrect: false,
+            decoration: const InputDecoration(labelText: 'Username'),
+            textInputAction: TextInputAction.next,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('login-password'),
+            controller: password,
+            enabled: !busy,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: 'Password'),
+            onSubmitted: (_) => onSubmit(),
+          ),
+        ] else
+          TextField(
+            key: const Key('login-mfa'),
+            controller: mfaCode,
+            enabled: !busy,
+            decoration: const InputDecoration(labelText: 'Code'),
+            onSubmitted: (_) => onSubmit(),
+          ),
         if (error != null) ...[
           const SizedBox(height: 16),
           Text(
@@ -563,14 +742,33 @@ class _LoginPage extends StatelessWidget {
           key: const Key('login-submit'),
           onPressed: busy ? null : onSubmit,
           style: zoomPrimaryButtonStyle(),
-          child: Text(busy ? 'Signing in...' : 'Sign in'),
+          child: Text(
+            busy
+                ? 'Signing in...'
+                : mfaChallenge == null
+                ? 'Sign in'
+                : 'Continue',
+          ),
         ),
+        if (onCancelMfa != null)
+          TextButton(
+            onPressed: busy ? null : onCancelMfa,
+            child: const Text('Use password again'),
+          ),
         const SizedBox(height: 8),
         TextButton(
           key: const Key('connection-status'),
           onPressed: busy ? null : onConnection,
-          child: const Text('Connection status'),
+          child: const Text('About and connection'),
         ),
+        if (offerDesktop && mfaChallenge == null) ...[
+          const SizedBox(height: 8),
+          TextButton(
+            key: const Key('desktop-download'),
+            onPressed: busy ? null : openDesktopInstaller,
+            child: const Text('Download the desktop app'),
+          ),
+        ],
       ],
     );
   }
@@ -588,6 +786,7 @@ class _CompanyListPage extends StatelessWidget {
     required this.onConnection,
     required this.onOverview,
     required this.onAdministration,
+    this.onAuthenticator,
   });
 
   final String username;
@@ -600,6 +799,7 @@ class _CompanyListPage extends StatelessWidget {
   final VoidCallback onConnection;
   final VoidCallback? onOverview;
   final VoidCallback? onAdministration;
+  final VoidCallback? onAuthenticator;
 
   @override
   Widget build(BuildContext context) {
@@ -673,6 +873,12 @@ class _CompanyListPage extends StatelessWidget {
                   onPressed: busy ? null : onAdministration,
                   child: const Text('Administration'),
                 ),
+              if (onAuthenticator != null)
+                TextButton(
+                  key: const Key('authenticator'),
+                  onPressed: busy ? null : onAuthenticator,
+                  child: const Text('Authenticator'),
+                ),
             ],
           ),
         ],
@@ -685,7 +891,7 @@ class _CompanyListPage extends StatelessWidget {
         ),
         TextButton(
           onPressed: busy ? null : onConnection,
-          child: const Text('Connection status'),
+          child: const Text('About and connection'),
         ),
       ],
     );

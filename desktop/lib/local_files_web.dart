@@ -81,6 +81,15 @@ Future<String?> saveChosenCopy(String filename, List<int> bytes) {
   return saveToDownloads(filename, bytes);
 }
 
+void openDesktopInstaller() {
+  final anchor = HTMLAnchorElement()
+    ..href = desktopInstallerDownload
+    ..download = 'ZoomAccounting-Client-Setup-1.0.0.exe';
+  document.body?.append(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
 String _mime(String filename) {
   final lower = filename.toLowerCase();
   if (lower.endsWith('.pdf')) {

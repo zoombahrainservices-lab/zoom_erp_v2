@@ -49,7 +49,6 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
   final _statementFrom = TextEditingController();
   final _statementTo = TextEditingController();
   final _asOf = TextEditingController();
-  final _scroll = ScrollController();
   String _view = 'activity';
   String _activityView = 'recent';
   String? _customerId;
@@ -115,7 +114,6 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     _statementFrom.dispose();
     _statementTo.dispose();
     _asOf.dispose();
-    _scroll.dispose();
     super.dispose();
   }
 
@@ -335,11 +333,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           },
         ),
         const SizedBox(height: ZoomSpace.field),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: ZoomSpace.field),
-            child: Text(_error!, style: const TextStyle(color: Color(0xFF8A3B2A))),
-          ),
+        if (_error != null) LedgerErrorText(_error),
         if (_notice != null)
           Padding(
             padding: const EdgeInsets.only(bottom: ZoomSpace.field),
@@ -601,55 +595,48 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_loaded && rows.isEmpty)
-          Text(
-            _activityView == 'outstanding'
-                ? 'No outstanding customer documents in this scope.'
-                : 'No activity in this date range. Outstanding documents outside the range are on the Outstanding list.',
-          )
+        if (rows.isEmpty)
+          _loaded
+              ? Text(
+                  _activityView == 'outstanding'
+                      ? 'No outstanding customer documents in this scope.'
+                      : 'No activity in this date range. Outstanding documents outside the range are on the Outstanding list.',
+                  style: ZoomType.body,
+                )
+              : const SizedBox.shrink()
         else
-          Scrollbar(
-            controller: _scroll,
-            child: SingleChildScrollView(
-              controller: _scroll,
-              scrollDirection: Axis.horizontal,
-              child: DataTable(
-                columns: const [
-                  DataColumn(label: Text('Date')),
-                  DataColumn(label: Text('Number')),
-                  DataColumn(label: Text('Customer')),
-                  DataColumn(label: Text('Type')),
-                  DataColumn(label: Text('Total'), numeric: true),
-                  DataColumn(label: Text('Receipts / credits'), numeric: true),
-                  DataColumn(label: Text('Balance'), numeric: true),
-                  DataColumn(label: Text('Status')),
-                  DataColumn(label: Text('Settlement')),
-                  DataColumn(label: Text('')),
+          ZoomTable(
+            headers: const [
+              'Date',
+              'Number',
+              'Customer',
+              'Type',
+              'Total',
+              'Receipts / credits',
+              'Balance',
+              'Status',
+              'Settlement',
+            ],
+            amountFrom: 4,
+            onRowTap: (index) => _openRow(rows[index]),
+            trailing: [
+              for (final row in rows)
+                ZoomQuietButton(label: 'Open', onPressed: () => _openRow(row)),
+            ],
+            rows: [
+              for (final row in rows)
+                [
+                  '${row['document_date'] ?? ''}',
+                  _number(row),
+                  '${row['customer_name'] ?? ''}',
+                  _typeLabel('${row['document_type']}'),
+                  '${row['total'] ?? ''}',
+                  _movement(row),
+                  _balance(row),
+                  _status(row),
+                  settlementLabel('${row['settlement']}'),
                 ],
-                rows: [
-                  for (final row in rows)
-                    DataRow(
-                      cells: [
-                        DataCell(Text('${row['document_date'] ?? ''}')),
-                        DataCell(Text(_number(row))),
-                        DataCell(Text('${row['customer_name'] ?? ''}')),
-                        DataCell(Text(_typeLabel('${row['document_type']}'))),
-                        DataCell(Text('${row['total'] ?? ''}')),
-                        DataCell(Text(_movement(row))),
-                        DataCell(Text(_balance(row))),
-                        DataCell(Text(_status(row))),
-                        DataCell(Text(settlementLabel('${row['settlement']}'))),
-                        DataCell(
-                          TextButton(
-                            onPressed: () => _openRow(row),
-                            child: const Text('Open'),
-                          ),
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
+            ],
           ),
         const SizedBox(height: ZoomSpace.field),
         ZoomButtonRow(

@@ -101,8 +101,14 @@ pub fn permissions_for(role: &str) -> &'static [&'static str] {
             "manage_accounts",
             "read_ledger",
             "write_journals",
+            "view_audit",
         ],
-        "accountant" => &["view_company", "read_ledger", "write_journals"],
+        "accountant" => &[
+            "view_company",
+            "read_ledger",
+            "write_journals",
+            "view_audit",
+        ],
         "viewer" => &["view_company", "read_ledger"],
         _ => &[],
     }
@@ -144,6 +150,9 @@ mod tests {
         assert!(!allows("accountant", "manage_accounting"));
         assert!(allows("viewer", "read_ledger"));
         assert!(!allows("viewer", "write_journals"));
+        assert!(allows("company_administrator", "view_audit"));
+        assert!(allows("accountant", "view_audit"));
+        assert!(!allows("viewer", "view_audit"));
         assert!(permissions_for("platform_admin").is_empty());
     }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'verticals.dart';
+import 'zoom_design.dart';
 
 class PartiesScreen extends StatefulWidget {
   const PartiesScreen({
@@ -170,139 +171,178 @@ class _PartiesScreenState extends State<PartiesScreen> {
       title: 'Parties',
       embedded: true,
       children: [
-        const Text('Customers and suppliers you do business with.'),
+        const Text(
+          'Customers and suppliers you do business with.',
+          style: ZoomType.body,
+        ),
         LedgerErrorText(_error),
-        if (_busy) const Text('Loading parties...'),
-        if (_parties.isEmpty && _error == null && !_busy)
-          const Text('No parties yet.'),
-        for (final party in _parties)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(party['name'] as String? ?? ''),
-            subtitle: Text(
-              [
-                if (party['is_customer'] == true) 'Customer',
-                if (party['is_supplier'] == true) 'Supplier',
-                if ((party['phone'] as String?)?.isNotEmpty == true)
-                  party['phone'] as String,
-              ].join(' · '),
-            ),
+        if (_busy)
+          const Text('Loading parties...', style: ZoomType.body)
+        else if (_error == null || _parties.isNotEmpty) ...[
+          const SizedBox(height: ZoomSpace.section),
+          ZoomTable(
+            headers: const ['Name', 'Role', 'Phone'],
+            empty: 'No parties yet.',
+            rows: [
+              for (final party in _parties)
+                [
+                  party['name'] as String? ?? '',
+                  [
+                    if (party['is_customer'] == true) 'Customer',
+                    if (party['is_supplier'] == true) 'Supplier',
+                  ].join(', '),
+                  party['phone'] as String? ?? '',
+                ],
+            ],
           ),
+        ],
         if (_canManage) ...[
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _busy ? null : () => setState(() => _adding = !_adding),
-            style: ledgerButtonStyle(),
-            child: Text(_adding ? 'Close' : 'Add party'),
-          ),
-          if (_adding) ...[
-            DropdownButtonFormField<String>(
-              key: ValueKey('party-page-company-$_companyCode'),
-              initialValue: _companyCode,
-              isExpanded: true,
-              menuMaxHeight: 280,
-              decoration: const InputDecoration(labelText: 'Company'),
-              items: [
-                for (final company in tradingVerticals)
-                  DropdownMenuItem(
-                    value: company.code,
-                    child: Text(company.name),
-                  ),
+          const SizedBox(height: ZoomSpace.section),
+          if (!_adding)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ZoomPrimaryButton(
+                label: 'Add party',
+                onPressed: _busy ? null : () => setState(() => _adding = true),
+              ),
+            )
+          else
+            ZoomFormCard(
+              title: 'New party',
+              children: [
+                DropdownButtonFormField<String>(
+                  key: ValueKey('party-page-company-$_companyCode'),
+                  initialValue: _companyCode,
+                  isExpanded: true,
+                  menuMaxHeight: 280,
+                  decoration: const InputDecoration(labelText: 'Company'),
+                  items: [
+                    for (final company in tradingVerticals)
+                      DropdownMenuItem(
+                        value: company.code,
+                        child: Text(company.name),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) {
+                          if (value == null) {
+                            return;
+                          }
+                          setState(() => _companyCode = value);
+                        },
+                ),
+                TextField(
+                  controller: _name,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Organization name'),
+                ),
+                TextField(
+                  controller: _address,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Billing address'),
+                ),
+                TextField(
+                  controller: _tax,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Tax identifier'),
+                ),
+                TextField(
+                  controller: _phone,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Phone'),
+                ),
+                TextField(
+                  controller: _email,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Email'),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Customer'),
+                  value: _customer,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _customer = value ?? false),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Supplier'),
+                  value: _supplier,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _supplier = value ?? false),
+                ),
+                ZoomButtonRow(
+                  expand: true,
+                  children: [
+                    ZoomQuietButton(
+                      label: 'Close',
+                      onPressed: _busy ? null : () => setState(() => _adding = false),
+                    ),
+                    ZoomPrimaryButton(
+                      label: 'Save party',
+                      onPressed: _busy ? null : _create,
+                    ),
+                  ],
+                ),
               ],
-              onChanged: _busy
-                  ? null
-                  : (value) {
-                      if (value == null) {
-                        return;
-                      }
-                      setState(() => _companyCode = value);
-                    },
             ),
-            TextField(
-              controller: _name,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Organization name'),
-            ),
-            TextField(
-              controller: _address,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Billing address'),
-            ),
-            TextField(
-              controller: _tax,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Tax identifier'),
-            ),
-            TextField(
-              controller: _phone,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Phone'),
-            ),
-            TextField(
-              controller: _email,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Email'),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Customer'),
-              value: _customer,
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _customer = value ?? false),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Supplier'),
-              value: _supplier,
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _supplier = value ?? false),
-            ),
-            FilledButton(
-              onPressed: _busy ? null : _create,
-              style: ledgerButtonStyle(),
-              child: const Text('Save party'),
-            ),
-          ],
           if (_parties.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: _busy
-                  ? null
-                  : () => setState(() => _addingContact = !_addingContact),
-              child: Text(_addingContact ? 'Close contact' : 'Add contact'),
-            ),
-          ],
-          if (_addingContact && _parties.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String>(
-              key: ValueKey('contact-party-$_contactPartyId'),
-              initialValue: _contactPartyId,
-              decoration: const InputDecoration(labelText: 'Organization'),
-              items: [
-                for (final party in _parties)
-                  DropdownMenuItem(
-                    value: party['id'] as String,
-                    child: Text(party['name'] as String? ?? ''),
+            const SizedBox(height: ZoomSpace.section),
+            if (!_addingContact)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomOutlineButton(
+                  label: 'Add contact',
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _addingContact = true),
+                ),
+              )
+            else
+              ZoomFormCard(
+                title: 'New contact',
+                children: [
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('contact-party-$_contactPartyId'),
+                    initialValue: _contactPartyId,
+                    decoration: const InputDecoration(labelText: 'Organization'),
+                    items: [
+                      for (final party in _parties)
+                        DropdownMenuItem(
+                          value: party['id'] as String,
+                          child: Text(party['name'] as String? ?? ''),
+                        ),
+                    ],
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() => _contactPartyId = value),
                   ),
-              ],
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _contactPartyId = value),
-            ),
-            TextField(
-              controller: _contact,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Contact name'),
-            ),
-            FilledButton(
-              onPressed: _busy || _contactPartyId == null
-                  ? null
-                  : () => _addContact(_contactPartyId!),
-              style: ledgerButtonStyle(),
-              child: const Text('Add contact'),
-            ),
+                  TextField(
+                    controller: _contact,
+                    enabled: !_busy,
+                    decoration: const InputDecoration(labelText: 'Contact name'),
+                  ),
+                  ZoomButtonRow(
+                    expand: true,
+                    children: [
+                      ZoomQuietButton(
+                        label: 'Close',
+                        onPressed: _busy
+                            ? null
+                            : () => setState(() => _addingContact = false),
+                      ),
+                      ZoomPrimaryButton(
+                        label: 'Add contact',
+                        onPressed: _busy || _contactPartyId == null
+                            ? null
+                            : () => _addContact(_contactPartyId!),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
           ],
         ],
       ],

@@ -20,6 +20,17 @@ void main() {
     );
   });
 
+  test('a packaged file page does not assume localhost is the server', () {
+    expect(
+      resolveApiBase(
+        configured: '',
+        web: true,
+        page: Uri.parse('file:///C:/Program%20Files/Zoom/index.html'),
+      ),
+      Uri(),
+    );
+  });
+
   test(
     'a browser build uses the page origin when no address is configured',
     () {

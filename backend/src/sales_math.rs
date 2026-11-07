@@ -24,8 +24,24 @@ pub struct DocumentTotals {
     pub total: Decimal,
 }
 
+/// The quantity column limit on quotation, invoice, and bill lines.
+pub const MAX_QUANTITY: &str = "999999999999.9999";
+
 pub fn round_fils(value: Decimal) -> Decimal {
     value.round_dp_with_strategy(3, RoundingStrategy::MidpointAwayFromZero)
+}
+
+fn maximum_amount() -> Decimal {
+    money::parse_amount(money::MAX_AMOUNT).expect("maximum")
+}
+
+/// `numerator * factor / 100`, or `None` when the product is outside the
+/// decimal range. Results inside the money limit are exact before rounding.
+fn percent_of(numerator: Decimal, factor: Decimal) -> Option<Decimal> {
+    numerator
+        .checked_mul(factor)?
+        .checked_div(Decimal::from(100))
+        .map(round_fils)
 }
 
 pub fn price_line(
@@ -35,14 +51,20 @@ pub fn price_line(
     discount_value: Decimal,
     tax_rate: Decimal,
 ) -> Result<LineAmounts, &'static str> {
-    if quantity <= Decimal::ZERO || quantity.scale() > 4 {
+    if quantity <= Decimal::ZERO
+        || quantity.scale() > 4
+        || quantity > Decimal::from_str(MAX_QUANTITY).expect("maximum quantity")
+    {
         return Err("quantity_invalid");
     }
-    if unit_price.is_sign_negative() || unit_price.scale() > 3 {
+    if unit_price.is_sign_negative() || unit_price.scale() > 3 || unit_price > maximum_amount() {
         return Err("amount_invalid");
     }
-    let extended = round_fils(quantity * unit_price);
-    if extended > money::parse_amount(money::MAX_AMOUNT).expect("maximum") {
+    let extended = quantity
+        .checked_mul(unit_price)
+        .map(round_fils)
+        .ok_or("amount_invalid")?;
+    if extended > maximum_amount() {
         return Err("amount_invalid");
     }
     let discount = match discount_kind {
@@ -53,7 +75,7 @@ pub fn price_line(
             {
                 return Err("discount_invalid");
             }
-            round_fils((extended * discount_value) / Decimal::from(100))
+            percent_of(extended, discount_value).ok_or("amount_invalid")?
         }
         "amount" => {
             if discount_value.is_sign_negative() || discount_value.scale() > 3 {
@@ -70,7 +92,7 @@ pub fn price_line(
     if tax_rate.is_sign_negative() || tax_rate.scale() > 3 || tax_rate > Decimal::from(100) {
         return Err("tax_rate");
     }
-    let tax = round_fils((net * tax_rate) / Decimal::from(100));
+    let tax = percent_of(net, tax_rate).ok_or("amount_invalid")?;
     Ok(LineAmounts {
         extended,
         discount,
@@ -103,12 +125,18 @@ pub fn sum_lines(lines: &[LineAmounts]) -> Result<DocumentTotals, &'static str> 
     if totals.total <= Decimal::ZERO {
         return Err("invoice_total");
     }
+    // The receivable or payable journal line carries the whole total.
+    if totals.total > maximum_amount() {
+        return Err("document_total_limit");
+    }
     Ok(totals)
 }
 
 pub fn parse_quantity(input: &str) -> Result<Decimal, &'static str> {
     parse_scaled(input, 4, false, "quantity_invalid").and_then(|value| {
-        if value > Decimal::ZERO {
+        if value > Decimal::ZERO
+            && value <= Decimal::from_str(MAX_QUANTITY).expect("maximum quantity")
+        {
             Ok(value)
         } else {
             Err("quantity_invalid")
@@ -249,6 +277,85 @@ mod tests {
             format_money(line("1", "10.005", "percent", "10", "10").tax)
         );
         assert_eq!(format_money(totals.subtotal), "20.005");
+    }
+
+    fn golden_line(case: &serde_json::Value) -> Result<LineAmounts, &'static str> {
+        let text = |key: &str| case[key].as_str().expect(key);
+        let quantity = parse_quantity(text("quantity"))?;
+        let unit_price = money::parse_amount(text("unit_price")).map_err(|_| "amount_invalid")?;
+        let kind = text("discount_kind");
+        let discount = if kind == "percent" {
+            parse_percent(text("discount_value"))?
+        } else {
+            money::parse_amount(text("discount_value")).map_err(|_| "discount_invalid")?
+        };
+        price_line(
+            quantity,
+            unit_price,
+            kind,
+            discount,
+            parse_rate(text("tax_rate"))?,
+        )
+    }
+
+    #[test]
+    fn pricing_golden_cases() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../docs/pricing_golden_cases.json")).unwrap();
+        let mut priced = std::collections::HashMap::new();
+        for case in cases["lines"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let result = golden_line(case);
+            if let Some(code) = case["error"].as_str() {
+                assert_eq!(result.err(), Some(code), "{name}");
+                continue;
+            }
+            let line = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let expect = &case["expect"];
+            for (key, value) in [
+                ("extended", line.extended),
+                ("discount", line.discount),
+                ("net", line.net),
+                ("tax", line.tax),
+                ("total", line.total),
+            ] {
+                assert_eq!(
+                    format_money(value),
+                    expect[key].as_str().unwrap(),
+                    "{name} {key}"
+                );
+            }
+            priced.insert(name.to_owned(), line);
+        }
+        for case in cases["documents"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let repeat = case["repeat"].as_u64().unwrap_or(1);
+            let mut lines = Vec::new();
+            for _ in 0..repeat {
+                for line in case["lines"].as_array().unwrap() {
+                    lines.push(priced[line.as_str().unwrap()].clone());
+                }
+            }
+            let result = sum_lines(&lines);
+            if let Some(code) = case["error"].as_str() {
+                assert_eq!(result.err(), Some(code), "{name}");
+                continue;
+            }
+            let totals = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let expect = &case["expect"];
+            for (key, value) in [
+                ("subtotal", totals.subtotal),
+                ("discount", totals.discount),
+                ("tax", totals.tax),
+                ("total", totals.total),
+            ] {
+                assert_eq!(
+                    format_money(value),
+                    expect[key].as_str().unwrap(),
+                    "{name} {key}"
+                );
+            }
+        }
     }
 
     #[test]

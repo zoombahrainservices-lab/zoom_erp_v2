@@ -48,6 +48,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Start-Backend.ps1
 
 The script loads only the application database settings into that process. It does not pass the administration password or the migration password to the API. The API listens on `127.0.0.1:8080` and is started with `cargo run --bin zoom-accounting-backend`.
 
+If something already listens on that port, the script says what it is and does not start a second API. For a running backend it prints that process's build and whether backend files changed after it started, which means it is running older code. The script never stops a process; stop the old one with Ctrl+C in its terminal and run the script again.
+
+The API refuses to start while the database lacks a migration that its source includes, and names the version. Back up and run `scripts\Apply-Migrations.ps1` first. The build that a binary was made from is printed by `zoom-accounting-backend --version` and logged at startup.
+
 Stop it with Ctrl+C. That asks the process to shut down and close its database pool.
 
 ## Start the Windows application
@@ -59,9 +63,16 @@ cd C:\Users\DELL\Desktop\zoom_erp_v2\desktop
 flutter run -d windows
 ```
 
-The current Windows executable is `desktop\build\windows\x64\runner\Release\zoom_accounting.exe`. It was built on 4 November 2026. Opening that file starts the same application.
+`flutter run` has no build identifier. To build the release executable with one, close the application and run:
 
-The window title is Zoom Accounting. Sign in with a username and password. The sign-in token stays in memory only. Closing the application requires signing in again. **Connection status** still calls `http://127.0.0.1:8080/health` and `http://127.0.0.1:8080/db-health`. The client has no database credentials and does not store the token in a file or in preferences.
+```powershell
+cd C:\Users\DELL\Desktop\zoom_erp_v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Build-Windows.ps1
+```
+
+The executable is `desktop\build\windows\x64\runner\Release\zoom_accounting.exe`. It was last built on 5 November 2026 as `1.0.0+1-604e30e727-modified-cbce32363f04`. Opening that file starts the same application.
+
+The window title is Zoom Accounting. Sign in with a username and password. The sign-in token stays in memory only. Closing the application requires signing in again. **About and connection** calls `http://127.0.0.1:8080/health` and `http://127.0.0.1:8080/db-health`, and shows this application's build. After sign-in it also shows the API build, its start time, the database, and whether the database schema matches the API. The client has no database credentials and does not store the token in a file or in preferences.
 
 Stop it with `q` in that terminal, or close the window.
 
@@ -79,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Build-Web.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\Start-WebPreview.ps1
 ```
 
-Open `http://127.0.0.1:8090`. Stop the browser site without stopping the Windows API:
+Open `http://127.0.0.1:8090`. `Build-Web.ps1` prints the build identifier that About and connection shows. A preview that is already running serves a new build on the next page load. Stop the browser site without stopping the Windows API:
 
 ```powershell
 cd C:\Users\DELL\Desktop\zoom_erp_v2
@@ -88,7 +99,25 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Stop-WebPreview.ps1
 
 PostgreSQL remains on loopback. The preview does not serve the attachment directory. API responses, including attachment downloads, are sent with `Cache-Control: private, no-store`.
 
-There is no access from outside this computer. A Cloudflare Quick Tunnel to `http://127.0.0.1:8090` was used on 5 November 2026 and stopped the same day, because it put the business sign-in on the internet without MFA. Do not run `.\scripts\Start-WebTunnel.ps1` against the business API until MFA, login throttling, and the other remote-access controls are in place.
+There is no access from outside this computer. A Cloudflare quick tunnel was stopped because the public address was temporary and authenticator enrollment for the business accounts is still done on this computer. `scripts\Start-WebTunnel.ps1` now refuses to start. The managed server is:
+
+```powershell
+cd C:\Users\DELL\Desktop\zoom_erp_v2
+powershell -ExecutionPolicy Bypass -File .\scripts\Zoom-Server.ps1 start
+powershell -ExecutionPolicy Bypass -File .\scripts\Zoom-Server.ps1 status
+```
+
+`start` brings up the existing Docker PostgreSQL, the Rust API on `127.0.0.1:8080`, and the web gateway on `127.0.0.1:8090`. It does not change Windows power settings and it does not open port 5432. `stop` stops those three and keeps the database volume. `restart` does the same stop and start. Do not run `packaging\Start-ZoomAccounting.ps1` at the same time: that launcher is a separate database on port 55432.
+
+`start -External` is the only way to launch the named Cloudflare tunnel, and only after `deploy\cloudflared\config.yml` has a real hostname and `scripts\Confirm-MfaReady.ps1` has recorded a passing check. The hostname is not configured yet. A passing MFA test marker is not proof that a business user has enrolled an authenticator.
+
+`packaging\` is a retired one-computer installer with its own database on port 55432. It is not this shared server, and it is not the Electron client in `client\`. Do not start it beside the company database.
+
+## Desktop client for other computers
+
+The Windows installer is `client\dist\ZoomAccounting-Client-Setup-1.0.0.exe`. It packages the Flutter web interface. It does not contain PostgreSQL, the business database, or server secrets. On first launch it asks for the server address and does not assume localhost. On this computer the address is `http://127.0.0.1:8080`. A remote computer must use the stable `https://` address once that hostname exists. The choice is saved in `%APPDATA%\ZoomAccountingClient\server.json` and is kept across reinstall and uninstall. macOS and Linux build settings are in `client\package.json` and have not been built.
+
+Sign in on this computer, open Authenticator, and confirm a code before a remote client can sign in. A remote password without that authenticator is rejected.
 
 ## Stop services and keep the data
 
@@ -205,6 +234,7 @@ Sessions expire after 30 minutes without a request, and after 12 hours even if t
 - The trial balance, day book, and general ledger for the whole company need every vertical. A vertical report is marked as not complete.
 - **Group overview** shows each company separately, in its own currency. It is not consolidated, does not add currencies, and does not eliminate intercompany balances. A company's figures appear only for members with every vertical.
 - **Administration** in the app manages members, roles, verticals, users, companies, and groups within your authority.
+- **Setup → Audit history** lists recorded activity, newest first, with its CSV export. Only company administrators and accountants with every vertical can open it; the server enforces the same rule for the export. Entries cannot be edited or deleted by the application.
 
 ### Upgrading an existing database
 
@@ -246,7 +276,7 @@ cd C:\Users\DELL\Desktop\zoom_erp_v2\desktop
 dart format --output=none --set-exit-if-changed .
 flutter analyze
 flutter test
-flutter build windows
+powershell -ExecutionPolicy Bypass -File ..\scripts\Build-Windows.ps1
 ```
 
 Manual API check while the backend is running:
@@ -276,7 +306,10 @@ Wait until `zoom-accounting-postgres` is `healthy`, then call `/db-health` again
 - Compose says a variable is missing: run the initialization script so `.env` exists beside `compose.yaml`.
 - Postgres stays `starting`: read `docker logs zoom-accounting-postgres`. An initialization script only runs when the data volume is empty. A later change to that script does not alter an existing volume.
 - `/health` works and `/db-health` returns HTTP 503: PostgreSQL is stopped, still starting, or the application role cannot connect. Rust's log should name the failure without the password.
-- The desktop app says the backend is unavailable: the Rust process is not running, or something else is already bound to `127.0.0.1:8080`.
+- The desktop app says the backend is unavailable: the Rust process is not running, or something else is already bound to `127.0.0.1:8080`. `scripts\Start-Backend.ps1` names the process on that port.
+- `backend failed to start: ... is already in use`: another backend is running. Run `scripts\Start-Backend.ps1` to see its build and whether it is older than the files.
+- `backend failed to start: the database is at migration N` or `the database schema version could not be read`: back up, then run `scripts\Apply-Migrations.ps1`.
+- About and connection says the service is older than the database: restart the API from the current files.
 - Port 5432 is already in use: stop the other local listener, or change `POSTGRES_PORT` and `DATABASE_PORT` together in `.env` before the first `docker compose up`. Do not publish the port on `0.0.0.0`.
 - Both checks time out after about three seconds: the endpoint did not answer inside `DATABASE_QUERY_TIMEOUT_SECS` or the client's three-second HTTP limit.
 

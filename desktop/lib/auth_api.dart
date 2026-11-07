@@ -10,6 +10,24 @@ enum AuthFailure {
   timedOut,
   notFound,
   invalid,
+  mfaRequired,
+  throttled,
+}
+
+sealed class LoginResult {
+  const LoginResult();
+}
+
+class LoginCompleted extends LoginResult {
+  const LoginCompleted(this.user);
+
+  final SignedInUser user;
+}
+
+class LoginNeedsMfa extends LoginResult {
+  const LoginNeedsMfa(this.challenge);
+
+  final String challenge;
 }
 
 class AuthException implements Exception {
@@ -17,6 +35,20 @@ class AuthException implements Exception {
 
   final AuthFailure failure;
   final String message;
+}
+
+class MfaState {
+  const MfaState({required this.enrolled, required this.pending});
+
+  final bool enrolled;
+  final bool pending;
+}
+
+class MfaEnrollment {
+  const MfaEnrollment({required this.secret, required this.otpauthUri});
+
+  final String secret;
+  final String otpauthUri;
 }
 
 class SignedInUser {
@@ -158,22 +190,140 @@ class AuthApi {
     throw _status(response.statusCode);
   }
 
-  Future<SignedInUser> login(String username, String password) async {
+  Future<LoginResult> login(String username, String password) async {
     final response = await _send(
       'POST',
       'login',
       body: jsonEncode({'username': username, 'password': password}),
     );
-    if (response.statusCode == 401) {
+    return _loginResult(response);
+  }
+
+  Future<SignedInUser> completeMfa(String challenge, String code) async {
+    final response = await _send(
+      'POST',
+      'login/mfa',
+      body: jsonEncode({'challenge': challenge, 'code': code}),
+    );
+    final result = _loginResult(response);
+    if (result is! LoginCompleted) {
       throw const AuthException(
-        AuthFailure.invalidCredentials,
-        'The username or password was not accepted.',
+        AuthFailure.invalid,
+        'The sign-in response was incomplete.',
+      );
+    }
+    return result.user;
+  }
+
+  Future<MfaState> mfaState(String token) async {
+    final response = await _send('GET', 'session/mfa', token: token);
+    if (response.statusCode != 200) {
+      throw _status(response.statusCode);
+    }
+    final json = _json(response.body);
+    return MfaState(
+      enrolled: json['enrolled'] == true,
+      pending: json['pending'] == true,
+    );
+  }
+
+  Future<MfaEnrollment> beginMfa(String token) async {
+    final response = await _send('POST', 'session/mfa', token: token);
+    final code = _errorCode(response.body);
+    if (response.statusCode == 403 || code == 'mfa_local_only') {
+      throw const AuthException(
+        AuthFailure.mfaRequired,
+        'Turn on the authenticator on the accounting server computer. A remote connection cannot enroll it.',
+      );
+    }
+    if (response.statusCode == 409 || code == 'mfa_already_enrolled') {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'An authenticator is already turned on for this account.',
       );
     }
     if (response.statusCode != 200) {
       throw _status(response.statusCode);
     }
     final json = _json(response.body);
+    final secret = json['secret'];
+    final uri = json['otpauth_uri'];
+    if (secret is! String || uri is! String) {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'The authenticator setup response was incomplete.',
+      );
+    }
+    return MfaEnrollment(secret: secret, otpauthUri: uri);
+  }
+
+  Future<List<String>> confirmMfa(String token, String code) async {
+    final response = await _send(
+      'POST',
+      'session/mfa/confirm',
+      token: token,
+      body: jsonEncode({'code': code}),
+    );
+    if (_errorCode(response.body) == 'invalid_code' ||
+        response.statusCode == 401) {
+      throw const AuthException(
+        AuthFailure.invalidCredentials,
+        'The authenticator code was not accepted.',
+      );
+    }
+    if (response.statusCode != 200) {
+      throw _status(response.statusCode);
+    }
+    final codes = _json(response.body)['recovery_codes'];
+    if (codes is! List) {
+      throw const AuthException(
+        AuthFailure.invalid,
+        'The authenticator setup response was incomplete.',
+      );
+    }
+    return codes.map((code) => '$code').toList();
+  }
+
+  LoginResult _loginResult(http.Response response) {
+    final code = _errorCode(response.body);
+    if (code == 'invalid_code') {
+      throw const AuthException(
+        AuthFailure.invalidCredentials,
+        'The authenticator code was not accepted.',
+      );
+    }
+    if (response.statusCode == 401 || code == 'invalid_credentials') {
+      throw const AuthException(
+        AuthFailure.invalidCredentials,
+        'The username or password was not accepted.',
+      );
+    }
+    if (response.statusCode == 403 || code == 'mfa_enrollment_required') {
+      throw const AuthException(
+        AuthFailure.mfaRequired,
+        'This connection requires an authenticator. Sign in on the accounting server and turn it on before using this address.',
+      );
+    }
+    if (response.statusCode == 429 || code == 'too_many_attempts') {
+      throw const AuthException(
+        AuthFailure.throttled,
+        'Too many attempts. Wait and try again.',
+      );
+    }
+    if (response.statusCode != 200) {
+      throw _status(response.statusCode);
+    }
+    final json = _json(response.body);
+    if (json['mfa_required'] == true) {
+      final challenge = json['challenge'];
+      if (challenge is! String || challenge.isEmpty) {
+        throw const AuthException(
+          AuthFailure.invalid,
+          'The sign-in response was incomplete.',
+        );
+      }
+      return LoginNeedsMfa(challenge);
+    }
     final token = json['token'];
     final user = json['user'];
     if (token is! String ||
@@ -185,10 +335,12 @@ class AuthApi {
         'The sign-in response was incomplete.',
       );
     }
-    return SignedInUser(
-      token: token,
-      username: user['username'] as String,
-      platformAdministrator: user['platform_administrator'] == true,
+    return LoginCompleted(
+      SignedInUser(
+        token: token,
+        username: user['username'] as String,
+        platformAdministrator: user['platform_administrator'] == true,
+      ),
     );
   }
 

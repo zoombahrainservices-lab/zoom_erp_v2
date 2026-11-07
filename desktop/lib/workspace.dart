@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'accounting_setup_screen.dart';
 import 'banking_screen.dart';
 import 'accounts_screen.dart';
+import 'audit_history_screen.dart';
 import 'auth_api.dart';
 import 'books_screen.dart';
 import 'companies_screen.dart';
@@ -252,7 +253,8 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           token: widget.token,
           companyId: widget.company.id,
           sales: _sales,
-          canWrite: widget.company.role == 'company_administrator' ||
+          canWrite:
+              widget.company.role == 'company_administrator' ||
               widget.company.role == 'accountant',
           canManage: widget.company.role == 'company_administrator',
           onOpenSource: (kind) {
@@ -348,6 +350,13 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
         onSignedOut: widget.onSignOut,
       ),
       'Design' => const DesignScreen(),
+      'Audit history' => AuditHistoryScreen(
+        api: widget.api,
+        token: widget.token,
+        companyId: widget.company.id,
+        verticals: widget.access?.verticals ?? const [],
+        onSignedOut: widget.onSignOut,
+      ),
       'Tax codes' => TaxCodesPanel(
         ledger: widget.api,
         sales: _sales,
@@ -383,7 +392,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ZoomChoiceBar(
-          options: const [
+          options: [
             'Design',
             'Year',
             'Accounts',
@@ -391,6 +400,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
             'Business details',
             'Tax codes',
             'Banking',
+            if (canViewAuditHistory(widget.company)) 'Audit history',
           ],
           selected: _setup,
           onSelected: (value) {
@@ -514,7 +524,7 @@ class _TopBar extends StatelessWidget {
               ),
               const PopupMenuItem(
                 value: 'connection',
-                child: Text('Connection status'),
+                child: Text('About and connection'),
               ),
               const PopupMenuItem(
                 key: Key('sign-out'),
