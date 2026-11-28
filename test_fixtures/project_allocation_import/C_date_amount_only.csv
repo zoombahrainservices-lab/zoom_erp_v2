@@ -1,0 +1,3 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,document_total,project_allocation_amount,project_code,notes
+direct_expense,,,2026-11-18,BHD,,,75.000,75.000,MIT-001,No reference and no internal number. Same date and amount as the next row.
+direct_expense,,,2026-11-18,BHD,,,75.000,75.000,MIT-001,Second candidate. These two rows do not exist in zoom_accounting_test yet. Seed them with the existing expense create and post services before expecting Needs review.

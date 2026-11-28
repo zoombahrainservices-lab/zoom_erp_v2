@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
+import 'date_dom_stub.dart' if (dart.library.html) 'date_dom_web.dart';
 import 'field_error.dart';
 
 final _apiDate = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
@@ -22,6 +23,17 @@ String dateToApi(DateTime date) {
   final month = date.month.toString().padLeft(2, '0');
   final day = date.day.toString().padLeft(2, '0');
   return '${date.year}-$month-$day';
+}
+
+/// A stored date plus a number of calendar days, or the original text when
+/// it is not a real date.
+String dateAfterDays(String apiDate, int days) {
+  final date = dateFromApi(apiDate.trim());
+  if (date == null) {
+    return apiDate;
+  }
+  final due = DateTime(date.year, date.month, date.day + days);
+  return dateToApi(due);
 }
 
 String dateToDisplay(DateTime date) {
@@ -56,6 +68,26 @@ DateTime? _validDate(int year, int month, int day) {
     return null;
   }
   return date;
+}
+
+/// A missing date, a date that is not a calendar day, or a start after the
+/// end. An as-of report uses only the end date.
+String? validateReportRange(String start, String end, {bool asOf = false}) {
+  if (asOf) {
+    if (dateFromApi(end.trim()) == null) {
+      return 'Enter an as of date.';
+    }
+    return null;
+  }
+  final from = dateFromApi(start.trim());
+  final to = dateFromApi(end.trim());
+  if (from == null || to == null) {
+    return 'Enter a start date and an end date.';
+  }
+  if (from.isAfter(to)) {
+    return 'The start date cannot be after the end date.';
+  }
+  return null;
 }
 
 DateTime? _parseTyped(String value) {
@@ -102,14 +134,25 @@ class AccountingDateField extends StatefulWidget {
 }
 
 class _AccountingDateFieldState extends State<AccountingDateField> {
+  static final _live = <_AccountingDateFieldState>{};
+
   late final TextEditingController _display;
+  late final void Function(String label, String value) _onDomValue = _applyDom;
+  FocusNode? _ownFocus;
   var _writing = false;
+
+  FocusNode get _focus => widget.focusNode ?? _ownFocus!;
 
   @override
   void initState() {
     super.initState();
+    if (widget.focusNode == null) {
+      _ownFocus = FocusNode();
+    }
     _display = TextEditingController(text: _shown(widget.controller.text));
     widget.controller.addListener(_fromApi);
+    _live.add(this);
+    bindDateDom(_onDomValue);
   }
 
   @override
@@ -124,8 +167,11 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
 
   @override
   void dispose() {
+    unbindDateDom(_onDomValue);
+    _live.remove(this);
     widget.controller.removeListener(_fromApi);
     _display.dispose();
+    _ownFocus?.dispose();
     super.dispose();
   }
 
@@ -144,13 +190,45 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
     return date == null ? api : dateToDisplay(date);
   }
 
+  void _applyDom(String label, String value) {
+    if (!mounted || label != widget.label) {
+      return;
+    }
+    final peers = _live
+        .where((field) => field.mounted && field.widget.label == label)
+        .length;
+    if (peers != 1 && !_focus.hasFocus) {
+      return;
+    }
+    // An empty semantics box usually means the browser has not mirrored the
+    // field yet. A date that is actually shown is copied in below.
+    if (value.trim().isEmpty && _display.text.isNotEmpty) {
+      return;
+    }
+    _typed(value);
+  }
+
   void _typed(String value) {
     final date = _parseTyped(value);
+    final next = date == null ? value.trim() : dateToApi(date);
+    final shown = date == null ? value.trim() : dateToDisplay(date);
+    final storedSame = widget.controller.text == next;
+    final displaySame = _display.text == shown || _display.text == value.trim();
+    if (storedSame && displaySame) {
+      return;
+    }
     _writing = true;
-    widget.controller.text = date == null ? value.trim() : dateToApi(date);
+    widget.controller.text = next;
+    if (_display.text != shown) {
+      _display.text = shown;
+    }
     _writing = false;
-    widget.onEdited?.call();
-    setState(() {});
+    if (!storedSame) {
+      widget.onEdited?.call();
+    }
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _pick() async {
@@ -184,22 +262,30 @@ class _AccountingDateFieldState extends State<AccountingDateField> {
       children: [
         FieldErrorText(shown),
         TextField(
-          focusNode: widget.focusNode,
+          focusNode: _focus,
           controller: _display,
           enabled: widget.enabled,
           decoration: InputDecoration(
             labelText: widget.label,
             hintText: 'DD/MM/YYYY',
-            isDense: true,
+            isDense: false,
+            floatingLabelBehavior: FloatingLabelBehavior.always,
             filled: true,
             fillColor: Colors.white,
-            contentPadding: const EdgeInsets.fromLTRB(12, 14, 8, 14),
+            contentPadding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
             enabledBorder: OutlineInputBorder(
               borderSide: BorderSide(
                 color: shown == null
                     ? const Color(0xFFD0D7DC)
                     : fieldErrorColor,
                 width: shown == null ? 1 : 1.5,
+              ),
+            ),
+            disabledBorder: OutlineInputBorder(
+              borderSide: BorderSide(
+                color: shown == null
+                    ? const Color(0xFFD0D7DC)
+                    : fieldErrorColor,
               ),
             ),
             focusedBorder: OutlineInputBorder(
@@ -271,6 +357,21 @@ class ZoomChoiceBar extends StatelessWidget {
   }
 }
 
+/// Today, the current week, the whole month, the last three months, and the year.
+List<(String, DateTime, DateTime)> businessResultsDatePresets(DateTime today) {
+  final day = DateTime(today.year, today.month, today.day);
+  final weekStart = day.subtract(Duration(days: day.weekday - 1));
+  final monthStart = DateTime(day.year, day.month, 1);
+  final monthEnd = DateTime(day.year, day.month + 1, 0);
+  return [
+    ('Today', day, day),
+    ('This week', weekStart, weekStart.add(const Duration(days: 6))),
+    ('Month', monthStart, monthEnd),
+    ('3 months', DateTime(day.year, day.month - 2, 1), monthEnd),
+    ('Year', DateTime(day.year, 1, 1), DateTime(day.year, 12, 31)),
+  ];
+}
+
 class AccountingDateRange extends StatefulWidget {
   const AccountingDateRange({
     required this.from,
@@ -278,6 +379,11 @@ class AccountingDateRange extends StatefulWidget {
     this.enabled = true,
     this.financialYearStart,
     this.financialYearEnd,
+    this.today,
+    this.startLabel = 'Start Date',
+    this.endLabel = 'End Date',
+    this.presets,
+    this.onPreset,
     super.key,
   });
 
@@ -286,6 +392,11 @@ class AccountingDateRange extends StatefulWidget {
   final bool enabled;
   final DateTime? financialYearStart;
   final DateTime? financialYearEnd;
+  final DateTime? today;
+  final String startLabel;
+  final String endLabel;
+  final List<(String, DateTime, DateTime)> Function(DateTime today)? presets;
+  final void Function(String label)? onPreset;
 
   @override
   State<AccountingDateRange> createState() => _AccountingDateRangeState();
@@ -337,23 +448,31 @@ class _AccountingDateRangeState extends State<AccountingDateRange> {
 
   @override
   Widget build(BuildContext context) {
-    final today = DateTime.now();
-    final localToday = DateTime(today.year, today.month, today.day);
+    final now = widget.today ?? DateTime.now();
+    final localToday = DateTime(now.year, now.month, now.day);
+    final yesterday = localToday.subtract(const Duration(days: 1));
     final thisMonthStart = DateTime(localToday.year, localToday.month);
     final thisMonthEnd = DateTime(localToday.year, localToday.month + 1, 0);
     final lastMonthStart = DateTime(localToday.year, localToday.month - 1);
     final lastMonthEnd = DateTime(localToday.year, localToday.month, 0);
-    final presets = <(String, DateTime, DateTime)>[
-      ('Today', localToday, localToday),
-      ('This month', thisMonthStart, thisMonthEnd),
-      ('Last month', lastMonthStart, lastMonthEnd),
-      if (widget.financialYearStart != null && widget.financialYearEnd != null)
-        (
-          'Financial year',
-          widget.financialYearStart!,
-          widget.financialYearEnd!,
-        ),
-    ];
+    final thisYearStart = DateTime(localToday.year, 1, 1);
+    final thisYearEnd = DateTime(localToday.year, 12, 31);
+    final presets =
+        widget.presets?.call(localToday) ??
+        <(String, DateTime, DateTime)>[
+          ('Today', localToday, localToday),
+          ('Yesterday', yesterday, yesterday),
+          ('This month', thisMonthStart, thisMonthEnd),
+          ('Last month', lastMonthStart, lastMonthEnd),
+          ('This year', thisYearStart, thisYearEnd),
+          if (widget.financialYearStart != null &&
+              widget.financialYearEnd != null)
+            (
+              'Financial year',
+              widget.financialYearStart!,
+              widget.financialYearEnd!,
+            ),
+        ];
     final selected = presets
         .where((preset) => _selected(preset.$2, preset.$3))
         .map((preset) => preset.$1)
@@ -362,14 +481,18 @@ class _AccountingDateRangeState extends State<AccountingDateRange> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ZoomChoiceBar(
-          options: [for (final preset in presets) preset.$1],
-          selected: selected ?? '',
+          options: [for (final preset in presets) preset.$1, 'Custom'],
+          selected: selected ?? 'Custom',
           onSelected: widget.enabled
               ? (label) {
+                  if (label == 'Custom') {
+                    return;
+                  }
                   final preset = presets.firstWhere(
                     (preset) => preset.$1 == label,
                   );
                   _set(preset.$2, preset.$3);
+                  widget.onPreset?.call(label);
                 }
               : null,
         ),
@@ -380,7 +503,7 @@ class _AccountingDateRangeState extends State<AccountingDateRange> {
             Expanded(
               child: AccountingDateField(
                 controller: widget.from,
-                label: 'From',
+                label: widget.startLabel,
                 enabled: widget.enabled,
               ),
             ),
@@ -388,7 +511,7 @@ class _AccountingDateRangeState extends State<AccountingDateRange> {
             Expanded(
               child: AccountingDateField(
                 controller: widget.to,
-                label: 'To',
+                label: widget.endLabel,
                 enabled: widget.enabled,
               ),
             ),

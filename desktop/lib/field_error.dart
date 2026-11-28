@@ -52,10 +52,7 @@ class LabeledField extends StatelessWidget {
       key: fieldKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          FieldErrorText(error),
-          child,
-        ],
+        children: [FieldErrorText(error), child],
       ),
     );
   }

@@ -51,11 +51,13 @@ class WebOperationStorage implements OperationStorage {
     required String method,
     required String? text,
   }) async {
-    final uri = Uri.base.resolve('/client/recovery').replace(
-      queryParameters: method == 'GET'
-          ? {'server': scope.server, 'username': scope.username}
-          : null,
-    );
+    final uri = Uri.base
+        .resolve('/client/recovery')
+        .replace(
+          queryParameters: method == 'GET'
+              ? {'server': scope.server, 'username': scope.username}
+              : null,
+        );
     try {
       final response = method == 'GET'
           ? await http.get(uri)
@@ -72,7 +74,9 @@ class WebOperationStorage implements OperationStorage {
         return null;
       }
       if (response.statusCode != 200) {
-        throw StateError('The desktop client did not store the recovery record.');
+        throw StateError(
+          'The desktop client did not store the recovery record.',
+        );
       }
       if (method == 'GET') {
         final decoded = jsonDecode(response.body);

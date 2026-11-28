@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:zoom_accounting/books_screen.dart';
+import 'package:zoom_accounting/business_results_screen.dart';
+import 'package:zoom_accounting/date_fields.dart';
 import 'package:zoom_accounting/ledger_api.dart';
 import 'package:zoom_accounting/report_excel.dart';
 
@@ -64,6 +66,8 @@ void main() {
         ),
       ),
     );
+    await tester.enterText(find.byType(TextField).at(0), '01/01/2026');
+    await tester.enterText(find.byType(TextField).at(1), '31/01/2026');
     await tester.ensureVisible(find.byKey(const Key('books-run')));
     await tester.tap(find.byKey(const Key('books-run')));
     await tester.pumpAndSettle();
@@ -74,6 +78,8 @@ void main() {
     await tester.tap(find.byKey(const Key('books-retry')));
     await tester.pumpAndSettle();
     expect(find.text('100.000'), findsWidgets);
+    expect(find.byKey(const Key('report-chart')), findsOneWidget);
+    expect(find.text('Graph'), findsOneWidget);
     expect(find.byKey(const Key('books-totals')), findsOneWidget);
     expect(find.byKey(const Key('books-excel')), findsOneWidget);
   });
@@ -183,12 +189,12 @@ void main() {
               token: 'memory-token',
               companyId: 'company-a',
               companyName: 'Test Company A',
+              initialReport: 'Receivables reconciliation',
             ),
           ),
         ),
       ),
     );
-    await tester.tap(find.text('Receivables reconciliation'));
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, '01/07/2026');
     await tester.tap(find.byKey(const Key('books-run')));
@@ -217,6 +223,49 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  test('a report range rejects a missing or reversed date', () {
+    expect(
+      validateReportRange('', ''),
+      'Enter a start date and an end date.',
+    );
+    expect(
+      validateReportRange('2026-02-02', '2026-02-01'),
+      'The start date cannot be after the end date.',
+    );
+    expect(validateReportRange('2026-02-02', '2026-02-02'), isNull);
+    expect(validateReportRange('', '2026-02-02', asOf: true), isNull);
+  });
+
+  test('a business results workbook matches the screen totals', () {
+    final bytes = businessResultsWorkbook(
+      companyName: 'Zoom',
+      report: {
+        'from': '2026-01-01',
+        'to': '2026-01-31',
+        'as_of': '2026-01-31',
+        'profit_label': 'Attributed profit',
+        'basis': 'Posted income and posted costs.',
+        'group': {'badge': 'Activity', 'name': 'Office Rent'},
+        'summary': {'posted_income': '60.000', 'posted_costs': '72.000'},
+        'income': [
+          {
+            'accounting_date': '2026-01-10',
+            'document_number': 'INV-1',
+            'party_name': 'Jobs Customer',
+            'description': 'Sale',
+            'amount': '60.000',
+          },
+        ],
+      },
+    );
+    final text = String.fromCharCodes(bytes);
+    expect(text, contains('Office Rent'));
+    expect(text, contains('60.000'));
+    expect(text, contains('72.000'));
+    expect(text, contains('2026-01-01'));
+    expect(text, contains('As of Date'));
   });
 
   test('a report excel file contains the sales revenue line', () {

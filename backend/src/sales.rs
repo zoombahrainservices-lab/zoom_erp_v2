@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -23,6 +25,7 @@ pub(crate) const OPENING_NOTE: &str = "Opening balances posted to receivables ar
 pub struct LineInput {
     pub description: String,
     pub quantity: String,
+    pub unit: String,
     pub unit_price: String,
     pub discount_kind: String,
     pub discount_value: String,
@@ -44,6 +47,12 @@ pub struct DocumentInput {
     pub operation_reference: String,
     pub lines: Vec<LineInput>,
     pub idempotency_key: Option<String>,
+    pub bank_account_id: Option<Uuid>,
+    pub currency: crate::currencies::CurrencyInput,
+    /// When true, `job_id` is the invoice project. `None` clears it.
+    /// When false, an existing project is checked again and left in place.
+    pub link_job: bool,
+    pub job_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +64,8 @@ pub struct PageFilter<'a> {
     pub cursor: Option<&'a str>,
     pub limit: i64,
     pub vertical: RowFilter,
+    /// An escaped `ILIKE` pattern matched against number, party, and references.
+    pub search: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -78,6 +89,7 @@ pub struct DocumentLine {
     pub line_number: i32,
     pub description: String,
     pub quantity: String,
+    pub unit: String,
     pub unit_price: String,
     pub discount_kind: String,
     pub discount_value: String,
@@ -94,6 +106,12 @@ pub struct DocumentLine {
     pub net_amount: String,
     pub tax_amount: String,
     pub line_total: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_unit_price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_net: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_tax: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,6 +146,7 @@ pub struct Quotation {
     pub details_frozen: bool,
     pub converted_invoice_id: Option<Uuid>,
     pub lines: Vec<DocumentLine>,
+    pub currency: crate::currencies::CurrencyView,
 }
 
 #[derive(Debug, Serialize)]
@@ -139,6 +158,7 @@ pub struct QuotationSummary {
     pub customer_name: String,
     pub total: String,
     pub operation_reference: String,
+    pub reference: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -189,9 +209,17 @@ pub struct Invoice {
     pub journal_id: Option<Uuid>,
     pub journal_number: Option<i64>,
     pub journal_reference: Option<String>,
+    pub bank_account_id: Option<Uuid>,
+    pub bank_display_name: String,
+    pub bank_name: String,
+    pub bank_account_number: String,
+    pub bank_iban: String,
+    pub bank_holder: String,
     pub lines: Vec<DocumentLine>,
     pub linked_receipts: Vec<LinkedDocument>,
     pub linked_corrections: Vec<LinkedDocument>,
+    pub payment_history: Vec<InvoicePaymentEvent>,
+    pub currency: crate::currencies::CurrencyView,
 }
 
 #[derive(Debug, Serialize)]
@@ -209,7 +237,53 @@ pub struct InvoiceSummary {
     pub outstanding: String,
     pub allocated_receipts: String,
     pub applied_credits: String,
+    pub delivery_note_count: i64,
     pub operation_reference: String,
+}
+
+/// One Sales invoice list row: only what the list shows and its row actions use.
+#[derive(Debug, Serialize)]
+pub struct InvoiceRow {
+    pub id: Uuid,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub document_number: Option<String>,
+    pub state: String,
+    pub settlement: String,
+    pub overdue: bool,
+    pub customer_name: String,
+    pub total: String,
+    pub outstanding: String,
+    pub allocated_receipts: String,
+    pub delivery_note_count: i64,
+}
+
+/// A bounded page of [`InvoiceRow`]. The totals cover every invoice that
+/// matches the filters, not only this page.
+#[derive(Debug, Serialize)]
+pub struct InvoiceRowPage {
+    pub invoices: Vec<InvoiceRow>,
+    pub next_cursor: Option<String>,
+    pub total_count: i64,
+    pub total_amount: String,
+    pub total_outstanding: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PayableInvoice {
+    pub id: Uuid,
+    pub document_number: Option<String>,
+    pub customer_name: String,
+    pub organization_id: Uuid,
+    pub currency_code: String,
+    pub outstanding: String,
+    pub foreign_outstanding: Option<String>,
+    pub vertical_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PayableInvoicePage {
+    pub invoices: Vec<PayableInvoice>,
 }
 
 #[derive(Debug, Serialize)]
@@ -229,6 +303,14 @@ pub struct ReceiptAllocation {
     pub amount: String,
     pub allocation_date: String,
     pub release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cash_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settlement_rate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_direction: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -264,6 +346,9 @@ pub struct Receipt {
     pub reversal_reason: Option<String>,
     pub policy: String,
     pub allocations: Vec<ReceiptAllocation>,
+    pub bhd_paid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fx_journal_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -277,6 +362,8 @@ pub struct ReceiptSummary {
     pub amount: String,
     pub unallocated_amount: String,
     pub reference: String,
+    pub description: String,
+    pub cash_account_name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -292,6 +379,7 @@ pub struct ReceiptPage {
 pub struct AllocationInput {
     pub invoice_id: Uuid,
     pub amount: String,
+    pub foreign_amount: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -305,6 +393,11 @@ pub struct ReceiptInput {
     pub reference: String,
     pub description: String,
     pub allocations: Vec<AllocationInput>,
+    pub settlement_rate: Option<String>,
+    pub settlement_rate_date: Option<String>,
+    pub settlement_rate_source: Option<String>,
+    pub settlement_rate_note: Option<String>,
+    pub bank_fee: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -389,6 +482,17 @@ pub struct Reconciliation {
     pub unassigned_balance: String,
     pub note: String,
     pub scope: Option<ReportScope>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InvoicePaymentEvent {
+    pub kind: String,
+    pub id: Uuid,
+    pub document_number: String,
+    pub document_date: String,
+    pub amount: String,
+    pub state: String,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -495,12 +599,14 @@ pub async fn document_vertical(
 struct PreparedLine {
     description: String,
     quantity: Decimal,
+    unit: String,
     unit_price: Decimal,
     discount_kind: String,
     discount_value: Decimal,
     tax_code_id: Uuid,
     revenue_account_id: Option<Uuid>,
     amounts: LineAmounts,
+    foreign: Option<crate::fx::StoredForeignLine>,
 }
 
 pub async fn list_tax_codes(pool: &PgPool, company_id: Uuid) -> Result<Vec<TaxCode>, LedgerError> {
@@ -618,7 +724,7 @@ pub async fn list_quotations(
     let rows = sqlx::query_as::<_, QuotationSummaryRow>(
         "SELECT q.id, q.quotation_date::text AS quotation_date, q.document_number, q.state,
                 CASE WHEN q.state = 'draft' OR q.customer_name = '' THEN o.name ELSE q.customer_name END AS customer_name,
-                q.total::text AS total, q.operation_reference, q.created_at::text AS created_at
+                q.total::text AS total, q.operation_reference, q.reference, q.created_at::text AS created_at
          FROM sales_quotations q
          INNER JOIN organizations o ON o.id = q.organization_id
          WHERE q.company_id = $1
@@ -628,6 +734,7 @@ pub async fn list_quotations(
            AND ($5::date IS NULL OR q.quotation_date <= $5::date)
            AND ($6::timestamptz IS NULL OR (q.created_at, q.id) < ($6::timestamptz, $7::uuid))
            AND ($9::uuid[] IS NULL OR q.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND q.vertical_id IS NULL))
+           AND ($11::text IS NULL OR concat_ws(' ', q.document_number, q.customer_name, o.name, q.reference, q.operation_reference) ILIKE $11)
          ORDER BY q.created_at DESC, q.id DESC
          LIMIT $8",
     )
@@ -641,18 +748,21 @@ pub async fn list_quotations(
     .bind(limit)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
     let totals = sqlx::query_as::<_, (i64, String)>(
-        "SELECT COUNT(*)::bigint, COALESCE(SUM(total), 0)::text
-         FROM sales_quotations
-         WHERE company_id = $1
-           AND ($2::text IS NULL OR state = $2)
-           AND ($3::uuid IS NULL OR organization_id = $3)
-           AND ($4::date IS NULL OR quotation_date >= $4::date)
-           AND ($5::date IS NULL OR quotation_date <= $5::date)
-           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))",
+        "SELECT COUNT(*)::bigint, COALESCE(SUM(q.total), 0)::text
+         FROM sales_quotations q
+         INNER JOIN organizations o ON o.id = q.organization_id
+         WHERE q.company_id = $1
+           AND ($2::text IS NULL OR q.state = $2)
+           AND ($3::uuid IS NULL OR q.organization_id = $3)
+           AND ($4::date IS NULL OR q.quotation_date >= $4::date)
+           AND ($5::date IS NULL OR q.quotation_date <= $5::date)
+           AND ($6::uuid[] IS NULL OR q.vertical_id = ANY($6::uuid[]) OR ($7::boolean AND q.vertical_id IS NULL))
+           AND ($8::text IS NULL OR concat_ws(' ', q.document_number, q.customer_name, o.name, q.reference, q.operation_reference) ILIKE $8)",
     )
     .bind(company_id)
     .bind(state)
@@ -661,6 +771,7 @@ pub async fn list_quotations(
     .bind(to)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -756,7 +867,15 @@ pub async fn update_quotation(
     let previous =
         crate::audit::draft_total(&mut tx, "sales_quotations", company_id, quotation_id).await?;
     let header = commercial_header(&mut tx, company_id, &input, false).await?;
-    let prepared = prepare_lines(&mut tx, company_id, &input.lines, false).await?;
+    let prepared = prepare_lines(
+        &mut tx,
+        company_id,
+        &input.lines,
+        false,
+        &input.currency,
+        &input.document_date,
+    )
+    .await?;
     let updated = sqlx::query(
         "UPDATE sales_quotations
          SET organization_id = $4, contact_id = $5, quotation_date = $6::date, valid_until = $7::date,
@@ -789,6 +908,15 @@ pub async fn update_quotation(
         return Err(draft_state(&mut tx, "sales_quotations", company_id, quotation_id).await);
     }
     replace_quotation_lines(&mut tx, quotation_id, &prepared.0).await?;
+    persist_currency(
+        &mut tx,
+        company_id,
+        "sales_quotation",
+        quotation_id,
+        &input,
+        &prepared.0,
+    )
+    .await?;
     let quotation = load_quotation(&mut tx, company_id, quotation_id).await?;
     crate::audit::record_document(
         &mut tx,
@@ -955,6 +1083,16 @@ pub async fn convert_quotation(
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    crate::fx::copy(
+        &mut tx,
+        "sales_quotation",
+        quotation_id,
+        "sales_invoice",
+        invoice_id,
+    )
+    .await?;
+    tx.commit().await.map_err(ledger::database)?;
     invoice(pool, company_id, invoice_id).await
 }
 
@@ -988,16 +1126,43 @@ pub async fn list_invoices(
                     SELECT SUM(amount) FROM customer_credit_allocations
                     WHERE invoice_id = i.id AND release_date IS NULL
                 ), 0)::text ELSE '0.000' END AS applied_credits,
+                (SELECT COUNT(*)::bigint FROM sales_delivery_notes d
+                 WHERE d.company_id = i.company_id AND d.invoice_id = i.id
+                   AND d.state <> 'cancelled') AS delivery_note_count,
                 i.operation_reference, i.created_at::text AS created_at
          FROM sales_invoices i
          INNER JOIN organizations o ON o.id = i.organization_id
          WHERE i.company_id = $1
-           AND ($2::text IS NULL OR i.state = $2)
+           AND (
+             ($2::text IS NULL AND i.state <> 'cancelled' AND NOT (
+                i.state = 'issued'
+                AND COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                              WHERE invoice_id = i.id AND release_date IS NULL), 0) = 0
+                AND COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                              WHERE invoice_id = i.id AND release_date IS NULL), 0) >= i.total
+             ))
+             OR ($2 = 'cancelled' AND (
+                i.state = 'cancelled'
+                OR (i.state = 'issued'
+                    AND COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                                  WHERE invoice_id = i.id AND release_date IS NULL), 0) = 0
+                    AND COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                                  WHERE invoice_id = i.id AND release_date IS NULL), 0) >= i.total)
+             ))
+             OR ($2 = 'issued' AND i.state = 'issued' AND NOT (
+                COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                          WHERE invoice_id = i.id AND release_date IS NULL), 0) = 0
+                AND COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                              WHERE invoice_id = i.id AND release_date IS NULL), 0) >= i.total
+             ))
+             OR ($2 IS NOT NULL AND $2 NOT IN ('cancelled', 'issued') AND i.state = $2)
+           )
            AND ($3::uuid IS NULL OR i.organization_id = $3)
            AND ($4::date IS NULL OR i.invoice_date >= $4::date)
            AND ($5::date IS NULL OR i.invoice_date <= $5::date)
            AND ($6::timestamptz IS NULL OR (i.created_at, i.id) < ($6::timestamptz, $7::uuid))
            AND ($9::uuid[] IS NULL OR i.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND i.vertical_id IS NULL))
+           AND ($11::text IS NULL OR concat_ws(' ', i.document_number, i.customer_name, o.name, i.reference, i.operation_reference) ILIKE $11)
          ORDER BY i.created_at DESC, i.id DESC
          LIMIT $8",
     )
@@ -1011,6 +1176,7 @@ pub async fn list_invoices(
     .bind(limit)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -1027,11 +1193,37 @@ pub async fn list_invoices(
                 ), 0)::text
          FROM sales_invoices
          WHERE company_id = $1
-           AND ($2::text IS NULL OR state = $2)
+           AND (
+             ($2::text IS NULL AND state <> 'cancelled' AND NOT (
+                state = 'issued'
+                AND COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                              WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0) = 0
+                AND COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                              WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0) >= total
+             ))
+             OR ($2 = 'cancelled' AND (
+                state = 'cancelled'
+                OR (state = 'issued'
+                    AND COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                                  WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0) = 0
+                    AND COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                                  WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0) >= total)
+             ))
+             OR ($2 = 'issued' AND state = 'issued' AND NOT (
+                COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                          WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0) = 0
+                AND COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                              WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0) >= total
+             ))
+             OR ($2 IS NOT NULL AND $2 NOT IN ('cancelled', 'issued') AND state = $2)
+           )
            AND ($3::uuid IS NULL OR organization_id = $3)
            AND ($4::date IS NULL OR invoice_date >= $4::date)
            AND ($5::date IS NULL OR invoice_date <= $5::date)
-           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))",
+           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))
+           AND ($8::text IS NULL OR concat_ws(' ', document_number, customer_name,
+                (SELECT name FROM organizations WHERE id = sales_invoices.organization_id),
+                reference, operation_reference) ILIKE $8)",
     )
     .bind(company_id)
     .bind(state)
@@ -1040,6 +1232,7 @@ pub async fn list_invoices(
     .bind(to)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -1058,6 +1251,220 @@ pub async fn list_invoices(
         total_amount: canonical_money_text(&totals.1)?,
         total_outstanding: canonical_money_text(&totals.2)?,
     })
+}
+
+/// The Sales invoice list in one query: the same filters, order, cursor, and
+/// amounts as [`list_invoices`], with only the fields the list shows. Each
+/// invoice's receipts and credits are summed once, and the totals cover every
+/// matching invoice, whatever page is shown.
+pub async fn list_invoice_rows(
+    pool: &PgPool,
+    company_id: Uuid,
+    filter: PageFilter<'_>,
+) -> Result<InvoiceRowPage, LedgerError> {
+    let state = invoice_state_filter(filter.state)?;
+    let (from, to) = optional_range(filter.from, filter.to)?;
+    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    let limit = filter.limit.clamp(1, 100);
+    let rows = sqlx::query_as::<_, InvoiceListRow>(
+        "WITH filtered AS (
+             SELECT i.id, i.created_at, i.invoice_date, i.due_date, i.document_number, i.state,
+                    i.total,
+                    CASE WHEN i.state = 'draft' OR i.customer_name = '' THEN o.name
+                         ELSE i.customer_name END AS customer_name,
+                    COALESCE(r.amount, 0) AS receipts,
+                    COALESCE(c.amount, 0) AS credits
+             FROM sales_invoices i
+             INNER JOIN organizations o ON o.id = i.organization_id
+             LEFT JOIN LATERAL (
+                 SELECT SUM(amount) AS amount FROM receipt_allocations
+                 WHERE invoice_id = i.id AND release_date IS NULL
+             ) r ON i.state = 'issued'
+             LEFT JOIN LATERAL (
+                 SELECT SUM(amount) AS amount FROM customer_credit_allocations
+                 WHERE invoice_id = i.id AND release_date IS NULL
+             ) c ON i.state = 'issued'
+             WHERE i.company_id = $1
+               AND ($3::uuid IS NULL OR i.organization_id = $3)
+               AND ($4::date IS NULL OR i.invoice_date >= $4::date)
+               AND ($5::date IS NULL OR i.invoice_date <= $5::date)
+               AND ($8::uuid[] IS NULL OR i.vertical_id = ANY($8::uuid[])
+                    OR ($9::boolean AND i.vertical_id IS NULL))
+               AND ($10::text IS NULL OR concat_ws(' ', i.document_number, i.customer_name,
+                    o.name, i.reference, i.operation_reference) ILIKE $10)
+         ),
+         scoped AS (
+             SELECT * FROM filtered f
+             WHERE ($2::text IS NULL AND f.state <> 'cancelled'
+                    AND NOT (f.state = 'issued' AND f.receipts = 0 AND f.credits >= f.total))
+                OR ($2 = 'cancelled' AND (f.state = 'cancelled'
+                    OR (f.state = 'issued' AND f.receipts = 0 AND f.credits >= f.total)))
+                OR ($2 = 'issued' AND f.state = 'issued'
+                    AND NOT (f.receipts = 0 AND f.credits >= f.total))
+                OR ($2 IS NOT NULL AND $2 NOT IN ('cancelled', 'issued') AND f.state = $2)
+         ),
+         totals AS (
+             SELECT COUNT(*)::bigint AS total_count,
+                    COALESCE(SUM(total), 0)::text AS total_amount,
+                    COALESCE(SUM(CASE WHEN state = 'issued' THEN total - receipts - credits
+                                      ELSE 0 END), 0)::text AS total_outstanding
+             FROM scoped
+         ),
+         page AS (
+             SELECT s.*,
+                    (SELECT COUNT(*)::bigint FROM sales_delivery_notes d
+                     WHERE d.company_id = $1 AND d.invoice_id = s.id
+                       AND d.state <> 'cancelled') AS delivery_note_count
+             FROM scoped s
+             WHERE ($6::timestamptz IS NULL OR (s.created_at, s.id) < ($6::timestamptz, $7::uuid))
+             ORDER BY s.created_at DESC, s.id DESC
+             LIMIT $11
+         )
+         SELECT t.total_count, t.total_amount, t.total_outstanding, CURRENT_DATE::text AS today,
+                p.id, p.invoice_date::text AS invoice_date, p.due_date::text AS due_date,
+                p.document_number, p.state, p.customer_name, p.total::text AS total,
+                (CASE WHEN p.state = 'issued' THEN p.total - p.receipts - p.credits
+                      ELSE 0 END)::text AS outstanding,
+                p.receipts::text AS allocated_receipts, p.credits::text AS applied_credits,
+                p.delivery_note_count, p.created_at::text AS created_at
+         FROM totals t
+         LEFT JOIN page p ON true
+         ORDER BY p.created_at DESC, p.id DESC",
+    )
+    .bind(company_id)
+    .bind(state)
+    .bind(filter.organization_id)
+    .bind(from)
+    .bind(to)
+    .bind(cursor_time)
+    .bind(cursor_id)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    let Some(first) = rows.first() else {
+        return Err(LedgerError::Unavailable);
+    };
+    let total_count = first.total_count;
+    let total_amount = canonical_money_text(&first.total_amount)?;
+    let total_outstanding = canonical_money_text(&first.total_outstanding)?;
+    let today = first.today.clone();
+    let mut invoices = Vec::with_capacity(rows.len());
+    let mut last = None;
+    for row in rows {
+        if let Some((invoice, created_at)) = row.into_row(&today) {
+            last = Some((created_at, invoice.id));
+            invoices.push(invoice);
+        }
+    }
+    let next_cursor = next_cursor(
+        invoices.len() as i64,
+        limit,
+        last.as_ref().map(|(time, id)| (time.as_str(), *id)),
+    );
+    Ok(InvoiceRowPage {
+        invoices,
+        next_cursor,
+        total_count,
+        total_amount,
+        total_outstanding,
+    })
+}
+
+pub async fn list_payable_invoices(
+    pool: &PgPool,
+    company_id: Uuid,
+    filter: PageFilter<'_>,
+) -> Result<PayableInvoicePage, LedgerError> {
+    let limit = filter.limit.clamp(1, 25);
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            Option<String>,
+            String,
+            Uuid,
+            String,
+            String,
+            Option<String>,
+            Option<Uuid>,
+        ),
+    >(
+        "SELECT id, document_number, customer_name, organization_id, currency_code,
+                outstanding::text, foreign_outstanding, vertical_id
+         FROM (
+             SELECT i.id, i.document_number,
+                    CASE WHEN i.customer_name = '' THEN o.name ELSE i.customer_name END AS customer_name,
+                    i.organization_id,
+                    COALESCE(c.currency_code, 'BHD') AS currency_code,
+                    i.total
+                      - COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                                  WHERE invoice_id = i.id AND release_date IS NULL), 0)
+                      - COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                                  WHERE invoice_id = i.id AND release_date IS NULL), 0)
+                      AS outstanding,
+                    CASE WHEN c.currency_code IS NULL OR c.currency_code = 'BHD' THEN NULL
+                         ELSE (
+                             c.foreign_total - COALESCE((
+                                 SELECT SUM(s.foreign_amount) FROM settlement_slices s
+                                 WHERE s.document_kind = 'sales_invoice'
+                                   AND s.document_id = i.id
+                                   AND s.released_on IS NULL
+                             ), 0)
+                         )::text
+                    END AS foreign_outstanding,
+                    i.vertical_id, i.created_at
+             FROM sales_invoices i
+             INNER JOIN organizations o ON o.id = i.organization_id
+             LEFT JOIN document_currencies c
+               ON c.document_kind = 'sales_invoice' AND c.document_id = i.id
+             WHERE i.company_id = $1
+               AND i.state = 'issued'
+               AND ($2::uuid[] IS NULL OR i.vertical_id = ANY($2::uuid[]) OR ($3::boolean AND i.vertical_id IS NULL))
+               AND ($4::text IS NULL OR concat_ws(' ', i.document_number, i.customer_name, o.name) ILIKE $4)
+         ) open
+         WHERE outstanding > 0
+         ORDER BY created_at DESC, id DESC
+         LIMIT $5",
+    )
+    .bind(company_id)
+    .bind(filter.vertical.ids.clone())
+    .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    let mut invoices = Vec::with_capacity(rows.len());
+    for row in rows {
+        invoices.push(PayableInvoice {
+            id: row.0,
+            document_number: row.1,
+            customer_name: row.2,
+            organization_id: row.3,
+            currency_code: row.4,
+            outstanding: canonical_money_text(&row.5)?,
+            foreign_outstanding: row.6.map(trim_decimal_text),
+            vertical_id: row.7,
+        });
+    }
+    Ok(PayableInvoicePage { invoices })
+}
+
+fn trim_decimal_text(value: String) -> String {
+    let trimmed = value.trim();
+    if !trimmed.contains('.') {
+        return trimmed.to_owned();
+    }
+    let stripped = trimmed.trim_end_matches('0').trim_end_matches('.');
+    if stripped.is_empty() {
+        "0".to_owned()
+    } else {
+        stripped.to_owned()
+    }
 }
 
 pub async fn invoice(
@@ -1100,6 +1507,8 @@ pub async fn create_invoice(
         return Ok(invoice);
     }
     let id = insert_invoice(&mut tx, company_id, actor, None, &input).await?;
+    crate::jobs::assign_invoice_job(&mut tx, company_id, actor, id, input.link_job, input.job_id)
+        .await?;
     store_sales(
         &mut tx,
         company_id,
@@ -1139,13 +1548,23 @@ pub async fn update_invoice(
     let previous =
         crate::audit::draft_total(&mut tx, "sales_invoices", company_id, invoice_id).await?;
     let header = commercial_header(&mut tx, company_id, &input, true).await?;
-    let prepared = prepare_lines(&mut tx, company_id, &input.lines, true).await?;
+    let prepared = prepare_lines(
+        &mut tx,
+        company_id,
+        &input.lines,
+        true,
+        &input.currency,
+        &input.document_date,
+    )
+    .await?;
+    require_company_bank(&mut tx, company_id, input.bank_account_id).await?;
     let updated = sqlx::query(
         "UPDATE sales_invoices
          SET organization_id = $4, contact_id = $5, invoice_date = $6::date, due_date = $7::date,
              reference = $8, description = $9, operation_reference = $10,
              subtotal = $11::numeric, discount_total = $12::numeric, tax_total = $13::numeric,
              total = $14::numeric, vertical_id = $15, group_numbering = $16,
+             bank_account_id = $17,
              version = version + 1, updated_at = now()
          WHERE id = $1 AND company_id = $2 AND state = 'draft' AND version = $3",
     )
@@ -1165,13 +1584,32 @@ pub async fn update_invoice(
     .bind(format_money(prepared.1.total))
     .bind(input.vertical_id)
     .bind(input.group_numbering)
+    .bind(input.bank_account_id)
     .execute(&mut *tx)
     .await
     .map_err(ledger::database)?;
     if updated.rows_affected() == 0 {
-        return Err(invoice_miss(&mut tx, company_id, invoice_id).await);
+        return Err(invoice_save_miss(&mut tx, company_id, invoice_id).await);
     }
+    crate::jobs::assign_invoice_job(
+        &mut tx,
+        company_id,
+        actor,
+        invoice_id,
+        input.link_job,
+        input.job_id,
+    )
+    .await?;
     replace_invoice_lines(&mut tx, invoice_id, &prepared.0).await?;
+    persist_currency(
+        &mut tx,
+        company_id,
+        "sales_invoice",
+        invoice_id,
+        &input,
+        &prepared.0,
+    )
+    .await?;
     let today = current_date(pool).await?;
     let invoice = load_invoice(&mut tx, company_id, invoice_id, &today).await?;
     crate::audit::record_document(
@@ -1205,6 +1643,8 @@ pub async fn issue_invoice(
         &["INV", "JNL"],
     )
     .await?;
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    crate::fx::arm(&mut tx, "sales_invoice", invoice_id).await?;
     sqlx::query_scalar::<_, Uuid>(
         "SELECT invoice_id FROM issue_sales_invoice_as_session($1, $2, $3, $4, $5)",
     )
@@ -1213,9 +1653,11 @@ pub async fn issue_invoice(
     .bind(actor)
     .bind(key)
     .bind(version)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(ledger::database)?;
+    crate::fx::lock(&mut *tx, "sales_invoice", invoice_id).await?;
+    tx.commit().await.map_err(ledger::database)?;
     invoice(pool, company_id, invoice_id).await
 }
 
@@ -1238,6 +1680,14 @@ fn document_fingerprint(input: &DocumentInput) -> String {
     push(&input.reference);
     push(&input.description);
     push(&input.operation_reference);
+    push(&input.currency.code);
+    push(input.currency.accounting_rate.as_deref().unwrap_or(""));
+    push(input.currency.vat_rate.as_deref().unwrap_or(""));
+    push(input.currency.rate_date.as_deref().unwrap_or(""));
+    if input.link_job {
+        push("link_job");
+        push(&input.job_id.map(|id| id.to_string()).unwrap_or_default());
+    }
     for line in &input.lines {
         push(&line.description);
         push(&line.quantity);
@@ -1411,8 +1861,10 @@ pub async fn list_receipts(
         "SELECT r.id, r.receipt_date::text AS receipt_date, r.document_number, r.state,
                 r.customer_name, r.organization_id, r.amount::text AS amount,
                 COALESCE(customer_receipt_unapplied(r.id), 0)::text AS unallocated_amount,
-                r.reference, r.created_at::text AS created_at
+                r.reference, r.description, COALESCE(a.name, '') AS cash_account_name,
+                r.created_at::text AS created_at
          FROM customer_receipts r
+         LEFT JOIN accounting_accounts a ON a.id = r.cash_account_id
          WHERE r.company_id = $1
            AND ($2::text IS NULL OR r.state = $2)
            AND ($3::uuid IS NULL OR r.organization_id = $3)
@@ -1420,6 +1872,7 @@ pub async fn list_receipts(
            AND ($5::date IS NULL OR r.receipt_date <= $5::date)
            AND ($6::timestamptz IS NULL OR (r.created_at, r.id) < ($6::timestamptz, $7::uuid))
            AND ($9::uuid[] IS NULL OR r.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND r.vertical_id IS NULL))
+           AND ($11::text IS NULL OR concat_ws(' ', r.document_number, r.customer_name, r.reference, r.description) ILIKE $11)
          ORDER BY r.created_at DESC, r.id DESC
          LIMIT $8",
     )
@@ -1433,6 +1886,7 @@ pub async fn list_receipts(
     .bind(limit)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -1445,7 +1899,8 @@ pub async fn list_receipts(
            AND ($3::uuid IS NULL OR organization_id = $3)
            AND ($4::date IS NULL OR receipt_date >= $4::date)
            AND ($5::date IS NULL OR receipt_date <= $5::date)
-           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))",
+           AND ($6::uuid[] IS NULL OR vertical_id = ANY($6::uuid[]) OR ($7::boolean AND vertical_id IS NULL))
+           AND ($8::text IS NULL OR concat_ws(' ', document_number, customer_name, reference, description) ILIKE $8)",
     )
     .bind(company_id)
     .bind(state)
@@ -1454,6 +1909,7 @@ pub async fn list_receipts(
     .bind(to)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
+    .bind(filter.search.as_deref())
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
@@ -1483,6 +1939,33 @@ pub async fn receipt(
     load_receipt(&mut conn, company_id, receipt_id).await
 }
 
+pub async fn vertical_shared_by_invoices(
+    pool: &PgPool,
+    company_id: Uuid,
+    invoice_ids: &[Uuid],
+) -> Result<Option<Uuid>, LedgerError> {
+    if invoice_ids.is_empty() {
+        return Ok(None);
+    }
+    let verticals = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT DISTINCT vertical_id
+         FROM sales_invoices
+         WHERE company_id = $1 AND id = ANY($2::uuid[])",
+    )
+    .bind(company_id)
+    .bind(invoice_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(ledger::database)?;
+    if verticals.len() > 1 {
+        return Err(LedgerError::Validation(
+            "receipt_company",
+            "These invoices belong to different companies. Record one receipt for each company.",
+        ));
+    }
+    Ok(verticals.first().copied().flatten())
+}
+
 pub async fn post_receipt(
     pool: &PgPool,
     company_id: Uuid,
@@ -1492,10 +1975,88 @@ pub async fn post_receipt(
 ) -> Result<Receipt, LedgerError> {
     ledger::validate_key(key)?;
     let receipt_date = ledger::parse_date(&input.receipt_date)?;
-    let amount = canonical_amount(&input.amount)?;
     let reference = limited(&input.reference, 80, "reference")?;
     let description = limited(&input.description, 200, "description")?;
-    let payload = allocation_payload(&input.allocations)?;
+    let mut conn = pool.acquire().await.map_err(ledger::database)?;
+    let replay_lines: Vec<(Uuid, &str, Option<&str>)> = input
+        .allocations
+        .iter()
+        .map(|allocation| {
+            (
+                allocation.invoice_id,
+                allocation.amount.as_str(),
+                allocation.foreign_amount.as_deref(),
+            )
+        })
+        .collect();
+    if let Some(existing) = crate::fx::replay_customer_receipt(
+        &mut conn,
+        company_id,
+        key,
+        &receipt_date,
+        input.cash_account_id,
+        &input.amount,
+        input.settlement_rate.as_deref(),
+        &replay_lines,
+    )
+    .await?
+    {
+        return receipt(pool, company_id, existing).await;
+    }
+    if !crate::purchases::money_account_allowed(pool, company_id, input.cash_account_id).await? {
+        return Err(LedgerError::Field {
+            conflict: false,
+            code: "cash_account",
+            message: "Choose the bank or cash account the money arrives in. Accounts receivable cannot be used.",
+            field: "cash_account_id".to_owned(),
+        });
+    }
+    let slices: Vec<(Uuid, Option<&str>)> = input
+        .allocations
+        .iter()
+        .map(|allocation| (allocation.invoice_id, allocation.foreign_amount.as_deref()))
+        .collect();
+    let plan = crate::fx::customer_plan(
+        &mut conn,
+        company_id,
+        &input.amount,
+        input.settlement_rate.as_deref(),
+        input.settlement_rate_date.as_deref(),
+        input.settlement_rate_source.as_deref(),
+        input.settlement_rate_note.as_deref(),
+        input.bank_fee.as_deref(),
+        &slices,
+    )
+    .await?;
+    drop(conn);
+    let (amount, payload) = if let Some(plan) = &plan {
+        let mut carrying = input.allocations.clone();
+        for allocation in &mut carrying {
+            let slice = plan
+                .slices
+                .iter()
+                .find(|slice| slice.document_id == allocation.invoice_id);
+            if let Some(slice) = slice {
+                allocation.amount = format_money(slice.carrying);
+            }
+        }
+        (format_money(plan.carrying), allocation_payload(&carrying)?)
+    } else {
+        (
+            canonical_amount(&input.amount)?,
+            allocation_payload(&input.allocations)?,
+        )
+    };
+    crate::numbering::ensure_series_if_absent(
+        pool,
+        company_id,
+        actor,
+        input.vertical_id,
+        input.group_numbering,
+        &["RCT", "JNL"],
+    )
+    .await?;
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
     let receipt_id = sqlx::query_scalar::<_, Uuid>(
         "SELECT posted.receipt_id
          FROM (SELECT set_config('zoom.group_numbering', CASE WHEN $12 THEN 'explicit' ELSE '' END, true) AS configured) AS context
@@ -1510,16 +2071,95 @@ pub async fn post_receipt(
     .bind(input.organization_id)
     .bind(receipt_date)
     .bind(input.cash_account_id)
-    .bind(amount)
+    .bind(&amount)
     .bind(reference)
     .bind(description)
     .bind(payload)
     .bind(input.vertical_id)
     .bind(input.group_numbering)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(ledger::database)?;
+    if let Some(plan) = &plan {
+        crate::fx::finish_receipt(
+            &mut tx,
+            company_id,
+            actor,
+            receipt_id,
+            input.cash_account_id,
+            plan,
+            key,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(ledger::database)?;
     receipt(pool, company_id, receipt_id).await
+}
+
+async fn reject_closed_or_over_allocated(
+    pool: &PgPool,
+    company_id: Uuid,
+    invoice_id: Uuid,
+    allocations: &[AllocationInput],
+) -> Result<(), LedgerError> {
+    let open_text: Option<String> = sqlx::query_scalar(
+        "SELECT (
+            total
+            - COALESCE((SELECT SUM(amount) FROM receipt_allocations
+                        WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0)
+            - COALESCE((SELECT SUM(amount) FROM customer_credit_allocations
+                        WHERE invoice_id = sales_invoices.id AND release_date IS NULL), 0)
+         )::text
+         FROM sales_invoices
+         WHERE id = $1 AND company_id = $2 AND state = 'issued'",
+    )
+    .bind(invoice_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(ledger::database)?;
+    let Some(open_text) = open_text else {
+        return Err(LedgerError::Validation(
+            "invoice_payment",
+            "Only an issued invoice with a balance can be paid.",
+        ));
+    };
+    let open = Decimal::from_str(open_text.trim())
+        .map_err(|_| LedgerError::Validation("amount_invalid", "Enter the amount received."))?;
+    if open <= Decimal::ZERO {
+        return Err(LedgerError::Validation(
+            "invoice_settled",
+            "Only an issued invoice with a balance can be paid.",
+        ));
+    }
+    let foreign = allocations.iter().any(|allocation| {
+        allocation
+            .foreign_amount
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    });
+    if foreign {
+        return Ok(());
+    }
+    let mut allocated = Decimal::ZERO;
+    for allocation in allocations {
+        let amount = Decimal::from_str(allocation.amount.trim())
+            .map_err(|_| LedgerError::Validation("amount_invalid", "Enter the amount received."))?;
+        if amount <= Decimal::ZERO {
+            return Err(LedgerError::Validation(
+                "amount_invalid",
+                "Enter the amount received.",
+            ));
+        }
+        allocated += amount;
+    }
+    if allocated > open {
+        return Err(LedgerError::Conflict(
+            "allocation_exceeds_invoice",
+            "The allocation is larger than the invoice amount still outstanding.",
+        ));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1536,6 +2176,11 @@ pub async fn record_invoice_payment(
     description: &str,
     organization_id: Option<Uuid>,
     allocations: Vec<AllocationInput>,
+    settlement_rate: Option<String>,
+    settlement_rate_date: Option<String>,
+    settlement_rate_source: Option<String>,
+    settlement_rate_note: Option<String>,
+    bank_fee: Option<String>,
 ) -> Result<Receipt, LedgerError> {
     let row = sqlx::query_as::<_, (Option<Uuid>, bool, Option<Uuid>, String)>(
         "SELECT vertical_id, group_numbering, organization_id, state
@@ -1550,7 +2195,7 @@ pub async fn record_invoice_payment(
     if row.3 != "issued" {
         return Err(LedgerError::Validation(
             "invoice_payment",
-            "Mark an issued invoice as paid.",
+            "Only an issued invoice with a balance can be paid.",
         ));
     }
     let customer = row.2.ok_or(LedgerError::Validation(
@@ -1572,6 +2217,18 @@ pub async fn record_invoice_payment(
             "invoice_allocation",
             "Allocate this payment only to this invoice.",
         ));
+    }
+    let already_saved: Option<Uuid> = sqlx::query_scalar(
+        "SELECT document_id FROM sales_idempotency_keys
+         WHERE company_id = $1 AND action = 'post_receipt' AND idempotency_key = $2",
+    )
+    .bind(company_id)
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .map_err(ledger::database)?;
+    if already_saved.is_none() {
+        reject_closed_or_over_allocated(pool, company_id, invoice_id, &allocations).await?;
     }
     // The receipt uses the invoice's company. A missing file does not change that.
     let group_numbering = row.1 || row.0.is_none();
@@ -1600,6 +2257,11 @@ pub async fn record_invoice_payment(
             reference: reference.to_owned(),
             description: description.to_owned(),
             allocations,
+            settlement_rate,
+            settlement_rate_date,
+            settlement_rate_source,
+            settlement_rate_note,
+            bank_fee,
         },
     )
     .await
@@ -1720,17 +2382,21 @@ pub fn invoices_csv(page: &InvoicePage) -> String {
 }
 
 pub fn receipts_csv(page: &ReceiptPage) -> String {
-    let mut csv = String::from("date,number,state,customer,reference,amount,unallocated\n");
+    let mut csv = String::from(
+        "date,number,state,customer,reference,amount,unallocated,description,received_in\n",
+    );
     for row in &page.receipts {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{}\n",
             row.receipt_date,
             csv_cell(&row.document_number),
             row.state,
             csv_cell(&row.customer_name),
             csv_cell(&row.reference),
             row.amount,
-            row.unallocated_amount
+            row.unallocated_amount,
+            csv_cell(&row.description),
+            csv_cell(&row.cash_account_name)
         ));
     }
     csv.push_str(&format!(

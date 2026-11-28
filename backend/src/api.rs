@@ -24,11 +24,14 @@ pub fn router(state: ApiState) -> Router {
     let purchases = crate::purchases_http::routes()
         .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024));
     let attachments = crate::attachments_http::routes();
+    let document_marks = crate::document_marks_http::routes();
     let corrections =
         crate::corrections_http::routes().layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
     let banking =
         crate::banking_http::routes().layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024));
     let admin = crate::admin_http::routes().layer(axum::extract::DefaultBodyLimit::max(16 * 1024));
+    let jobs = crate::jobs::routes().layer(axum::extract::DefaultBodyLimit::max(32 * 1024));
+    let imports = crate::imports_http::routes();
     Router::new()
         .route("/health", get(health))
         .route("/db-health", get(db_health))
@@ -43,9 +46,26 @@ pub fn router(state: ApiState) -> Router {
         .merge(sales)
         .merge(purchases)
         .merge(attachments)
+        .merge(document_marks)
         .merge(corrections)
         .merge(banking)
         .merge(admin)
+        .merge(jobs)
+        .merge(crate::project_allocation_import::routes())
+        .merge(crate::business_results::routes())
+        .merge(crate::project_reports::routes())
+        .merge(crate::assets::routes())
+        .merge(crate::operations::routes())
+        .merge(crate::contacts::routes())
+        .merge(imports)
+        .merge(crate::receivables::routes())
+        .merge(crate::transactions_report::routes())
+        .merge(crate::record_notes::routes())
+        .merge(crate::removal_http::routes())
+        .merge(
+            crate::commercial_http::routes()
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
         .with_state(state)
 }
 
@@ -142,7 +162,7 @@ async fn begin_mfa(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let enrollment = session::begin_mfa(
         &state.pool,
-        account.id,
+        &account.token_hash,
         &account.username,
         crate::diagnostics::request_is_remote(&headers),
     )
@@ -166,6 +186,7 @@ async fn confirm_mfa(
     let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
     let confirmed = session::confirm_mfa(
         &state.pool,
+        &account.token_hash,
         account.id,
         &account.username,
         &body.code,
@@ -212,7 +233,7 @@ async fn list_companies(
         companies: companies
             .into_iter()
             .filter(|company| !crate::password::permissions_for(&company.role).is_empty())
-            .map(CompanyBody::from)
+            .map(|company| CompanyBody::new(company, &state))
             .collect(),
     }))
 }
@@ -228,7 +249,7 @@ async fn company_details(
     if crate::password::permissions_for(&company.role).is_empty() {
         return Err(ApiError::NotFound);
     }
-    Ok(Json(CompanyBody::from(company)))
+    Ok(Json(CompanyBody::new(company, &state)))
 }
 
 #[derive(Deserialize)]
@@ -315,10 +336,16 @@ struct CompanyBody {
     vertical_count: i64,
     business_group_id: Option<Uuid>,
     business_group_name: Option<String>,
+    features: CompanyFeatures,
 }
 
-impl From<CompanyAccess> for CompanyBody {
-    fn from(company: CompanyAccess) -> Self {
+#[derive(Serialize)]
+struct CompanyFeatures {
+    invoice_list_pilot: bool,
+}
+
+impl CompanyBody {
+    fn new(company: CompanyAccess, state: &ApiState) -> Self {
         Self {
             id: company.id,
             name: company.name,
@@ -327,6 +354,9 @@ impl From<CompanyAccess> for CompanyBody {
             vertical_count: company.vertical_count,
             business_group_id: company.business_group_id,
             business_group_name: company.business_group_name,
+            features: CompanyFeatures {
+                invoice_list_pilot: state.invoice_list_pilot,
+            },
         }
     }
 }

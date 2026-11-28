@@ -48,7 +48,7 @@ Registering a type does not implement its module. No payroll, stock, asset, tran
 
 | Code | Meaning | When the final number is allocated | Implemented |
 | --- | --- | --- | --- |
-| PTY | Party | Creation, or the first link of that existing party to a vertical or the group | Yes |
+| ORG | Party | Successful creation. One party keeps `ZGC-ORG-{NUMBER}` for customer, supplier, and every vertical. The number has no year and is not replaced once stored. | Yes |
 | CON | Contact | Creation when a vertical or the group is supplied | Yes |
 | OPS | Operation or job | Not allocated. A free-text operation reference is not this series | No |
 | QTN | Quotation | Issue | Yes |
@@ -75,7 +75,7 @@ A draft keeps its internal id and can be saved with no final number. The screen 
 
 A converted quotation keeps its quotation reference. The invoice receives an invoice reference and keeps the source link. The invoice journal keeps the company day-book `posted_number`. Its business reference is a `JNL` number when that series is ready. If the journal context or series is not ready, posting still succeeds and `business_reference` stays empty. That is intentional so an unassigned historical journal can post. It is not a second business series.
 
-Financial documents take the year from the validated document date, including the open-period check that already applies. Parties and contacts use the creation date in `Asia/Bahrain` when no document date is supplied. An assigned reference is stored. It is not rebuilt from today's year.
+Financial documents take the year from the validated document date, including the open-period check that already applies. Contacts use the creation date in `Asia/Bahrain` when no document date is supplied. A party ID is `ZGC-ORG-{NUMBER}` and does not show a year. An assigned reference is stored. It is not rebuilt later.
 
 ## Concurrency and gaps
 

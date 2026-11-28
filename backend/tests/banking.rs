@@ -233,16 +233,35 @@ async fn banking_registers_transfers_statements_and_reconciliation() {
     let supplier = party(&app, &admin, company, "Banking Supplier", true).await;
 
     assert_eq!(trial_amount(&app, &admin, company, "1100").await, "0.000");
-    receipt(
+    let history = ok(
         &app,
+        "POST",
+        &format!("/companies/{company}/journals"),
         &admin,
-        company,
-        vertical,
-        &customer,
-        &bank_a,
-        "10.000",
-        "receipt-bank-010",
-        "2026-03-10",
+        Some(
+            &json!({
+                "accounting_date": "2026-03-10",
+                "description": "Posted before the bank was registered",
+                "reference": "receipt-bank-010",
+                "lines": [
+                    {"account_id": bank_a, "description": "Bank", "debit": "10.000", "credit": "0.000"},
+                    {"account_id": interest, "description": "Interest", "debit": "0.000", "credit": "10.000"}
+                ]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let history_id = history["id"].as_str().unwrap().to_owned();
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/journals/{history_id}/post"),
+        &admin,
+        Some(
+            &json!({"version": history["version"], "idempotency_key": "receipt-bank-010"})
+                .to_string(),
+        ),
     )
     .await;
     let posted = trial_amount(&app, &admin, company, "1100").await;
@@ -275,7 +294,17 @@ async fn banking_registers_transfers_statements_and_reconciliation() {
     .await;
     assert_eq!(trial_amount(&app, &admin, company, "1100").await, "6.000");
     let book = bank_book(&app, &admin, company, &bank_a_id).await;
-    assert_eq!(count_kind(&book, "customer_receipt"), 1);
+    assert_eq!(count_kind(&book, "customer_receipt"), 0);
+    assert_eq!(
+        book["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["source_kind"].is_null())
+            .count(),
+        1,
+        "{book}"
+    );
     assert_eq!(count_kind(&book, "supplier_payment"), 1);
 
     let (income, expense) = profit(&migrator, company).await;

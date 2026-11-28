@@ -15,7 +15,8 @@ ZoomWindow zoomWindowOf(BuildContext context) {
   return ZoomWindow.phone;
 }
 
-bool zoomPhone(BuildContext context) => zoomWindowOf(context) == ZoomWindow.phone;
+bool zoomPhone(BuildContext context) =>
+    zoomWindowOf(context) == ZoomWindow.phone;
 
 double zoomPagePadding(BuildContext context) {
   return zoomWindowOf(context) == ZoomWindow.wide ? 24 : 12;

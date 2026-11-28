@@ -188,6 +188,7 @@ async fn sales_receipts_statements_and_aging_post_once() {
     .await;
     let revenue = account(&app, &admin, company, "4000", "Sales", "income", "revenue").await;
     map_control(&app, &admin, company, "accounts_receivable", &receivable).await;
+    map_control(&app, &admin, company, "default_cash", &cash).await;
     map_control(&app, &admin, company, "opening_balance_equity", &equity).await;
     map_control(&app, &admin, company, "vat_output", &vat).await;
     let events: Uuid = sqlx::query_scalar(
@@ -1754,6 +1755,16 @@ async fn expect_balance(
     assert_eq!(account["credit"], credit, "{report}");
 }
 
+async fn posted_count(pool: &PgPool, company: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM journals WHERE company_id = $1 AND state = 'posted'",
+    )
+    .bind(company)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn expect_absent(app: &axum::Router, token: &str, company: Uuid, as_of: &str, code: &str) {
     let report = trial(app, token, company, as_of).await;
     assert!(
@@ -1798,7 +1809,8 @@ fn party(name: &str) -> String {
         "billing_address": "Manama",
         "tax_identifier": "200000001",
         "phone": "",
-        "email": ""
+        "email": "",
+        "duplicate_confirmed": true
     })
     .to_string()
 }
@@ -1890,6 +1902,809 @@ async fn ok(app: &axum::Router, method: &str, uri: &str, token: &str, body: Opti
     let (status, body) = call(app, method, uri, Some(token), body).await;
     assert_eq!(status, StatusCode::OK, "{uri} {body}");
     serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn foreign_invoice_settles_in_bhd_at_two_rates() {
+    let _permit = GATE.acquire().await.unwrap();
+    let runtime = test_config();
+    let migrator = migrator_pool();
+    assert_disposable_database(&migrator).await;
+    reset(&migrator).await;
+    create_user(&migrator, "sales.user.admin", ADMIN_PASSWORD, false)
+        .await
+        .unwrap();
+    create_company(&migrator, "Test Sales Currency")
+        .await
+        .unwrap();
+    grant_membership(
+        &migrator,
+        "sales.user.admin",
+        "Test Sales Currency",
+        "company_administrator",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
+    let app = app(runtime);
+    let admin = token(&app, "sales.user.admin", ADMIN_PASSWORD).await;
+    let company = company_id(&migrator, "Test Sales Currency").await;
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/accounting-settings"),
+        &admin,
+        None,
+    )
+    .await;
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/fiscal-periods"),
+        &admin,
+        Some(
+            &json!({"name": "2026", "starts_on": "2026-01-01", "ends_on": "2026-12-31"})
+                .to_string(),
+        ),
+    )
+    .await;
+    let cash = account(&app, &admin, company, "1000", "Cash", "asset", "asset").await;
+    let receivable = account(
+        &app,
+        &admin,
+        company,
+        "1200",
+        "Accounts receivable",
+        "asset",
+        "asset",
+    )
+    .await;
+    let vat = account(
+        &app,
+        &admin,
+        company,
+        "2100",
+        "Output VAT",
+        "liability",
+        "liability",
+    )
+    .await;
+    let equity = account(
+        &app,
+        &admin,
+        company,
+        "3900",
+        "Opening balance equity",
+        "equity",
+        "equity",
+    )
+    .await;
+    let revenue = account(&app, &admin, company, "4000", "Sales", "income", "revenue").await;
+    let gain = account(
+        &app,
+        &admin,
+        company,
+        "4900",
+        "Exchange gain",
+        "income",
+        "revenue",
+    )
+    .await;
+    let loss = account(
+        &app,
+        &admin,
+        company,
+        "6900",
+        "Exchange loss",
+        "expense",
+        "other_expense",
+    )
+    .await;
+    map_control(&app, &admin, company, "accounts_receivable", &receivable).await;
+    map_control(&app, &admin, company, "default_cash", &cash).await;
+    map_control(&app, &admin, company, "opening_balance_equity", &equity).await;
+    map_control(&app, &admin, company, "vat_output", &vat).await;
+    ok(
+        &app,
+        "PUT",
+        &format!("/companies/{company}/fx-accounts"),
+        &admin,
+        Some(&json!({"gain_account_id": gain, "loss_account_id": loss}).to_string()),
+    )
+    .await;
+    let events: Uuid = sqlx::query_scalar(
+        "INSERT INTO business_verticals (company_id, code, name) VALUES ($1, 'EVN', 'Zoom Events') RETURNING id",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    *TEST_VERTICAL.lock().unwrap() = events.to_string();
+    for (kind, prefix) in [("invoice", "INV"), ("receipt", "RCT")] {
+        ok(
+            &app,
+            "PUT",
+            &format!("/companies/{company}/document-sequences"),
+            &admin,
+            Some(&json!({"document_kind": kind, "prefix": prefix, "next_number": 1}).to_string()),
+        )
+        .await;
+    }
+    let customer = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/organizations"),
+        &admin,
+        Some(&party("Currency Customer")),
+    )
+    .await;
+    let customer_id = customer["id"].as_str().unwrap();
+    let notax = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/tax-codes"),
+        &admin,
+        Some(&json!({"code": "NOTAX", "name": "No tax", "treatment": "out_of_scope", "rate": "0.000"}).to_string()),
+    )
+    .await;
+    let standard = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/tax-codes"),
+        &admin,
+        Some(
+            &json!({
+                "code": "STD10",
+                "name": "Standard 10",
+                "treatment": "standard",
+                "rate": "10.000",
+                "output_account_id": vat
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let before_debits: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(debit), 0)::text FROM journal_lines l
+         JOIN journals j ON j.id = l.journal_id
+         WHERE j.company_id = $1 AND j.state = 'posted'",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert!(
+        before_debits == "0" || before_debits == "0.000",
+        "{before_debits}"
+    );
+    let draft = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        &admin,
+        Some(
+            &json!({
+                "organization_id": customer_id,
+                "vertical_id": events,
+                "document_date": "2026-03-01",
+                "secondary_date": "2026-03-31",
+                "description": "USD advisory",
+                "currency_code": "USD",
+                "accounting_rate": "0.376000",
+                "vat_rate": "0.376000",
+                "rate_date": "2026-03-01",
+                "rate_source": "Documented test quote",
+                "rate_note": "Test quote for 1 USD on the tax-point date",
+                "lines": [{
+                    "description": "Advisory",
+                    "quantity": "1.0000",
+                    "unit_price": "100.00",
+                    "discount_kind": "percent",
+                    "discount_value": "0",
+                    "tax_code_id": standard["id"],
+                    "revenue_account_id": revenue
+                }]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(draft["currency"]["code"], "USD");
+    assert_eq!(draft["currency"]["foreign_total"], "110.00");
+    assert_eq!(draft["total"], "41.360");
+    let invoice_id = draft["id"].as_str().unwrap();
+    let issued = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices/{invoice_id}/issue"),
+        &admin,
+        Some(
+            &json!({"version": draft["version"], "idempotency_key": "usd-issue-2026"}).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(issued["currency"]["rates_locked"], true);
+    assert_eq!(issued["total"], "41.360");
+    let first = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices/{invoice_id}/record-payment"),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "usd-pay-one-26",
+                "receipt_date": "2026-03-05",
+                "cash_account_id": cash,
+                "amount": "15.200",
+                "settlement_rate": "0.380000",
+                "settlement_rate_date": "2026-03-05",
+                "settlement_rate_source": "Documented settlement quote",
+                "settlement_rate_note": "First partial payment rate",
+                "allocations": [{"invoice_id": invoice_id, "amount": "15.200", "foreign_amount": "40.00"}]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(first["bhd_paid"], "15.200");
+    let second = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices/{invoice_id}/record-payment"),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "usd-pay-two-26",
+                "receipt_date": "2026-03-20",
+                "cash_account_id": cash,
+                "amount": "25.900",
+                "settlement_rate": "0.370000",
+                "settlement_rate_date": "2026-03-20",
+                "settlement_rate_source": "Documented settlement quote",
+                "settlement_rate_note": "Final payment rate",
+                "allocations": [{"invoice_id": invoice_id, "amount": "25.900", "foreign_amount": "70.00"}]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(second["bhd_paid"], "25.900");
+    let open = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/invoices/{invoice_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(open["outstanding"], "0.000");
+    assert_eq!(open["currency"]["foreign_outstanding"], "0.00");
+    let repeated = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices/{invoice_id}/record-payment"),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "usd-pay-one-26",
+                "receipt_date": "2026-03-05",
+                "cash_account_id": cash,
+                "amount": "15.200",
+                "settlement_rate": "0.380000",
+                "settlement_rate_date": "2026-03-05",
+                "settlement_rate_source": "Documented settlement quote",
+                "settlement_rate_note": "First partial payment rate",
+                "allocations": [{"invoice_id": invoice_id, "amount": "15.200", "foreign_amount": "40.00"}]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(repeated["id"], first["id"]);
+    assert_eq!(repeated["bhd_paid"], "15.200");
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/exchange-rates"),
+        &admin,
+        Some(
+            &json!({
+                "currency_code": "USD",
+                "rate_date": "2026-03-01",
+                "source_name": "Later quote",
+                "bhd_per_unit": "0.400000",
+                "source_note": "Stored after the invoice was issued",
+                "coverage_note": "This quote must not change the posted invoice"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let locked = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/invoices/{invoice_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(locked["total"], "41.360");
+    assert_eq!(locked["tax_total"], "3.760");
+    assert_eq!(locked["currency"]["accounting_rate"], "0.376000");
+    assert_eq!(locked["currency"]["rate_origin"], "manual");
+    let suggestion = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/exchange-rates?code=USD&date=2026-03-01"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(suggestion["origin"], "saved_quote");
+    assert_eq!(suggestion["rate"], "0.400000");
+    assert!(suggestion["automatic_source"].is_null());
+    assert!(
+        suggestion["distinction"]
+            .as_str()
+            .unwrap()
+            .contains("manual entry")
+    );
+    let missing = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/exchange-rates?code=USD&date=2026-01-15"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(missing["origin"], "unavailable");
+    assert!(missing["rate"].is_null());
+    assert!(missing["automatic_source"].is_null());
+    let pdf = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/invoices/{invoice_id}/pdf"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(pdf.0, StatusCode::OK);
+    assert!(pdf.1.contains("1 USD = 0.376000 BHD"), "{}", pdf.1);
+    assert!(pdf.1.contains("110.00"));
+    assert!(pdf.1.contains("41.360"));
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "1000",
+        "41.100",
+        "0.000",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "2100",
+        "0.000",
+        "3.760",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "4000",
+        "0.000",
+        "37.600",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "4900",
+        "0.000",
+        "0.160",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "6900",
+        "0.420",
+        "0.000",
+    )
+    .await;
+    expect_absent(&app, &admin, company, "2026-03-31", "1200").await;
+    let first_id = Uuid::parse_str(first["id"].as_str().unwrap()).unwrap();
+    let first_links: (Uuid, Option<Uuid>) = sqlx::query_as(
+        "SELECT journal_id, fx_journal_id FROM customer_receipts WHERE id = $1",
+    )
+    .bind(first_id)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    let fx_journal = first_links.1.expect("first receipt exchange journal");
+    let cash_view = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/journals/{}", first_links.0),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(cash_view["settlement_document_kind"], "customer_receipt");
+    assert_eq!(cash_view["settlement_document_id"], first["id"]);
+    let fx_view = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/journals/{fx_journal}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(fx_view["settlement_document_kind"], "customer_receipt");
+    assert_eq!(fx_view["settlement_document_id"], first["id"]);
+    let journals_before_blocked = posted_count(&migrator, company).await;
+    let blocked_cash = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/journals/{}/reverse", first_links.0),
+        Some(&admin),
+        Some(
+            &json!({
+                "idempotency_key": "usd-block-cash-26",
+                "accounting_date": "2026-03-21",
+                "reason": "Generic reverse of the receipt cash journal"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(blocked_cash.0, StatusCode::CONFLICT, "{}", blocked_cash.1);
+    assert!(blocked_cash.1.contains("settlement_journal_owned"), "{}", blocked_cash.1);
+    let blocked_fx = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/journals/{fx_journal}/reverse"),
+        Some(&admin),
+        Some(
+            &json!({
+                "idempotency_key": "usd-block-fx-26",
+                "accounting_date": "2026-03-21",
+                "reason": "Generic reverse of the receipt exchange journal"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(blocked_fx.0, StatusCode::CONFLICT, "{}", blocked_fx.1);
+    assert!(blocked_fx.1.contains("settlement_journal_owned"), "{}", blocked_fx.1);
+    assert_eq!(posted_count(&migrator, company).await, journals_before_blocked);
+    expect_balance(&app, &admin, company, "2026-03-31", "1000", "41.100", "0.000").await;
+    expect_balance(&app, &admin, company, "2026-03-31", "4900", "0.000", "0.160").await;
+    expect_balance(&app, &admin, company, "2026-03-31", "6900", "0.420", "0.000").await;
+    expect_absent(&app, &admin, company, "2026-03-31", "1200").await;
+    let report = trial(&app, &admin, company, "2026-03-31").await;
+    assert_eq!(report["debit_total"], report["credit_total"]);
+    assert_eq!(report["debit_total"], "41.520");
+    let book = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/reports/day-book?from=2026-03-01&to=2026-03-31"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(book["debit_total"], book["credit_total"]);
+    assert_eq!(book["debit_total"], "83.300");
+    let journals_before_reverse = posted_count(&migrator, company).await;
+    let reversed = ok(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/receipts/{}/reverse",
+            first["id"].as_str().unwrap()
+        ),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "usd-reverse-one-26",
+                "reversal_date": "2026-03-21",
+                "reason": "Reverse only the first foreign receipt"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(reversed["state"], "reversed");
+    let reversed_again = ok(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/receipts/{}/reverse",
+            first["id"].as_str().unwrap()
+        ),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "usd-reverse-one-26",
+                "reversal_date": "2026-03-21",
+                "reason": "Reverse only the first foreign receipt"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(reversed_again["id"], reversed["id"]);
+    assert_eq!(
+        posted_count(&migrator, company).await,
+        journals_before_reverse + 2
+    );
+    let reopened = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/invoices/{invoice_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(reopened["outstanding"], "15.040");
+    assert_eq!(reopened["currency"]["foreign_outstanding"], "40.00");
+    let second_id = Uuid::parse_str(second["id"].as_str().unwrap()).unwrap();
+    let second_fx: (String, Option<Uuid>) =
+        sqlx::query_as("SELECT state, fx_journal_id FROM customer_receipts WHERE id = $1")
+            .bind(second_id)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
+    assert_eq!(second_fx.0, "posted");
+    let second_fx_reversals: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM journals WHERE reversal_of_journal_id = $1 AND state = 'posted'",
+    )
+    .bind(second_fx.1)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(second_fx_reversals, 0);
+    let one_sided_after_owned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM settlement_one_sided_reversals($1)",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(one_sided_after_owned, 0);
+    let first_net: (String, String) = sqlx::query_as(
+        "SELECT COALESCE(SUM(l.debit), 0)::text, COALESCE(SUM(l.credit), 0)::text
+         FROM journal_lines l
+         JOIN journals j ON j.id = l.journal_id
+         WHERE j.state = 'posted' AND (
+            j.id = (SELECT journal_id FROM customer_receipts WHERE id = $1)
+            OR j.id = (SELECT reversal_journal_id FROM customer_receipts WHERE id = $1)
+            OR j.id = (SELECT fx_journal_id FROM customer_receipts WHERE id = $1)
+            OR j.reversal_of_journal_id = (SELECT fx_journal_id FROM customer_receipts WHERE id = $1)
+         )",
+    )
+    .bind(Uuid::parse_str(first["id"].as_str().unwrap()).unwrap())
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(first_net.0, first_net.1);
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "1000",
+        "25.900",
+        "0.000",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "1200",
+        "15.040",
+        "0.000",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "2100",
+        "0.000",
+        "3.760",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "4000",
+        "0.000",
+        "37.600",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "6900",
+        "0.420",
+        "0.000",
+    )
+    .await;
+    expect_absent(&app, &admin, company, "2026-03-31", "4900").await;
+    let after = trial(&app, &admin, company, "2026-03-31").await;
+    assert_eq!(after["debit_total"], after["credit_total"]);
+    assert_eq!(after["debit_total"], "41.360");
+    let yen = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        &admin,
+        Some(
+            &json!({
+                "organization_id": customer_id,
+                "vertical_id": events,
+                "document_date": "2026-03-02",
+                "secondary_date": "2026-03-31",
+                "description": "Yen supply",
+                "currency_code": "JPY",
+                "accounting_rate": "0.002500",
+                "rate_date": "2026-03-02",
+                "rate_source": "Documented yen quote",
+                "rate_note": "Zero-decimal currency kept as a whole number",
+                "lines": [{
+                    "description": "Yen work",
+                    "quantity": "1.0000",
+                    "unit_price": "1500",
+                    "discount_kind": "percent",
+                    "discount_value": "0",
+                    "tax_code_id": notax["id"],
+                    "revenue_account_id": revenue
+                }]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(yen["currency"]["foreign_total"], "1500");
+    assert_eq!(yen["total"], "3.750");
+    let manual = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/journals"),
+        &admin,
+        Some(
+            &json!({
+                "accounting_date": "2026-03-25",
+                "description": "Manual accrual with no document",
+                "lines": [
+                    {"account_id": cash, "description": "Cash", "debit": "1.000", "credit": "0.000"},
+                    {"account_id": equity, "description": "Equity", "debit": "0.000", "credit": "1.000"}
+                ]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let manual_posted = ok(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/journals/{}/post",
+            manual["id"].as_str().unwrap()
+        ),
+        &admin,
+        Some(
+            &json!({
+                "version": manual["version"],
+                "idempotency_key": "acc01-manual-post"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert!(manual_posted["settlement_document_kind"].is_null());
+    let manual_reversed = ok(
+        &app,
+        "POST",
+        &format!(
+            "/companies/{company}/journals/{}/reverse",
+            manual_posted["id"].as_str().unwrap()
+        ),
+        &admin,
+        Some(
+            &json!({
+                "idempotency_key": "acc01-manual-rev",
+                "accounting_date": "2026-03-25",
+                "reason": "Manual journal remains reversible"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(manual_reversed["reversal_of_journal_id"], manual_posted["id"]);
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'sales.user.admin'")
+        .fetch_one(&migrator)
+        .await
+        .unwrap();
+    let mut privileged = migrator.begin().await.unwrap();
+    sqlx::query("SELECT set_config('zoom.allow_settlement_reversal', '1', true)")
+        .execute(&mut *privileged)
+        .await
+        .unwrap();
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT journal_id FROM reverse_journal($1, $2, $3, 'acc01hist01', '2026-03-22', 'Historical one-sided exchange reversal')",
+    )
+    .bind(company)
+    .bind(second_fx.1.expect("second receipt exchange journal"))
+    .bind(actor)
+    .fetch_one(&mut *privileged)
+    .await
+    .unwrap();
+    privileged.commit().await.unwrap();
+    let listed: (String, bool, bool) = sqlx::query_as(
+        "SELECT document_state, cash_reversed, fx_reversed
+         FROM settlement_one_sided_reversals($1)
+         WHERE document_id = $2",
+    )
+    .bind(company)
+    .bind(second_id)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(listed.0, "posted");
+    assert!(!listed.1);
+    assert!(listed.2);
+    let second_cash_reversals: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM journals
+         WHERE reversal_of_journal_id = (SELECT journal_id FROM customer_receipts WHERE id = $1)
+           AND state = 'posted'",
+    )
+    .bind(second_id)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(second_cash_reversals, 0);
+    let balanced: bool = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(debit), 0) = COALESCE(SUM(credit), 0)
+         FROM journal_lines l JOIN journals j ON j.id = l.journal_id
+         WHERE j.company_id = $1 AND j.state = 'posted'",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert!(balanced);
+}
+
+async fn assert_disposable_database(pool: &PgPool) {
+    let identity: (i32, String, String) = sqlx::query_as(
+        "SELECT inet_server_port(), current_database(), current_setting('cluster_name')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(identity.0, 5433, "refusing database port {}", identity.0);
+    assert_eq!(identity.1, "zoom_accounting_test");
+    assert_eq!(identity.2, "zoom-erp-remediation");
 }
 
 fn test_config() -> Config {

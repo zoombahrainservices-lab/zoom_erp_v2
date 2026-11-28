@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zoom_accounting/operation_recovery.dart';
-import 'package:zoom_accounting/operation_storage.dart';
 import 'package:zoom_accounting/operation_storage_io.dart';
 
 void main() {
@@ -13,7 +12,10 @@ void main() {
         'zoom-operation-recovery',
       );
       addTearDown(() => directory.delete(recursive: true));
-      const scope = RecoveryScope(server: 'http://127.0.0.1:8080', username: 'ada');
+      const scope = RecoveryScope(
+        server: 'http://127.0.0.1:8080',
+        username: 'ada',
+      );
       final store = OperationStore(
         storage: IoOperationStorage(directory: directory),
         scope: scope,

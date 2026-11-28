@@ -116,6 +116,7 @@ async fn lost_sales_create_and_receipt_responses_do_not_duplicate() {
     .await;
     let revenue = account(&app, &admin, company, "4000", "Sales", "income", "revenue").await;
     map_control(&app, &admin, company, "accounts_receivable", &receivable).await;
+    map_control(&app, &admin, company, "default_cash", &cash).await;
     map_control(&app, &admin, company, "opening_balance_equity", &equity).await;
     for (kind, prefix) in [("invoice", "INV"), ("receipt", "RCT")] {
         ok(

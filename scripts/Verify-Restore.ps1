@@ -1,7 +1,21 @@
+param(
+    [Parameter(Position = 0)][string]$Dump,
+    [string]$EnvFile,
+    [string]$Container = 'zoom-accounting-postgres',
+    [string]$SourceDatabase,
+    [string]$VerifyDatabase = 'zoom_accounting_restore_verify',
+    [string]$AttachmentDestination,
+    [string]$AttachmentRoot,
+    [switch]$Disposable
+)
+
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Database-Identity.ps1')
 
 $Root = Split-Path -Parent $PSScriptRoot
-$EnvFile = Join-Path $Root '.env'
+if ([string]::IsNullOrWhiteSpace($EnvFile)) {
+    $EnvFile = Join-Path $Root '.env'
+}
 if (-not (Test-Path -LiteralPath $EnvFile)) {
     throw "Missing $EnvFile. Run .\scripts\Initialize-LocalConfig.ps1 first."
 }
@@ -16,52 +30,82 @@ foreach ($line in Get-Content -LiteralPath $EnvFile) {
 }
 
 $adminUser = $map['POSTGRES_ADMIN_USER']
+if ([string]::IsNullOrWhiteSpace($adminUser)) { $adminUser = $map['POSTGRES_USER'] }
 $adminPassword = $map['POSTGRES_ADMIN_PASSWORD']
-$database = $map['POSTGRES_DB']
+if ([string]::IsNullOrWhiteSpace($adminPassword)) { $adminPassword = $map['POSTGRES_PASSWORD'] }
+$database = $SourceDatabase
+if ([string]::IsNullOrWhiteSpace($database)) { $database = $map['POSTGRES_DB'] }
+if ([string]::IsNullOrWhiteSpace($database)) { $database = $map['DATABASE_NAME'] }
 if ([string]::IsNullOrWhiteSpace($adminUser) -or [string]::IsNullOrWhiteSpace($adminPassword) -or [string]::IsNullOrWhiteSpace($database)) {
     throw 'Database restore settings are incomplete.'
 }
-if ($database -ne 'zoom_accounting') {
-    throw "Refusing to verify because POSTGRES_DB is '$database', not zoom_accounting."
+if (-not $Disposable -and $database -ne 'zoom_accounting') {
+    throw "Refusing to verify because the source database is '$database', not zoom_accounting."
+}
+if ($Disposable -and ($database -eq 'zoom_accounting' -or $database -eq 'zoom_accounting_test')) {
+    throw "Refusing to verify $database on the disposable server."
+}
+if ($VerifyDatabase -eq $database) {
+    throw 'The verification database name collides with the source database.'
 }
 
-$verify = 'zoom_accounting_restore_verify'
-if ($verify -eq $database -or $verify -eq 'zoom_accounting_test') {
-    throw 'The verification database name collides with a working database.'
-}
-
-$dump = $args[0]
-if ([string]::IsNullOrWhiteSpace($dump)) {
+if ([string]::IsNullOrWhiteSpace($Dump)) {
     $latest = Get-ChildItem -LiteralPath (Join-Path $Root 'backups') -Filter '*.dump' |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
     if ($null -eq $latest) { throw 'No backup dump was found.' }
-    $dump = $latest.FullName
+    $Dump = $latest.FullName
 }
-if (-not (Test-Path -LiteralPath $dump)) { throw "Backup not found: $dump" }
-
-$health = docker inspect --format "{{.State.Health.Status}}" zoom-accounting-postgres
-if ($LASTEXITCODE -ne 0 -or $health.Trim() -ne 'healthy') {
-    throw "PostgreSQL is not healthy (status: $health)."
+if ([string]::IsNullOrWhiteSpace($AttachmentDestination)) {
+    $AttachmentDestination = Join-Path $Root 'backups\restore-verify-files'
+}
+if ([string]::IsNullOrWhiteSpace($AttachmentRoot)) {
+    $AttachmentRoot = $map['ATTACHMENT_DIR']
 }
 
-$containerDump = '/tmp/zoom_accounting_restore_verify.dump'
-docker cp $dump "zoom-accounting-postgres:$containerDump"
-if ($LASTEXITCODE -ne 0) { throw 'The backup could not be copied into the container.' }
-
-docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname postgres --no-password --set ON_ERROR_STOP=1 --command "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$verify' AND pid <> pg_backend_pid();"
-if ($LASTEXITCODE -ne 0) { throw 'Could not disconnect the verification database. The business database was not changed.' }
-docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname postgres --no-password --set ON_ERROR_STOP=1 --command "DROP DATABASE IF EXISTS $verify;"
-if ($LASTEXITCODE -ne 0) { throw 'The old verification database could not be dropped. The business database was not changed.' }
-docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname postgres --no-password --set ON_ERROR_STOP=1 --command "CREATE DATABASE $verify;"
-if ($LASTEXITCODE -ne 0) { throw 'The verification database could not be created. The business database was not restored over.' }
-
-docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres pg_restore --username $adminUser --dbname $verify --no-owner --no-password --exit-on-error $containerDump
+& (Join-Path $PSScriptRoot 'Restore-Database.ps1') `
+    -Dump $Dump `
+    -TargetDatabase $VerifyDatabase `
+    -AttachmentDestination $AttachmentDestination `
+    -EnvFile $EnvFile `
+    -Container $Container `
+    -ReplaceDestination `
+    -Disposable:$Disposable
 if ($LASTEXITCODE -ne 0) {
-    throw 'pg_restore into the verification database failed. The business database was not changed.'
+    throw 'Restore into the new database failed.'
+}
+
+$pgConnect = @()
+if ($Disposable -or $Container -eq 'zoom-erp-remediation-pg') {
+    $pgConnect = @('--host', '127.0.0.1', '--port', '5433')
 }
 
 function Read-Counts([string]$dbname) {
+    $extra = @()
+    $membership = docker exec -e "PGPASSWORD=$adminPassword" $Container psql @pgConnect --username $adminUser --dbname $dbname --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'company_memberships';"
+    if ($LASTEXITCODE -ne 0) { throw "Count query failed for $dbname" }
+    if ($membership.Trim() -eq '1') {
+        $extra += "UNION ALL SELECT 'company_memberships', COUNT(*) FROM company_memberships"
+    }
+    $personal = docker exec -e "PGPASSWORD=$adminPassword" $Container psql @pgConnect --username $adminUser --dbname $dbname --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'asset_documents' AND column_name = 'personal';"
+    if ($LASTEXITCODE -ne 0) { throw "Count query failed for $dbname" }
+    if ($personal.Trim() -eq '1') {
+        $extra += "UNION ALL SELECT 'personal_documents', COUNT(*) FROM asset_documents WHERE personal"
+    }
+    $salary = docker exec -e "PGPASSWORD=$adminPassword" $Container psql @pgConnect --username $adminUser --dbname $dbname --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'asset_documents' AND column_name = 'salary_related';"
+    if ($LASTEXITCODE -ne 0) { throw "Count query failed for $dbname" }
+    if ($salary.Trim() -eq '1') {
+        $extra += "UNION ALL SELECT 'salary_documents', COUNT(*) FROM asset_documents WHERE salary_related"
+    }
+    $imports = docker exec -e "PGPASSWORD=$adminPassword" $Container psql @pgConnect --username $adminUser --dbname $dbname --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'import_files';"
+    if ($LASTEXITCODE -ne 0) { throw "Count query failed for $dbname" }
+    if ($imports.Trim() -eq '1') {
+        $extra += "UNION ALL SELECT 'import_files', COUNT(*) FROM import_files"
+    }
+    $extraSql = ''
+    if ($extra.Count -gt 0) {
+        $extraSql = "`n" + ($extra -join "`n")
+    }
     $sql = @"
 SELECT 'companies' AS item, COUNT(*)::bigint AS n FROM companies
 UNION ALL SELECT 'journals', COUNT(*) FROM journals
@@ -87,14 +131,20 @@ UNION ALL SELECT 'attachments', COUNT(*) FROM document_attachments
 UNION ALL SELECT 'posted_debit_fils', COALESCE(SUM(l.debit) * 1000, 0)::bigint
     FROM journal_lines l JOIN journals j ON j.id = l.journal_id WHERE j.state = 'posted'
 UNION ALL SELECT 'posted_credit_fils', COALESCE(SUM(l.credit) * 1000, 0)::bigint
-    FROM journal_lines l JOIN journals j ON j.id = l.journal_id WHERE j.state = 'posted';
+    FROM journal_lines l JOIN journals j ON j.id = l.journal_id WHERE j.state = 'posted'$extraSql;
 "@
-    docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $dbname --no-password --tuples-only --no-align --field-separator '|' --command $sql
+    docker exec -e "PGPASSWORD=$adminPassword" $Container psql @pgConnect --username $adminUser --dbname $dbname --no-password --tuples-only --no-align --field-separator '|' --command $sql
     if ($LASTEXITCODE -ne 0) { throw "Count query failed for $dbname" }
 }
 
+if ($Disposable) {
+    $identity = Assert-ZoomRemediationServer -Container $Container -User $adminUser -Password $adminPassword
+    Write-Output "inet_server_port=$($identity.Port)"
+    Write-Output "cluster_name=$($identity.Cluster)"
+}
+
 $sourceRows = @(Read-Counts $database)
-$restoredRows = @(Read-Counts $verify)
+$restoredRows = @(Read-Counts $VerifyDatabase)
 $sourceMap = @{}
 foreach ($row in $sourceRows) {
     if ([string]::IsNullOrWhiteSpace($row)) { continue }
@@ -102,8 +152,8 @@ foreach ($row in $sourceRows) {
     $sourceMap[$parts[0].Trim()] = $parts[1].Trim()
 }
 $mismatches = @()
-Write-Output "dump=$dump"
-Write-Output "verification_database=$verify"
+Write-Output "dump=$Dump"
+Write-Output "verification_database=$VerifyDatabase"
 foreach ($row in $restoredRows) {
     if ([string]::IsNullOrWhiteSpace($row)) { continue }
     $parts = $row.Split('|')
@@ -113,75 +163,61 @@ foreach ($row in $restoredRows) {
     Write-Output "$item source=$source restored=$restored"
     if ($source -ne $restored) { $mismatches += $item }
 }
-docker exec zoom-accounting-postgres rm -f $containerDump | Out-Null
 if ($mismatches.Count -gt 0) {
     throw ("Restore verification mismatch: " + ($mismatches -join ', '))
 }
-$imbalance = ($restoredRows | Where-Object { $_ -like 'journal_imbalance|*' })
-if ($imbalance -notlike 'journal_imbalance|0') {
+$imbalance = @($restoredRows | Where-Object { $_ -like 'journal_imbalance|*' } | Select-Object -First 1)
+if ($imbalance.Count -lt 1 -or $imbalance[0].Trim() -ne 'journal_imbalance|0') {
     throw "Restored journals are not balanced: $imbalance"
 }
 
-$baseName = [System.IO.Path]::GetFileNameWithoutExtension($dump)
-$manifestPath = Join-Path (Split-Path -Parent $dump) "$baseName.attachments.json"
-$filesCopy = Join-Path (Split-Path -Parent $dump) "$baseName.files"
-$isolated = Join-Path $Root 'backups\restore-verify-files'
-$filesystemCount = docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $verify --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'document_attachments' AND column_name = 'storage_mode';"
-if ($LASTEXITCODE -ne 0) { throw 'Could not inspect restored attachment metadata.' }
-if ($filesystemCount.Trim() -eq '0') {
-    Write-Output 'attachment_files=legacy-bytea-inside-dump'
-} else {
-    $restoredFiles = docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $verify --no-password --tuples-only --no-align --field-separator '|' --command "SELECT id::text, company_id::text, COALESCE(checksum_sha256, ''), byte_size::text, COALESCE(storage_key, '') FROM document_attachments WHERE storage_mode = 'filesystem' ORDER BY id::text;"
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read restored attachment rows.' }
-    $restoredMode = docker exec -e "PGPASSWORD=$adminPassword" zoom-accounting-postgres psql --username $adminUser --dbname $verify --no-password --tuples-only --no-align --command "SELECT COUNT(*) FROM document_attachments WHERE storage_mode = 'database';"
-    if ($LASTEXITCODE -ne 0) { throw 'Could not count restored database-mode attachments.' }
-    Write-Output "database_mode_attachments=$($restoredMode.Trim())"
-    $fileRows = @($restoredFiles | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    if (-not (Test-Path -LiteralPath $manifestPath)) {
-        if ($fileRows.Count -gt 0) {
-            throw "Restored database has $($fileRows.Count) filesystem attachment(s) but $manifestPath is missing."
+$baseName = [System.IO.Path]::GetFileNameWithoutExtension($Dump)
+$manifestPath = Join-Path (Split-Path -Parent $Dump) "$baseName.attachments.json"
+$hashCount = 0
+if (-not [string]::IsNullOrWhiteSpace($AttachmentRoot) -and (Test-Path -LiteralPath $manifestPath)) {
+    Assert-NotLiveAttachmentRoot -Path $AttachmentRoot
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $sourceRoot = [System.IO.Path]::GetFullPath($AttachmentRoot)
+    $restoredRoot = [System.IO.Path]::GetFullPath($AttachmentDestination)
+    $pairs = @()
+    foreach ($entry in @($manifest.files)) {
+        if ($null -eq $entry) { continue }
+        $pairs += [pscustomobject]@{
+            Id = [string]$entry.id
+            Relative = 'files\' + ([string]$entry.storage_key).Replace('/', '\')
+            Checksum = ([string]$entry.checksum_sha256).ToLowerInvariant()
+            Size = [int64]$entry.byte_size
         }
-        Write-Output 'attachment_files=none'
-    } else {
-        if (Test-Path -LiteralPath $isolated) {
-            Remove-Item -LiteralPath $isolated -Recurse -Force
-        }
-        if (Test-Path -LiteralPath $filesCopy) {
-            Copy-Item -LiteralPath $filesCopy -Destination $isolated -Recurse
-        } else {
-            New-Item -ItemType Directory -Force -Path $isolated | Out-Null
-        }
-        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        $expected = @{}
-        foreach ($entry in @($manifest.files)) {
-            $key = [string]$entry.storage_key
-            $target = Join-Path $isolated ("files\" + $key.Replace('/', '\'))
-            if (-not (Test-Path -LiteralPath $target)) {
-                throw "Restored attachment file missing: $($entry.id)"
-            }
-            $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($hash -ne [string]$entry.checksum_sha256 -or (Get-Item -LiteralPath $target).Length -ne [int64]$entry.byte_size) {
-                throw "Restored attachment checksum mismatch: $($entry.id)"
-            }
-            $expected[$key] = "$($entry.checksum_sha256)|$($entry.byte_size)"
-        }
-        foreach ($row in $fileRows) {
-            $parts = $row.Split('|')
-            $key = $parts[4].Trim()
-            $recorded = "$($parts[2].Trim().ToLowerInvariant())|$($parts[3].Trim())"
-            if (-not $expected.ContainsKey($key)) {
-                throw "Restored database attachment has no backup file: $($parts[0].Trim())"
-            }
-            if ($expected[$key] -ne $recorded) {
-                throw "Restored database attachment does not match the manifest: $($parts[0].Trim())"
-            }
-            $expected.Remove($key)
-        }
-        if ($expected.Count -gt 0) {
-            throw ("Backup manifest has files that are not in the restored database: " + ($expected.Keys -join ', '))
-        }
-        Write-Output "attachment_restore_verified=$($fileRows.Count)"
-        Write-Output "attachment_restore_directory=$isolated"
     }
+    if ($manifest.PSObject.Properties.Name -contains 'imports' -and $null -ne $manifest.imports) {
+        foreach ($entry in @($manifest.imports)) {
+            if ($null -eq $entry) { continue }
+            $key = [string]$entry.storage_key
+            if ($key.StartsWith('imports/')) { $key = $key.Substring(8) }
+            $pairs += [pscustomobject]@{
+                Id = [string]$entry.id
+                Relative = 'imports\' + $key.Replace('/', '\')
+                Checksum = ([string]$entry.checksum_sha256).ToLowerInvariant()
+                Size = [int64]$entry.byte_size
+            }
+        }
+    }
+    foreach ($pair in $pairs) {
+        $sourceFile = Join-Path $sourceRoot $pair.Relative
+        $restoredFile = Join-Path $restoredRoot $pair.Relative
+        if (-not (Test-Path -LiteralPath $sourceFile) -or -not (Test-Path -LiteralPath $restoredFile)) {
+            throw "Source and restored bytes are not both present for $($pair.Id)."
+        }
+        $sourceHash = (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        $restoredHash = (Get-FileHash -LiteralPath $restoredFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sourceSize = (Get-Item -LiteralPath $sourceFile).Length
+        $restoredSize = (Get-Item -LiteralPath $restoredFile).Length
+        if ($sourceHash -ne $restoredHash -or $sourceHash -ne $pair.Checksum -or $sourceSize -ne $pair.Size -or $restoredSize -ne $pair.Size) {
+            throw "Restored file does not match the source file: $($pair.Id)"
+        }
+        $hashCount += 1
+    }
+    Write-Output "source_hash_compare=match"
+    Write-Output "source_hash_compare_count=$hashCount"
 }
 Write-Output "restore_verified=yes"

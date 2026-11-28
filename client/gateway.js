@@ -109,15 +109,19 @@ function writeSettings(file, server) {
   fs.renameSync(temporary, file);
 }
 
-function shellStatus(file) {
+function shellStatus(file, fallback) {
   const shell = readSettings(file);
-  if (!shell.configured) {
-    return {
-      configured: false,
-      message: shell.message || 'No accounting server is saved. Localhost is not assumed.',
-    };
+  if (shell.configured) {
+    return { configured: true, server: shell.server, mode: shell.mode };
   }
-  return { configured: true, server: shell.server, mode: shell.mode };
+  const preset = validateServerUrl(fallback);
+  if (preset.ok) {
+    return { configured: true, server: preset.server, mode: preset.mode };
+  }
+  return {
+    configured: false,
+    message: shell.message || 'No accounting server is saved. Localhost is not assumed.',
+  };
 }
 
 function instanceId(file) {
@@ -174,6 +178,7 @@ function listen(options) {
       handle(request, response, {
         webRoot,
         settingsPath,
+        defaultServer: options.defaultServer || '',
         recoveryPath,
         instance,
         cookie,
@@ -330,7 +335,7 @@ async function handle(request, response, context) {
     return;
   }
   if (url.pathname === '/client/settings' && request.method === 'GET') {
-    sendJson(response, 200, shellStatus(context.settingsPath));
+    sendJson(response, 200, shellStatus(context.settingsPath, context.defaultServer));
     return;
   }
   if (url.pathname === '/client/recovery' && request.method === 'GET') {
@@ -398,7 +403,7 @@ async function handle(request, response, context) {
     return;
   }
   if (url.pathname === '/client/reconnect' && request.method === 'POST') {
-    const shell = shellStatus(context.settingsPath);
+    const shell = shellStatus(context.settingsPath, context.defaultServer);
     if (!shell.configured) {
       sendJson(response, 409, { ...shell, reachable: false, message: 'No accounting server is saved.' });
       return;
@@ -423,7 +428,7 @@ async function handle(request, response, context) {
       response.end();
       return;
     }
-    const shell = shellStatus(context.settingsPath);
+    const shell = shellStatus(context.settingsPath, context.defaultServer);
     if (!shell.configured || !shell.server) {
       sendJson(response, 503, {
         error: 'server_not_configured',

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 /// Serves the Flutter web build and forwards the existing API paths to the
@@ -6,8 +8,13 @@ import 'dart:io';
 Future<void> main(List<String> args) async {
   final webRoot = Directory(args.isNotEmpty ? args[0] : 'desktop/build/web');
   final api = Uri.parse(args.length > 1 ? args[1] : 'http://127.0.0.1:8080');
+  final port = args.length > 2 ? int.tryParse(args[2]) ?? 0 : 8090;
   if (api.host != '127.0.0.1' && api.host != 'localhost') {
     stderr.writeln('The preview only forwards to a loopback API.');
+    exit(1);
+  }
+  if (port < 1 || port > 65535) {
+    stderr.writeln('The preview port is not valid.');
     exit(1);
   }
   if (!webRoot.existsSync()) {
@@ -15,55 +22,205 @@ Future<void> main(List<String> args) async {
     exit(1);
   }
   final root = webRoot.absolute.uri.toFilePath();
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 8090);
-  stdout.writeln('Zoom Accounting at http://127.0.0.1:8090');
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+  stdout.writeln('Zoom Accounting at http://127.0.0.1:$port');
   await for (final incoming in server) {
-    try {
-      if (incoming.uri.path == desktopInstallerRoute) {
-        await _installer(incoming);
-      } else if (incoming.uri.path.startsWith('/client/')) {
-        incoming.response.statusCode = HttpStatus.notFound;
-        await incoming.response.close();
-      } else if (_isApi(incoming.uri.path)) {
-        await _proxy(incoming, api);
-      } else {
-        await _file(incoming, root);
-      }
-    } catch (_) {
-      incoming.response.statusCode = HttpStatus.badGateway;
-      if (_isApi(incoming.uri.path)) {
-        _doNotCache(incoming.response);
-      }
-      incoming.response.writeln('The accounting API could not be reached.');
-      await incoming.response.close();
-    }
+    unawaited(_serve(incoming, api, root));
   }
 }
 
-/// `remote` when the request came through Cloudflare or from another computer.
-/// The gateway sets this itself and does not trust a client-supplied value.
+Future<void> _serve(HttpRequest incoming, Uri api, String root) async {
+  try {
+    if (incoming.uri.path == '/downloads.json') {
+      await _downloadIndex(incoming, root);
+    } else if (desktopDownloadName(incoming.uri.path) != null) {
+      await _installer(incoming, desktopDownloadName(incoming.uri.path)!, root);
+    } else if (incoming.uri.path.startsWith('/client/')) {
+      incoming.response.statusCode = HttpStatus.notFound;
+      await incoming.response.close();
+    } else if (_isApi(incoming.uri.path)) {
+      await _proxy(incoming, api);
+    } else {
+      await _file(incoming, root);
+    }
+  } catch (_) {
+    incoming.response.statusCode = HttpStatus.badGateway;
+    if (_isApi(incoming.uri.path)) {
+      _doNotCache(incoming.response);
+    }
+    incoming.response.writeln('The accounting API could not be reached.');
+    await incoming.response.close();
+  }
+}
+
+/// `remote` when the request came through Cloudflare, a forwarding proxy such
+/// as Tailscale, or from another computer. The gateway sets this itself and
+/// does not trust a client-supplied value. A loopback browser with none of
+/// those signals stays local, so a phone cannot look like this computer.
 String zoomAccessHeader({
   required bool loopbackPeer,
   String? cloudflareRay,
   String? cloudflareIp,
+  String? forwardedFor,
+  String? forwarded,
 }) {
   final throughCloudflare =
       (cloudflareRay != null && cloudflareRay.isNotEmpty) ||
       (cloudflareIp != null && cloudflareIp.isNotEmpty);
-  if (throughCloudflare || !loopbackPeer) {
+  final forwardedByProxy =
+      (forwardedFor != null && forwardedFor.trim().isNotEmpty) ||
+      (forwarded != null && forwarded.trim().isNotEmpty);
+  if (throughCloudflare || forwardedByProxy || !loopbackPeer) {
     return 'remote';
   }
   return 'local';
 }
 
-const desktopInstallerName = 'ZoomAccounting-Client-Setup-1.0.0.exe';
+/// Installer file names the login page may offer. An older name stays here so a
+/// file from a previous client build can be detected and refused.
+const desktopDownloadFiles = {
+  'ZoomAccounting-Client-Setup-1.0.3.exe',
+  'ZoomAccounting-Client-Setup-1.0.2.exe',
+  'ZoomAccounting-Client-Setup-1.0.1.exe',
+  'ZoomAccounting-Client-Setup-1.0.0.exe',
+  'ZoomAccounting-1.0.2.apk',
+  'ZoomAccounting-Client-1.0.3-arm64.dmg',
+  'ZoomAccounting-Client-1.0.3-x64.dmg',
+  'ZoomAccounting-Client-1.0.1-arm64.dmg',
+  'ZoomAccounting-Client-1.0.1-x64.dmg',
+  'ZoomAccounting-Client-1.0.3.AppImage',
+  'ZoomAccounting-Client-1.0.3.deb',
+  'ZoomAccounting-Client-1.0.2.tar.gz',
+  'ZoomAccounting-Client-1.0.1.tar.gz',
+};
 
-/// Same-origin download for the Windows desktop client. Only this file.
-const desktopInstallerRoute = '/downloads/$desktopInstallerName';
+/// True when the installer was not packed from the client build the page serves.
+bool installerIsStale({
+  required String? webClientBuild,
+  required String? installerClientBuild,
+}) {
+  final web = webClientBuild?.trim() ?? '';
+  final packed = installerClientBuild?.trim() ?? '';
+  if (web.isEmpty || packed.isEmpty) {
+    return true;
+  }
+  return web != packed;
+}
 
-File? desktopInstallerFile() {
+String? clientBuildFromWebManifest(String text) {
+  final decoded = jsonDecode(text);
+  if (decoded is! Map) {
+    return null;
+  }
+  final value = decoded['client_build'];
+  if (value is! String || value.trim().isEmpty) {
+    return null;
+  }
+  return value.trim();
+}
+
+Map<String, String> installerBuildsFromReleaseManifest(String text) {
+  final decoded = jsonDecode(text);
+  if (decoded is! Map) {
+    return {};
+  }
+  final inherited = decoded['client_build'];
+  final inheritedBuild = inherited is String ? inherited.trim() : '';
+  final files = decoded['files'];
+  if (files is! List) {
+    return {};
+  }
+  final builds = <String, String>{};
+  for (final item in files) {
+    if (item is! Map) {
+      continue;
+    }
+    final name = item['file'];
+    if (name is! String || !desktopDownloadFiles.contains(name)) {
+      continue;
+    }
+    final own = item['client_build'];
+    final build = own is String && own.trim().isNotEmpty
+        ? own.trim()
+        : inheritedBuild;
+    if (build.isEmpty) {
+      continue;
+    }
+    builds[name] = build;
+  }
+  return builds;
+}
+
+String? readWebClientBuild(String root) {
   final file = File(
-    'client${Platform.pathSeparator}dist${Platform.pathSeparator}$desktopInstallerName',
+    '$root${Platform.pathSeparator}build-manifest.json',
+  );
+  if (!file.existsSync()) {
+    return null;
+  }
+  try {
+    return clientBuildFromWebManifest(file.readAsStringSync());
+  } catch (_) {
+    return null;
+  }
+}
+
+Map<String, String> readInstallerBuilds() {
+  final file = File(
+    'client${Platform.pathSeparator}dist${Platform.pathSeparator}release-manifest.json',
+  );
+  if (!file.existsSync()) {
+    return {};
+  }
+  try {
+    return installerBuildsFromReleaseManifest(file.readAsStringSync());
+  } catch (_) {
+    return {};
+  }
+}
+
+/// A download name when [path] is one allowed installer. Anything else is refused.
+String? desktopDownloadName(String path) {
+  const prefix = '/downloads/';
+  if (!path.startsWith(prefix)) {
+    return null;
+  }
+  final name = path.substring(prefix.length);
+  if (!desktopDownloadFiles.contains(name)) {
+    return null;
+  }
+  return name;
+}
+
+String downloadsIndexBody({
+  required Iterable<String> present,
+  required String? webClientBuild,
+  required Map<String, String> installerClientBuilds,
+}) {
+  final files = <String>[];
+  final stale = <String>[];
+  for (final name in desktopDownloadFiles) {
+    if (!present.contains(name)) {
+      continue;
+    }
+    if (installerIsStale(
+      webClientBuild: webClientBuild,
+      installerClientBuild: installerClientBuilds[name],
+    )) {
+      stale.add(name);
+    } else {
+      files.add(name);
+    }
+  }
+  return jsonEncode({'files': files, 'stale': stale});
+}
+
+File? desktopDownloadFile(String name) {
+  if (!desktopDownloadFiles.contains(name)) {
+    return null;
+  }
+  final file = File(
+    'client${Platform.pathSeparator}dist${Platform.pathSeparator}$name',
   );
   if (!file.existsSync()) {
     return null;
@@ -71,13 +228,54 @@ File? desktopInstallerFile() {
   return file.absolute;
 }
 
-Future<void> _installer(HttpRequest request) async {
+Future<void> _downloadIndex(HttpRequest request, String root) async {
   if (request.method != 'GET' && request.method != 'HEAD') {
     request.response.statusCode = HttpStatus.methodNotAllowed;
     await request.response.close();
     return;
   }
-  final file = desktopInstallerFile();
+  final present = [
+    for (final name in desktopDownloadFiles)
+      if (desktopDownloadFile(name) != null) name,
+  ];
+  final body = downloadsIndexBody(
+    present: present,
+    webClientBuild: readWebClientBuild(root),
+    installerClientBuilds: readInstallerBuilds(),
+  );
+  request.response.headers.contentType = ContentType('application', 'json', charset: 'utf-8');
+  request.response.headers.set('Cache-Control', 'private, no-store');
+  request.response.contentLength = utf8.encode(body).length;
+  if (request.method != 'HEAD') {
+    request.response.write(body);
+  }
+  await request.response.close();
+}
+
+Future<void> _installer(HttpRequest request, String name, String root) async {
+  if (request.method != 'GET' && request.method != 'HEAD') {
+    request.response.statusCode = HttpStatus.methodNotAllowed;
+    await request.response.close();
+    return;
+  }
+  if (installerIsStale(
+    webClientBuild: readWebClientBuild(root),
+    installerClientBuild: readInstallerBuilds()[name],
+  )) {
+    request.response.statusCode = HttpStatus.conflict;
+    request.response.headers.contentType = ContentType(
+      'text',
+      'plain',
+      charset: 'utf-8',
+    );
+    request.response.headers.set('Cache-Control', 'private, no-store');
+    request.response.writeln(
+      'This installer is not the client build being served.',
+    );
+    await request.response.close();
+    return;
+  }
+  final file = desktopDownloadFile(name);
   if (file == null) {
     request.response.statusCode = HttpStatus.notFound;
     await request.response.close();
@@ -86,7 +284,7 @@ Future<void> _installer(HttpRequest request) async {
   request.response.headers.contentType = ContentType('application', 'octet-stream');
   request.response.headers.set(
     'Content-Disposition',
-    'attachment; filename="$desktopInstallerName"',
+    'attachment; filename="$name"',
   );
   request.response.headers.set('Cache-Control', 'private, max-age=3600');
   request.response.contentLength = file.lengthSync();
@@ -154,14 +352,15 @@ Future<void> _proxy(HttpRequest incoming, Uri api) async {
       }
     });
     final peer = incoming.connectionInfo?.remoteAddress;
-    outgoing.headers.set(
-      'x-zoom-access',
-      zoomAccessHeader(
-        loopbackPeer: peer != null && peer.isLoopback,
-        cloudflareRay: incoming.headers.value('cf-ray'),
-        cloudflareIp: incoming.headers.value('cf-connecting-ip'),
-      ),
+    final access = zoomAccessHeader(
+      loopbackPeer: peer != null && peer.isLoopback,
+      cloudflareRay: incoming.headers.value('cf-ray'),
+      cloudflareIp: incoming.headers.value('cf-connecting-ip'),
+      forwardedFor: incoming.headers.value('x-forwarded-for'),
+      forwarded: incoming.headers.value('forwarded'),
     );
+    stderr.writeln('gateway-access $access');
+    outgoing.headers.set('x-zoom-access', access);
     await outgoing.addStream(incoming);
     final response = await outgoing.close();
     incoming.response.statusCode = response.statusCode;
@@ -209,6 +408,7 @@ Future<void> _file(HttpRequest request, String root) async {
     return;
   }
   request.response.headers.contentType = ContentType.parse(_type(file.path));
+  _doNotCache(request.response);
   if (request.method == 'HEAD') {
     request.response.contentLength = file.lengthSync();
     await request.response.close();

@@ -1,0 +1,622 @@
+{
+    "client_build":  "1.0.3+3-2baaeb1058-modified-dbca752a0aeb",
+    "files":  [
+                  {
+                      "path":  ".last_build_id",
+                      "sha256":  "92926E839503159AACDC728C8FB4D122569B3A34D4D1497F0C2E899B7F35BD32"
+                  },
+                  {
+                      "path":  "favicon.png",
+                      "sha256":  "7AB2525F4B86B65D3E4C70358A17E5A1AAF6F437F99CBCC046DAD73D59BB9015"
+                  },
+                  {
+                      "path":  "flutter.js",
+                      "sha256":  "2BEB1CE6B159C71540AA66030AF1D7964B6A92377CC78473745E02F97B74EFFE"
+                  },
+                  {
+                      "path":  "flutter_bootstrap.js",
+                      "sha256":  "836C950844AAD57CCD4709C7ED6B7729E918AE988C7BCE918CE2CD47F80DD700"
+                  },
+                  {
+                      "path":  "flutter_service_worker.js",
+                      "sha256":  "7A8C01DAFF409FF1E010E633B1C7DEA5840CA6CDC1AEBBF2FB5782D2BF175201"
+                  },
+                  {
+                      "path":  "index.html",
+                      "sha256":  "E1F6E1A787565088B5C4AC3419EE051E678DAF1E8523E5E78BF95662DDDAB2F9"
+                  },
+                  {
+                      "path":  "main.dart.js",
+                      "sha256":  "D307A6CCB69DE6DE87F74D9A1456A15AB84089EF021154794239B8B0C64BE186"
+                  },
+                  {
+                      "path":  "main.dart.js_1.part.js",
+                      "sha256":  "BE714209D5E920A3AAB29DBF5A81E6E8EBC9909394751240B5F35CC112D91EBB"
+                  },
+                  {
+                      "path":  "main.dart.js_101.part.js",
+                      "sha256":  "FD9108E7080CFAB3FFB8A9BE6E04D10ACEA99206AF33339F6B21DB1FFAA9A35B"
+                  },
+                  {
+                      "path":  "main.dart.js_102.part.js",
+                      "sha256":  "8287F1AA00BCF4B56EB9F920ED9AE4721623B08D58D2A37F11F9F5F0C285204D"
+                  },
+                  {
+                      "path":  "main.dart.js_103.part.js",
+                      "sha256":  "0F3EEF45788D0BABA8E05CB7857F5A0F7B66A0DB274636AAAC91D21C71E12103"
+                  },
+                  {
+                      "path":  "main.dart.js_104.part.js",
+                      "sha256":  "BCCD30D81BE5A143BB3D585840CA5B748C025CA9A121A17D19957AC4838CB1A5"
+                  },
+                  {
+                      "path":  "main.dart.js_105.part.js",
+                      "sha256":  "AB6AE251A20543D185E08D42E120E3998634258A83035002F86574C9ED40A573"
+                  },
+                  {
+                      "path":  "main.dart.js_106.part.js",
+                      "sha256":  "015E5BDA2A9ABAE696C0BD7D95088F0A09B6F99D369346EC9E114BA7AC7455A3"
+                  },
+                  {
+                      "path":  "main.dart.js_107.part.js",
+                      "sha256":  "2E1B07FEE2C2DE24FF757CF67850494AB52648D2BEDF0A3EAD6FFC94895E526D"
+                  },
+                  {
+                      "path":  "main.dart.js_108.part.js",
+                      "sha256":  "07C450F4E16E436729DC80AC2F3599B00892395D971F158375766BA620A7BEB2"
+                  },
+                  {
+                      "path":  "main.dart.js_109.part.js",
+                      "sha256":  "25EF98B0FED592E89FCFAFEF85D901FF4311E075A2890392EFA1E11B804177E3"
+                  },
+                  {
+                      "path":  "main.dart.js_11.part.js",
+                      "sha256":  "E919F7CB54E38F02C2D2F42653E520A67EB22E71BEE66E1C3A6834423BE83642"
+                  },
+                  {
+                      "path":  "main.dart.js_110.part.js",
+                      "sha256":  "90677AD8387076FDAC147AD7839D4E9429B15104AA039D80AD04C360DC5E37DD"
+                  },
+                  {
+                      "path":  "main.dart.js_111.part.js",
+                      "sha256":  "192AC7F205E3A4468861C9316668390CF2F6E7B4270D79663099D9C53D3C8A76"
+                  },
+                  {
+                      "path":  "main.dart.js_112.part.js",
+                      "sha256":  "BA18FF546315B7D2D99208B3F195B3ABA2E7B40A944D3F2FD3D95E213E7EF80C"
+                  },
+                  {
+                      "path":  "main.dart.js_13.part.js",
+                      "sha256":  "020B8E3B7397A4A3A38838125306AA30EFF688EEC0430F8ED693DFB286214C18"
+                  },
+                  {
+                      "path":  "main.dart.js_18.part.js",
+                      "sha256":  "B3448F9E6B373147517365B25A5F59F96A7C8CF691DE0D363C130051D43E000C"
+                  },
+                  {
+                      "path":  "main.dart.js_19.part.js",
+                      "sha256":  "7494CABE90E78D2ABFB52D46E512855A306D34445B760F8E5BD842058C2776FE"
+                  },
+                  {
+                      "path":  "main.dart.js_20.part.js",
+                      "sha256":  "ABA674755D34FBF6BDCAB13F67C0E65E4D96EF701838DAD8B445356E4BC60939"
+                  },
+                  {
+                      "path":  "main.dart.js_23.part.js",
+                      "sha256":  "7A9120666584417DE5B295E10D7C4626016070B45B3437755477CBA4EAF4C9F5"
+                  },
+                  {
+                      "path":  "main.dart.js_24.part.js",
+                      "sha256":  "2CA900349A25EF9A9B2BFEDA501FA23B38953D3FF4B35B32170A9E96A3BB9CBD"
+                  },
+                  {
+                      "path":  "main.dart.js_28.part.js",
+                      "sha256":  "6B5FE8A544CAD9C1D9D66AB25495C67A21529D5AD0140DCFA32F1B98E3F1B077"
+                  },
+                  {
+                      "path":  "main.dart.js_29.part.js",
+                      "sha256":  "C15ED140480E90D874B4D3A3C1B2DEA7A153D294CF7BF6E913DD485C87705BE1"
+                  },
+                  {
+                      "path":  "main.dart.js_32.part.js",
+                      "sha256":  "4478AF15AC605DB9612F5E547C8A04733A777646C70D087431AA74B7142A7535"
+                  },
+                  {
+                      "path":  "main.dart.js_35.part.js",
+                      "sha256":  "9208946535541A3E41BC6E54662DD6DF0ED338B693FA55B483CD1F6F225E1075"
+                  },
+                  {
+                      "path":  "main.dart.js_36.part.js",
+                      "sha256":  "B1651F706A3F44488B9044EF2CB571AFE23C494DBACD90AFAA2108AB0E9E5F6A"
+                  },
+                  {
+                      "path":  "main.dart.js_38.part.js",
+                      "sha256":  "18F65DEEC4B4600BA674494898215627F8060E5DFDEC775908D2990725F9015D"
+                  },
+                  {
+                      "path":  "main.dart.js_40.part.js",
+                      "sha256":  "0C97A32A743B0D8F075EB632993929449B258D40692CBF84BD95CB38EF6FAB5D"
+                  },
+                  {
+                      "path":  "main.dart.js_41.part.js",
+                      "sha256":  "CD899C46D21563CBA67285E1ACDE1F7554D0B3ED5B4399F8F13BC7890195EE12"
+                  },
+                  {
+                      "path":  "main.dart.js_42.part.js",
+                      "sha256":  "837D4CF59B1324A3770FB9FFEE559C064ABE0A7310B9ECAFBD531D34991444B7"
+                  },
+                  {
+                      "path":  "main.dart.js_43.part.js",
+                      "sha256":  "E6E0A39FDC34A5FC3A75FF8CC9A3A35D890E006AFB75A22DA4585970F52C6804"
+                  },
+                  {
+                      "path":  "main.dart.js_45.part.js",
+                      "sha256":  "B415A6DAC40ED4D2EAC05537A592EC2A3BFAD35F375CBFF47C88AE71DA965BDA"
+                  },
+                  {
+                      "path":  "main.dart.js_46.part.js",
+                      "sha256":  "EF3D26D5905FC32AA14B079223C15CDB623C02B17638436F495CC2BE85A00EFF"
+                  },
+                  {
+                      "path":  "main.dart.js_47.part.js",
+                      "sha256":  "EF639F0905DF1A5E470C62403CC83C17FAE431C0C0321030F85854CAC70E226E"
+                  },
+                  {
+                      "path":  "main.dart.js_48.part.js",
+                      "sha256":  "1D10008C832BC89F69718F71BB67C48E05E560A4B8CA3E2E55FFC9F1C51BBE7B"
+                  },
+                  {
+                      "path":  "main.dart.js_49.part.js",
+                      "sha256":  "C1F76C105AC561E653C49EED7A6324B33F8B6B802619E6B295A29B3E73C0883F"
+                  },
+                  {
+                      "path":  "main.dart.js_5.part.js",
+                      "sha256":  "E3C1A2BA09A5577B4E5965D79E606A65801A5290877473FB187B60E4CBCDBF1F"
+                  },
+                  {
+                      "path":  "main.dart.js_50.part.js",
+                      "sha256":  "E5E018635F05F6F3F60665EF93BC53BBC0C969554EBF954F1B83279A983B1563"
+                  },
+                  {
+                      "path":  "main.dart.js_51.part.js",
+                      "sha256":  "757005CB0F815E9F95814F9AABE791CD227D00949F23A311A483C3016EFC5161"
+                  },
+                  {
+                      "path":  "main.dart.js_53.part.js",
+                      "sha256":  "6339E56FFE44302E70039985CDA1D49C7853E9FD78A01FB2DA4DE9D653B18FF1"
+                  },
+                  {
+                      "path":  "main.dart.js_54.part.js",
+                      "sha256":  "7C19A9C1D763C0B39D2F247D4ADF9BC3480C54EC6C8ED86CEB4070214102E9B7"
+                  },
+                  {
+                      "path":  "main.dart.js_55.part.js",
+                      "sha256":  "AFD299DAC99347CE15252BED95850DF8A9E40B092308FD0DB55B9781CB0C5EBA"
+                  },
+                  {
+                      "path":  "main.dart.js_56.part.js",
+                      "sha256":  "C3624E223FCA53FC1C1162ACEE808E58626988FAAB775DE57ECCD379222C673A"
+                  },
+                  {
+                      "path":  "main.dart.js_58.part.js",
+                      "sha256":  "A1F79D431AE293EF595DE40BFEE47F1A29004452D3770283121A27355B417026"
+                  },
+                  {
+                      "path":  "main.dart.js_59.part.js",
+                      "sha256":  "40269070C43A3912B1A9E622C97C073459A83250BE2AF25A45FCD5657AEE56E4"
+                  },
+                  {
+                      "path":  "main.dart.js_6.part.js",
+                      "sha256":  "65843905CF11919BFE5F16428A7FBF20AFD57A02754290C51E8D56760745799A"
+                  },
+                  {
+                      "path":  "main.dart.js_62.part.js",
+                      "sha256":  "40FB1A2D700C9D2ACBF20D34084A2C171759FFF4C2EDA1E92612E43A250CF2EB"
+                  },
+                  {
+                      "path":  "main.dart.js_64.part.js",
+                      "sha256":  "5A3A3E249A2A60A7F09E9D0D99B69D5E45BCA578606CE48B8B8292F0475F3DE5"
+                  },
+                  {
+                      "path":  "main.dart.js_65.part.js",
+                      "sha256":  "29C98A3B15E3642ACC2E3AB18DD9F3515B150307740A2E512D412CCFE1075B5F"
+                  },
+                  {
+                      "path":  "main.dart.js_68.part.js",
+                      "sha256":  "1C0CCCB3FD57495ACEF0190246868CA937A98DFC74DFC9D879370E2CE57707EC"
+                  },
+                  {
+                      "path":  "main.dart.js_69.part.js",
+                      "sha256":  "5A3551E016E0BC2BF50812BCCD4BAB6339F732B617DC40F611390A101140A290"
+                  },
+                  {
+                      "path":  "main.dart.js_7.part.js",
+                      "sha256":  "20EC30DAA36FBD151C2DA14DFED4C09648D4D93C20ED6AD69AA965EE48CA5B9A"
+                  },
+                  {
+                      "path":  "main.dart.js_70.part.js",
+                      "sha256":  "190E3805A34530C4E20ED653136CB79B3A26B777F06B99DEC325130A264F7D0B"
+                  },
+                  {
+                      "path":  "main.dart.js_71.part.js",
+                      "sha256":  "F40EDE1C5D3338C7FFA9C798637E6184DD1E21B30C62FA975F8001AD83F4236F"
+                  },
+                  {
+                      "path":  "main.dart.js_72.part.js",
+                      "sha256":  "757B43299B077F4295D684117E77E45AE01554AA0FE67EF88419E31DF513CAE8"
+                  },
+                  {
+                      "path":  "main.dart.js_73.part.js",
+                      "sha256":  "BCA701FB2B8CF233A7D2D2C474CDA30F243FC89D5EE97A247BFFFAC0CE06BEAB"
+                  },
+                  {
+                      "path":  "main.dart.js_74.part.js",
+                      "sha256":  "3A3D68C01FACF4C377B5F01C0B80BD40E890609C5F5AB04003300FE7588EEE07"
+                  },
+                  {
+                      "path":  "main.dart.js_75.part.js",
+                      "sha256":  "D545DA96EDEA00D5F6344B6734B40B766FDD2E70C8B1941D6B67839D68C68D51"
+                  },
+                  {
+                      "path":  "main.dart.js_76.part.js",
+                      "sha256":  "AE94A65F4F66520855EB4662A69DB1BC8CABC27299B1E33A2B03D4FCFDB87A0B"
+                  },
+                  {
+                      "path":  "main.dart.js_77.part.js",
+                      "sha256":  "3AEDBE3CCFC3B277384FDA0944E497F74D0870B22FAED971DA67A21447B9CB22"
+                  },
+                  {
+                      "path":  "main.dart.js_78.part.js",
+                      "sha256":  "36C7B96433727542C400E9F1FE9357CC56661E6E4F9E4A92B8A540ED7EB6DC0C"
+                  },
+                  {
+                      "path":  "main.dart.js_79.part.js",
+                      "sha256":  "5259215C05B6E41A7EA3827687C9CF2BE9E23A403F3CC55FF82D6CA3B227F904"
+                  },
+                  {
+                      "path":  "main.dart.js_80.part.js",
+                      "sha256":  "ADCEDB50B8D9C9D02660DDA11DA94C5E73FFC998EE3A42063AE854527E0C37C2"
+                  },
+                  {
+                      "path":  "main.dart.js_81.part.js",
+                      "sha256":  "43F3353969036F57A308AF247DEB906BFDA3F3D0A758D854DE5680524DF28C44"
+                  },
+                  {
+                      "path":  "main.dart.js_83.part.js",
+                      "sha256":  "94725BEC1DAE9FC2945C8B8737BCDED06C0194F24DBB5089EA863B48217B1571"
+                  },
+                  {
+                      "path":  "main.dart.js_84.part.js",
+                      "sha256":  "FB32657FFFA869A2AC082E5E5DB8D5799D6EDC77E32CEB89874F821909E2C773"
+                  },
+                  {
+                      "path":  "main.dart.js_85.part.js",
+                      "sha256":  "C6D8A9BCAA2890F99A90234014C8BCD4F9DBD7671E5CCEAD66CC781CE86C7EC2"
+                  },
+                  {
+                      "path":  "main.dart.js_86.part.js",
+                      "sha256":  "20D261BCD621AD7229E9B705FEA9125F805BE5C36613C48B42C8F576D3067B5A"
+                  },
+                  {
+                      "path":  "main.dart.js_87.part.js",
+                      "sha256":  "6CFC639520F03E84BCCFEBDF96D89B9CF5223FC228B65172596F0F1808059C22"
+                  },
+                  {
+                      "path":  "main.dart.js_88.part.js",
+                      "sha256":  "9ECC1A47D59761D0B45C58866EA0C79EFD867D91A30992857D783DE96D751C15"
+                  },
+                  {
+                      "path":  "main.dart.js_89.part.js",
+                      "sha256":  "F7BF43B52296C24995F02906E261B10364C00DB991D37D0D64E30B191810B9DF"
+                  },
+                  {
+                      "path":  "main.dart.js_9.part.js",
+                      "sha256":  "3758DC8B1483E2F5C13CB57C8F581799307087C9993F01F018BF59B31BE56C8F"
+                  },
+                  {
+                      "path":  "main.dart.js_90.part.js",
+                      "sha256":  "7529AFE81B5C3DC7DB4F47B4C7F8731615CC3F89B28A53FAA163CC99EA804733"
+                  },
+                  {
+                      "path":  "main.dart.js_91.part.js",
+                      "sha256":  "8B62C264D07EBEF27F9C37858621BF69BE83AC4D4ED2A16A797CD81287515B4C"
+                  },
+                  {
+                      "path":  "main.dart.js_92.part.js",
+                      "sha256":  "212616513CBD502A30CC1D0F4DB807BA39CF92DFA2A07468809E60C72235E974"
+                  },
+                  {
+                      "path":  "main.dart.js_93.part.js",
+                      "sha256":  "953EBF02F38DDAECCC461E5C29A42E8137D6802C96993C912425B03E3E71BE0D"
+                  },
+                  {
+                      "path":  "main.dart.js_94.part.js",
+                      "sha256":  "4C91777C9DACFC31BF454F9798BF309205DB51E858FF540FFE7300427479C69F"
+                  },
+                  {
+                      "path":  "main.dart.js_95.part.js",
+                      "sha256":  "18B18E8A5047FC35ED9E82786F28F0B87FCD44C5D36E097EF63EFB140320A4BF"
+                  },
+                  {
+                      "path":  "main.dart.js_96.part.js",
+                      "sha256":  "05395C8572A65DD49D3AC9B0A2F439373751673EFB674B4281BEDCE3CBCED6D1"
+                  },
+                  {
+                      "path":  "main.dart.js_97.part.js",
+                      "sha256":  "80B474FE38DF1B767BA04C03455EDDEC77DE4CC49F7C39F3B6CFD1E4790B433C"
+                  },
+                  {
+                      "path":  "main.dart.js_98.part.js",
+                      "sha256":  "E75C2ED412F1DB65010B2408A991C696EB71FDCAAB7A90D18A77DC3D39CAEB03"
+                  },
+                  {
+                      "path":  "main.dart.js_99.part.js",
+                      "sha256":  "14D53E4C09B3AA056B0670DE1EC1F7F335ECDEA7961411B30C0DCC894547F7D8"
+                  },
+                  {
+                      "path":  "manifest.json",
+                      "sha256":  "742FEDF8E90DA29F53057AC628C0DB521C7FDEB065732EB1C5876BEE46CAEE55"
+                  },
+                  {
+                      "path":  "version.json",
+                      "sha256":  "628954E2E8ECFF48AB6F682116F82DD24E4B80A7C96FF797D361DF048858D93A"
+                  },
+                  {
+                      "path":  "zoom_service_worker.js",
+                      "sha256":  "7A8C01DAFF409FF1E010E633B1C7DEA5840CA6CDC1AEBBF2FB5782D2BF175201"
+                  },
+                  {
+                      "path":  "zoom_service_worker.test.js",
+                      "sha256":  "E470A103A66FC804C37B5AB88C5886A3517D5E93E4C123AD0ACCFA9F06BD2FE0"
+                  },
+                  {
+                      "path":  "assets/AssetManifest.bin",
+                      "sha256":  "62C0E075E177267A2CA69D1D70F0D615DE87390D99A00E676429824E788ECF24"
+                  },
+                  {
+                      "path":  "assets/AssetManifest.bin.json",
+                      "sha256":  "442DD541ED31CB23598126311E229BB641F0351C216064A36FCA51B0A5609F3E"
+                  },
+                  {
+                      "path":  "assets/FontManifest.json",
+                      "sha256":  "AA25FB9DCBFFD68CC293CB2599E2361585C8794F8DD6BABAB93E918F4351BA42"
+                  },
+                  {
+                      "path":  "assets/NOTICES",
+                      "sha256":  "2C5DC03E083FE739AD492538D961A0352955EFC74A4D8B862158BB6EBFCBF4D7"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-advertising.svg",
+                      "sha256":  "18D876C145271D9CA125008AA9BB62D313C1A38C93352CFCEB52851ADA92E865"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-consulting.svg",
+                      "sha256":  "101780372E027EECCA7CB40852D982B98BC763FB0A1C7B0008095B4CDF22C59E"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-e-commerce.svg",
+                      "sha256":  "91EC1618DB7333BF39CB07A32AC9A16615098FE8BE4EB3BF3E731513F5139BA6"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-education.svg",
+                      "sha256":  "5F840FFE47889232B8C4D4A7083F99496C2E1A65AB914DA9305B16A4293434D9"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-events.svg",
+                      "sha256":  "AC41D4F4AD65051459F43D0BB722B8467DDC8935F4E538D32E5DE1C66EEC9C8A"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-logistics.svg",
+                      "sha256":  "D66B86E4B45A4F80FBBB39484153EA8543BA145E6CCD19DC9C4361D0F99C6008"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-realty.svg",
+                      "sha256":  "25D4B6401254DAFF99B087E2EE604F2F7610C3DB52663658BB3B34A576ACD2E8"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-services.svg",
+                      "sha256":  "FD6C43A60950B8A81BDD4821B80B692E568357DB97C2BDF80835ABE5D18B6773"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-software.svg",
+                      "sha256":  "0C2AFD00C29D8A262E21B16D4F3DC58CD10A45D7682B7F8E30000FB43ECA5A36"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-sports.svg",
+                      "sha256":  "995F9F757EFFD63C717819599EE537592CD4E54E2A494B588BA2C92248C0795E"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-technology.svg",
+                      "sha256":  "6B3722882BED6A24D00DFAFB9DD6C757140455BCEA5EE041A63ABB786617048B"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-warehousing.svg",
+                      "sha256":  "B26E032CC99D63710532AEE2941C7AA275151C6FB31B78997B26A513040FBC2F"
+                  },
+                  {
+                      "path":  "assets/assets/logos/logo-zoom-group-of-companies.svg",
+                      "sha256":  "5CCB269B20EE9E22665DE4606CA98A735D4BC388201B30058CF2A80FDCA931D2"
+                  },
+                  {
+                      "path":  "assets/assets/stamps/real-estate-advertising.png",
+                      "sha256":  "36F420CDC8EA3FCCB9031765884D44C133343E7A5C50FAB623D5D2107F4BC43B"
+                  },
+                  {
+                      "path":  "assets/assets/stamps/signature.png",
+                      "sha256":  "B7172FA0F3E75BEFE045434EE2F453DA9D2920E50618B7490DFC046F43CB5819"
+                  },
+                  {
+                      "path":  "assets/assets/stamps/solutions.png",
+                      "sha256":  "A3037D66F1D0A226BC99DC0E65DF9077FA54A34F33D302A7BCE45EC6F3A47A34"
+                  },
+                  {
+                      "path":  "assets/assets/stamps/template.png",
+                      "sha256":  "00921E0C4D62917C26E97250F4D2D0047BBDC7667106A38EC33479F92E9D0561"
+                  },
+                  {
+                      "path":  "assets/assets/templates/footer.png",
+                      "sha256":  "80D013C6038DBC9986C8D899319F521B893B9E361938002324C7F5AABFC7D5F0"
+                  },
+                  {
+                      "path":  "assets/assets/templates/letterhead.png",
+                      "sha256":  "B1208E8DA7B6D1F1F215C30DE66ECB82E21F40D793A7FA5C05DC63EF96486561"
+                  },
+                  {
+                      "path":  "assets/assets/templates/tax-invoice.docx",
+                      "sha256":  "9995FD2BD7AFA76CF907571BE32CB463CD30AB6DBA615B394CF8582B9990360D"
+                  },
+                  {
+                      "path":  "assets/fonts/MaterialIcons-Regular.otf",
+                      "sha256":  "9882FC1E4E43599BDE88167D15CF4C7969720AC29F608305D2AC45B7BD7FBCBC"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/lucide.ttf",
+                      "sha256":  "1C7368504190BC51323E76BE81620A21B8FD602701BCBE92AD932CC1F898F57C"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/build_font/LucideVariable-w100.ttf",
+                      "sha256":  "DA2712A5BBD45E70B6833DC693E11EF01CA49F0E8CD55FB01FDA21AC1A7D37BF"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf",
+                      "sha256":  "4BD63B986A7ED9C6EE5FACFCB9707C0D20C5A53D12F817ED8CD3CAD4B77BFEBF"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/build_font/LucideVariable-w300.ttf",
+                      "sha256":  "528E445C720493FD22490EEFE7AA2693250828530AEE990DD8BE7EDA33881745"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/build_font/LucideVariable-w400.ttf",
+                      "sha256":  "EDD52CC6FA23E71AB1E68A87C808CA45A0914013BD7E6244682CC78D7E2DEBF6"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/build_font/LucideVariable-w500.ttf",
+                      "sha256":  "4494AB9F98185102AD7E227DD3B431578E6806F2A6C99830D6003ABFCD45F3F6"
+                  },
+                  {
+                      "path":  "assets/packages/lucide_icons_flutter/assets/build_font/LucideVariable-w600.ttf",
+                      "sha256":  "9B527D1680308A07CE971EB7DB76F9801AB1571DD74BC0DA596F1F7C64665F6B"
+                  },
+                  {
+                      "path":  "assets/packages/material_ui/shaders/ink_sparkle.frag",
+                      "sha256":  "2DCA5AB93D4EC29E963F996F3916320BA60825E9537DFB149A68008C7A16B026"
+                  },
+                  {
+                      "path":  "assets/packages/pdfrx/assets/pdfium.wasm",
+                      "sha256":  "5B2CBB18E9DC361DAE375E971C7E75F7306D39B7749AD4FCED475579E6A549DF"
+                  },
+                  {
+                      "path":  "assets/packages/pdfrx/assets/pdfium_client.js",
+                      "sha256":  "1AC8729C01DD67D03008F410FDA7E2F9928D695C0A81E65EBD65BDF622AE5E65"
+                  },
+                  {
+                      "path":  "assets/packages/pdfrx/assets/pdfium_worker.js",
+                      "sha256":  "658241AFADF942BF51BDCEB869DDCBA0A6A0D23D443FCE3971EB91088AD8E156"
+                  },
+                  {
+                      "path":  "assets/packages/shadcn_ui/fonts/Geist%5Bwght%5D.ttf",
+                      "sha256":  "AB491EB63BCA7372BE9FA9E7CD511B2FE9D4A602BA59C1E978638EA49CF77461"
+                  },
+                  {
+                      "path":  "assets/packages/shadcn_ui/fonts/GeistMono%5Bwght%5D.ttf",
+                      "sha256":  "678FF43C7D3A9B3E971399EA53B3043F98BA51BE5A76F4DD6CDA61E59A96DF05"
+                  },
+                  {
+                      "path":  "assets/shaders/ink_sparkle.frag",
+                      "sha256":  "2DCA5AB93D4EC29E963F996F3916320BA60825E9537DFB149A68008C7A16B026"
+                  },
+                  {
+                      "path":  "assets/shaders/stretch_effect.frag",
+                      "sha256":  "AB412F07A5B9B50B67A885B24DBE16929738AE28630407D6490C924CAF0A3220"
+                  },
+                  {
+                      "path":  "canvaskit/canvaskit.js",
+                      "sha256":  "BB559F6080C7D312AC2A912B4ABEC9F68FF3D3022D4A603C7796B9B31460642B"
+                  },
+                  {
+                      "path":  "canvaskit/canvaskit.js.symbols",
+                      "sha256":  "384F80B392972C83FD4F262527E3D06215A297D33ED59732C726721E9D9311BD"
+                  },
+                  {
+                      "path":  "canvaskit/canvaskit.wasm",
+                      "sha256":  "FBED517A43E82452404446683F00F2E876D835AED84410695759E67B6BB01CD3"
+                  },
+                  {
+                      "path":  "canvaskit/skwasm.js",
+                      "sha256":  "71D7D3E34BF71B52BDBA3B588B103BBA8148BA28DE5754083E01B3398E7A6E1C"
+                  },
+                  {
+                      "path":  "canvaskit/skwasm.js.symbols",
+                      "sha256":  "9137F1A3AE744DEA575043ABFC6E063A047E910E6DAB1EE53E496C975D1C033E"
+                  },
+                  {
+                      "path":  "canvaskit/skwasm.wasm",
+                      "sha256":  "E540FD5E8303B7B68EC2718CB49E9C421F8ADE3075B15E02A7059A62654DF9A1"
+                  },
+                  {
+                      "path":  "canvaskit/skwasm_heavy.js",
+                      "sha256":  "CEC554B46DDCF4C0E63D799E0556D546F42D2C3F69316FB4F67ED776F6104558"
+                  },
+                  {
+                      "path":  "canvaskit/skwasm_heavy.js.symbols",
+                      "sha256":  "B6B79ED497E11D4CD13CC46724F9E289EACC744D2D185E31C72D595CDF62772B"
+                  },
+                  {
+                      "path":  "canvaskit/skwasm_heavy.wasm",
+                      "sha256":  "565F5CC1CCA6AB120F11934B105F01FEC4B58B480C82E0889DCA93AF8E6F8635"
+                  },
+                  {
+                      "path":  "canvaskit/wimp.js",
+                      "sha256":  "8FD8A47480C6EB0A374D159912D0B3FB15661B41F5C113ECDD39C2F01F2BEE46"
+                  },
+                  {
+                      "path":  "canvaskit/wimp.js.symbols",
+                      "sha256":  "B4907EBD33131302A8CD99F7C55F52357BDFDE04F421B605A616BA8764AE1DE4"
+                  },
+                  {
+                      "path":  "canvaskit/wimp.wasm",
+                      "sha256":  "E924EAAFD801D41E017D178F3FD5CF8A417F641FE35C9ED34A4E1D7582283E0C"
+                  },
+                  {
+                      "path":  "canvaskit/chromium/canvaskit.js",
+                      "sha256":  "6018B12BD8ED37E6952EEE72D59C1CF7AD707CCDB74A0A45190010F77EDD9068"
+                  },
+                  {
+                      "path":  "canvaskit/chromium/canvaskit.js.symbols",
+                      "sha256":  "31C86FAC6042DD8B756150832C1D15495D0D07742E2718F75DBDDE5A5A91455E"
+                  },
+                  {
+                      "path":  "canvaskit/chromium/canvaskit.wasm",
+                      "sha256":  "AE8FF1D858140F7B1300CED3FA89FB8C9DCE0A400A0F4F1E11F6DCFB3315FDCF"
+                  },
+                  {
+                      "path":  "canvaskit/webparagraph/canvaskit.js",
+                      "sha256":  "3110E3E4D9B7B5657D336F253AACA8ACCA5777CDE9319FB69AC302D6FF5A8B23"
+                  },
+                  {
+                      "path":  "canvaskit/webparagraph/canvaskit.js.symbols",
+                      "sha256":  "44D6C47919106235CF32252252490CDF798D907EE874BA343AB53DC94BC2A9DC"
+                  },
+                  {
+                      "path":  "canvaskit/webparagraph/canvaskit.wasm",
+                      "sha256":  "0CE1B05082EFDC8529550E8A01F6FF0593972D55525035010E26F5600AA9F254"
+                  },
+                  {
+                      "path":  "icons/Icon-192.png",
+                      "sha256":  "3DCE99077602F70421C1C6B2A240BC9B83D64D86681D45F2154143310C980BE3"
+                  },
+                  {
+                      "path":  "icons/Icon-512.png",
+                      "sha256":  "BACCB205AE45F0B421BE1657259B4943AC40C95094AB877F3BCBE12CD544DCBE"
+                  },
+                  {
+                      "path":  "icons/Icon-maskable-192.png",
+                      "sha256":  "D2C842E22A9F4EC9D996B23373A905C88D9A203B220C5C151885AD621F974B5C"
+                  },
+                  {
+                      "path":  "icons/Icon-maskable-512.png",
+                      "sha256":  "6AEE06CDCAB6B2AEF74B1734C4778F4421D2DA100B0FF9E52B21B55240202929"
+                  }
+              ],
+    "built_at":  "2026-11-23T10:31:55Z"
+}

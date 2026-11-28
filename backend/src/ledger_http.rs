@@ -121,8 +121,24 @@ pub fn routes() -> Router<ApiState> {
             get(list_organizations).post(create_organization),
         )
         .route(
+            "/companies/{company_id}/organization-duplicates",
+            get(organization_duplicates),
+        )
+        .route(
+            "/companies/{company_id}/party-reference-backfill",
+            get(party_reference_backfill),
+        )
+        .route(
+            "/companies/{company_id}/organization-balances",
+            get(organization_balances),
+        )
+        .route(
             "/companies/{company_id}/organizations/{organization_id}",
-            axum::routing::patch(update_organization),
+            get(get_organization).patch(update_organization),
+        )
+        .route(
+            "/companies/{company_id}/organizations/{organization_id}/deactivate",
+            post(deactivate_organization),
         )
         .route(
             "/companies/{company_id}/organizations/{organization_id}/contacts",
@@ -708,8 +724,21 @@ async fn list_organizations(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
     Path(company_id): Path<Uuid>,
+    Query(query): Query<OrganizationQuery>,
 ) -> Result<Json<OrganizationList>, HttpError> {
     authorize(&state, &account, company_id, "read_ledger").await?;
+    let page = company_setup::search_organizations(
+        &state.pool,
+        company_id,
+        company_setup::OrganizationQuery {
+            query: query.q.as_deref(),
+            role: query.role.as_deref(),
+            cursor: query.cursor.as_deref(),
+            limit: query.limit,
+            archived: query.archived.unwrap_or(false),
+        },
+    )
+    .await?;
     let references = numbering::party_references(&state.pool, company_id).await?;
     let mut by_party: std::collections::HashMap<Uuid, Vec<String>> =
         std::collections::HashMap::new();
@@ -717,16 +746,76 @@ async fn list_organizations(
         by_party.entry(organization_id).or_default().push(reference);
     }
     Ok(Json(OrganizationList {
-        organizations: company_setup::organizations(&state.pool, company_id)
-            .await?
+        total: page.total,
+        next_cursor: page.next_cursor,
+        organizations: page
+            .organizations
             .into_iter()
             .map(|organization| {
                 let mut body = OrganizationBody::from(organization);
-                body.references = by_party.remove(&body.id).unwrap_or_default();
+                let organization_id = body.id;
+                attach_party_id(
+                    &mut body,
+                    by_party.remove(&organization_id).unwrap_or_default(),
+                );
                 body
             })
             .collect(),
     }))
+}
+
+async fn get_organization(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<OrganizationBody>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    let mut body = OrganizationBody::from(
+        company_setup::organization(&state.pool, company_id, organization_id).await?,
+    );
+    let references = numbering::party_references(&state.pool, company_id)
+        .await?
+        .into_iter()
+        .filter_map(|(id, reference)| (id == organization_id).then_some(reference))
+        .collect();
+    attach_party_id(&mut body, references);
+    Ok(Json(body))
+}
+
+async fn organization_balances(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<BalanceQuery>,
+) -> Result<Json<crate::party_reconciliation::BalancePage>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let view = View::parse(query.vertical.as_deref())?;
+    let filter = scope.list_filter(view)?;
+    let label = scope.list_scope(view);
+    let ids = parse_ids(&query.ids)?;
+    Ok(Json(
+        crate::party_reconciliation::balance_summaries(
+            &state.pool,
+            company_id,
+            &query.as_of,
+            &ids,
+            &filter,
+            label,
+        )
+        .await?,
+    ))
+}
+
+fn parse_ids(value: &str) -> Result<Vec<Uuid>, HttpError> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| Uuid::parse_str(part).map_err(|_| HttpError::InvalidRequest))
+        .collect()
 }
 
 async fn create_organization(
@@ -734,22 +823,70 @@ async fn create_organization(
     CurrentAccount(account): CurrentAccount,
     Path(company_id): Path<Uuid>,
     body: Result<Json<OrganizationInputBody>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<OrganizationBody>, HttpError> {
-    authorize(&state, &account, company_id, "write_journals").await?;
+) -> Result<axum::response::Response, HttpError> {
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
-    let (organization, reference) = company_setup::create_organization(
+    match company_setup::create_organization(
         &state.pool,
         company_id,
         account.id,
         &account.token_hash,
+        &scope,
         body.as_input(),
     )
-    .await?;
-    let mut response = OrganizationBody::from(organization);
-    if let Some(reference) = reference {
-        response.references = vec![reference];
+    .await?
+    {
+        company_setup::CreateParty::Created {
+            organization,
+            party_id,
+            notice,
+        } => {
+            let mut response = OrganizationBody::from(*organization);
+            attach_party_id(&mut response, vec![party_id]);
+            response.ownership_notice = notice;
+            Ok(Json(response).into_response())
+        }
+        company_setup::CreateParty::Matches(matches) => Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "party_matches",
+                "message": "A similar party already exists. Use that party, or confirm this is a different party.",
+                "matches": matches,
+            })),
+        )
+            .into_response()),
+        company_setup::CreateParty::Blocked(blocked) => Ok(blocked_party(blocked)),
     }
-    Ok(Json(response))
+}
+
+async fn organization_duplicates(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    let duplicates = company_setup::party_duplicates(&state.pool, company_id).await?;
+    Ok(Json(serde_json::json!({ "duplicates": duplicates })))
+}
+
+async fn party_reference_backfill(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<company_setup::PartyReferencePreview>, HttpError> {
+    authorize(&state, &account, company_id, "manage_accounting").await?;
+    Ok(Json(
+        company_setup::party_reference_preview(&state.pool, company_id).await?,
+    ))
+}
+
+fn attach_party_id(body: &mut OrganizationBody, mut references: Vec<String>) {
+    let party_id = references
+        .drain(..)
+        .next()
+        .filter(|value| !value.is_empty());
+    body.party_id.clone_from(&party_id);
+    body.references = party_id.into_iter().collect();
 }
 
 async fn update_organization(
@@ -757,20 +894,68 @@ async fn update_organization(
     CurrentAccount(account): CurrentAccount,
     Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
     body: Result<Json<OrganizationUpdate>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<OrganizationBody>, HttpError> {
-    authorize(&state, &account, company_id, "manage_accounting").await?;
+) -> Result<axum::response::Response, HttpError> {
+    let scope = authorize(&state, &account, company_id, "manage_accounting").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
-    Ok(Json(OrganizationBody::from(
-        company_setup::update_organization(
+    let updated = match company_setup::update_organization(
+        &state.pool,
+        company_id,
+        &scope,
+        account.id,
+        organization_id,
+        body.party.as_input(),
+        body.active,
+    )
+    .await
+    {
+        Ok(organization) => organization,
+        Err(company_setup::PartyWriteError::Ledger(error)) => return Err(error.into()),
+        Err(company_setup::PartyWriteError::Blocked(blocked)) => return Ok(blocked_party(blocked)),
+    };
+    let mut response = OrganizationBody::from(updated);
+    let references = numbering::party_references(&state.pool, company_id)
+        .await?
+        .into_iter()
+        .filter_map(|(id, reference)| (id == organization_id).then_some(reference))
+        .collect();
+    attach_party_id(&mut response, references);
+    Ok(Json(response).into_response())
+}
+
+fn blocked_party(blocked: crate::contacts::OwnershipBlock) -> axum::response::Response {
+    let status = StatusCode::from_u16(blocked.http_status).unwrap_or(StatusCode::CONFLICT);
+    let mut body = serde_json::json!({
+        "error": blocked.code,
+        "message": blocked.message,
+    });
+    if let Some(id) = blocked.organization_id {
+        body["organization_id"] = serde_json::json!(id);
+    }
+    (status, Json(body)).into_response()
+}
+
+async fn deactivate_organization(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, organization_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<OrganizationBody>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let mut response = OrganizationBody::from(
+        company_setup::deactivate_organization(
             &state.pool,
             company_id,
             account.id,
             organization_id,
-            body.party.as_input(),
-            body.active,
         )
         .await?,
-    )))
+    );
+    let references = numbering::party_references(&state.pool, company_id)
+        .await?
+        .into_iter()
+        .filter_map(|(id, reference)| (id == organization_id).then_some(reference))
+        .collect();
+    attach_party_id(&mut response, references);
+    Ok(Json(response))
 }
 
 async fn list_contacts(
@@ -1143,6 +1328,8 @@ struct AccountBody {
     reporting_category: String,
     active: bool,
     is_cash_equivalent: bool,
+    #[serde(default)]
+    archived: bool,
 }
 
 impl From<ledger::Account> for AccountBody {
@@ -1155,6 +1342,7 @@ impl From<ledger::Account> for AccountBody {
             reporting_category: account.reporting_category,
             active: account.active,
             is_cash_equivalent: account.cash_equivalent,
+            archived: account.archived,
         }
     }
 }
@@ -1555,6 +1743,10 @@ struct JournalBody {
     reversal_reason: Option<String>,
     debit_total: String,
     credit_total: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settlement_document_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settlement_document_id: Option<Uuid>,
     lines: Vec<LineBody>,
 }
 
@@ -1589,6 +1781,8 @@ impl From<ledger::Journal> for JournalBody {
             reversal_reason: journal.reversal_reason,
             debit_total: journal.debit_total,
             credit_total: journal.credit_total,
+            settlement_document_kind: journal.settlement_document_kind,
+            settlement_document_id: journal.settlement_document_id,
             lines: journal
                 .lines
                 .into_iter()
@@ -1724,9 +1918,52 @@ struct OpeningInput {
     idempotency_key: String,
 }
 
+#[derive(Deserialize)]
+struct OrganizationQuery {
+    q: Option<String>,
+    role: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+    archived: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct BalanceQuery {
+    as_of: String,
+    #[serde(default)]
+    ids: String,
+    vertical: Option<String>,
+}
+
 #[derive(Serialize)]
 struct OrganizationList {
     organizations: Vec<OrganizationBody>,
+    total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AddressBody {
+    building: String,
+    street: String,
+    block: String,
+    city: String,
+    country: String,
+    postal_code: String,
+}
+
+impl From<company_setup::PartyAddress> for AddressBody {
+    fn from(address: company_setup::PartyAddress) -> Self {
+        Self {
+            building: address.building,
+            street: address.street,
+            block: address.block,
+            city: address.city,
+            country: address.country,
+            postal_code: address.postal_code,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -1736,12 +1973,27 @@ struct OrganizationBody {
     is_customer: bool,
     is_supplier: bool,
     billing_address: String,
+    billing: AddressBody,
+    shipping_same_as_billing: bool,
+    shipping: AddressBody,
     tax_identifier: String,
     phone: String,
     email: String,
+    #[serde(default)]
+    website: String,
+    #[serde(default)]
+    social_media: String,
     active: bool,
+    #[serde(default)]
+    archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit_limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    party_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     references: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ownership_notice: Option<String>,
 }
 
 impl From<company_setup::Organization> for OrganizationBody {
@@ -1752,11 +2004,49 @@ impl From<company_setup::Organization> for OrganizationBody {
             is_customer: organization.is_customer,
             is_supplier: organization.is_supplier,
             billing_address: organization.billing_address,
+            billing: AddressBody::from(organization.billing),
+            shipping_same_as_billing: organization.shipping_same_as_billing,
+            shipping: AddressBody::from(organization.shipping),
             tax_identifier: organization.tax_identifier,
             phone: organization.phone,
             email: organization.email,
+            website: organization.website,
+            social_media: organization.social_media,
             active: organization.active,
+            archived: organization.archived,
+            credit_limit: organization.credit_limit,
+            party_id: None,
             references: Vec::new(),
+            ownership_notice: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AddressInput {
+    #[serde(default)]
+    building: String,
+    #[serde(default)]
+    street: String,
+    #[serde(default)]
+    block: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    postal_code: String,
+}
+
+impl AddressInput {
+    fn draft(&self) -> company_setup::AddressDraft {
+        company_setup::AddressDraft {
+            building: self.building.clone(),
+            street: self.street.clone(),
+            block: self.block.clone(),
+            city: self.city.clone(),
+            country: self.country.clone(),
+            postal_code: self.postal_code.clone(),
         }
     }
 }
@@ -1766,16 +2056,39 @@ struct OrganizationInputBody {
     name: String,
     is_customer: bool,
     is_supplier: bool,
+    #[serde(default)]
     billing_address: String,
+    #[serde(default)]
+    billing: Option<AddressInput>,
+    #[serde(default)]
+    shipping_same_as_billing: Option<bool>,
+    #[serde(default)]
+    shipping: Option<AddressInput>,
     tax_identifier: String,
     phone: String,
     email: String,
+    #[serde(default)]
+    website: String,
+    #[serde(default)]
+    social_media: String,
+    #[serde(default)]
+    credit_limit: Option<String>,
     #[serde(default)]
     vertical_id: Option<Uuid>,
     #[serde(default)]
     group_context: bool,
     #[serde(default)]
     vertical_code: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    duplicate_confirmed: bool,
+    #[serde(default)]
+    owning_registration_id: Option<Uuid>,
+    #[serde(default)]
+    source_system: String,
+    #[serde(default)]
+    external_id: String,
 }
 
 impl OrganizationInputBody {
@@ -1785,12 +2098,23 @@ impl OrganizationInputBody {
             is_customer: self.is_customer,
             is_supplier: self.is_supplier,
             billing_address: &self.billing_address,
+            billing: self.billing.as_ref().map(AddressInput::draft),
+            shipping_same_as_billing: self.shipping_same_as_billing,
+            shipping: self.shipping.as_ref().map(AddressInput::draft),
             tax_identifier: &self.tax_identifier,
             phone: &self.phone,
             email: &self.email,
+            website: &self.website,
+            social_media: &self.social_media,
+            credit_limit: self.credit_limit.as_deref(),
             vertical_id: self.vertical_id,
             group_context: self.group_context,
             vertical_code: self.vertical_code.clone(),
+            idempotency_key: self.idempotency_key.as_deref(),
+            duplicate_confirmed: self.duplicate_confirmed,
+            owning_registration_id: self.owning_registration_id,
+            source_system: &self.source_system,
+            external_id: &self.external_id,
         }
     }
 }

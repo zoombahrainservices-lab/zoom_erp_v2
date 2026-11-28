@@ -1,0 +1,2 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,document_total,project_allocation_amount,project_code,expected_document_id,notes
+supplier_bill,ADW-2026-118,ZGC-EVN-BIL-2026-000002,2026-11-13,BHD,AdWorks Media,MIT,500.000,200.000,MIT-001,9ae03b59-b307-4141-999a-339358ee0767,Match the 500.000 bill. Propose a 200.000 share (40 percent of the one line). Do not allocate 500.000. The bill is already fully attributed to MIT-001 through its header job, so this proposal changes an existing share and is Needs review.

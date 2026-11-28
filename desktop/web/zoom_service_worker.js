@@ -3,7 +3,7 @@
    It does not reload an open page. */
 'use strict';
 
-const CACHE = 'zoom-accounting-public-v1';
+const CACHE = 'zoom-accounting-public-v3';
 const STATIC = /\.(?:js|wasm|png|css|svg|woff2)$/;
 const PRIVATE = /^\/(?:companies|login|logout|session|admin|health|db-health|diagnostics|client|setup)(?:\/|$)/;
 

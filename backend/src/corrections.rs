@@ -127,6 +127,32 @@ pub async fn post_customer(
     description: &str,
     lines: &[LineInput],
 ) -> Result<Correction, LedgerError> {
+    let series = match kind {
+        "credit" => "CRN",
+        "charge" => "DBN",
+        _ => "",
+    };
+    if !series.is_empty() {
+        if let Some((vertical_id, group_numbering)) = sqlx::query_as::<_, (Option<Uuid>, bool)>(
+            "SELECT vertical_id, group_numbering FROM sales_invoices WHERE id = $1 AND company_id = $2",
+        )
+        .bind(invoice_id)
+        .bind(company_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ledger::database)?
+        {
+            crate::numbering::ensure_series_if_absent(
+                pool,
+                company_id,
+                actor,
+                vertical_id,
+                group_numbering,
+                &[series, "JNL"],
+            )
+            .await?;
+        }
+    }
     let id = post_side(
         pool,
         "SELECT correction_id FROM post_customer_correction_as_session($1, $2, $3, $4, $5, $6::date, $7, $8, $9::jsonb)",
@@ -141,6 +167,17 @@ pub async fn post_customer(
         lines,
     )
     .await?;
+    if kind == "credit" {
+        crate::fx::stamp_credit(
+            pool,
+            company_id,
+            id,
+            "sales_invoice",
+            invoice_id,
+            "customer_credit",
+        )
+        .await?;
+    }
     customer(pool, company_id, id).await
 }
 
@@ -171,6 +208,17 @@ pub async fn post_supplier(
         lines,
     )
     .await?;
+    if kind == "credit" {
+        crate::fx::stamp_credit(
+            pool,
+            company_id,
+            id,
+            "supplier_bill",
+            bill_id,
+            "supplier_credit",
+        )
+        .await?;
+    }
     supplier(pool, company_id, id).await
 }
 

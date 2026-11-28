@@ -1,0 +1,3 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,document_total,project_allocation_amount,project_code,notes
+supplier_bill,LENS-4471,,2026-11-11,BHD,Lens Studio,MIT,300.000,300.000,MIT-001,This reference exists on the Lens Studio bill only.
+supplier_bill,LENS-4471,,2026-11-11,BHD,AdWorks Media,MIT,300.000,300.000,MIT-001,Same reference, different payee. Must not use the Lens Studio bill.

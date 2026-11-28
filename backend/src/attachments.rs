@@ -60,6 +60,9 @@ pub trait AttachmentStore: Send + Sync {
     fn open_final(&self, company_id: Uuid, id: Uuid) -> Result<File, StoreError>;
     fn sweep_staging(&self, max_age: Duration) -> usize;
     fn final_exists(&self, company_id: Uuid, id: Uuid) -> bool;
+    fn save_import(&self, company_id: Uuid, id: Uuid, bytes: &[u8]) -> Result<(), StoreError>;
+    fn read_import(&self, company_id: Uuid, id: Uuid) -> Result<Vec<u8>, StoreError>;
+    fn remove_import(&self, company_id: Uuid, id: Uuid) -> Result<(), StoreError>;
 }
 
 #[derive(Debug)]
@@ -74,6 +77,7 @@ impl LocalAttachmentStore {
         }
         fs::create_dir_all(directory.join("files")).map_err(StoreError::Io)?;
         fs::create_dir_all(directory.join("staging")).map_err(StoreError::Io)?;
+        fs::create_dir_all(directory.join("imports")).map_err(StoreError::Io)?;
         let root = directory.canonicalize().map_err(StoreError::Io)?;
         Ok(Self { root })
     }
@@ -91,6 +95,15 @@ impl LocalAttachmentStore {
             .join(company_id.to_string())
             .join(id.to_string());
         Ok(path)
+    }
+
+    fn import_path(&self, company_id: Uuid, id: Uuid) -> Result<PathBuf, StoreError> {
+        let company = company_id.to_string();
+        let name = id.to_string();
+        if company.contains(['/', '\\']) || name.contains(['/', '\\']) {
+            return Err(StoreError::InvalidName);
+        }
+        Ok(self.root.join("imports").join(company).join(name))
     }
 
     fn ensure_inside(&self, path: &Path) -> Result<(), StoreError> {
@@ -208,6 +221,42 @@ impl AttachmentStore for LocalAttachmentStore {
             .ok()
             .is_some_and(|path| path.is_file())
     }
+
+    fn save_import(&self, company_id: Uuid, id: Uuid, bytes: &[u8]) -> Result<(), StoreError> {
+        let path = self.import_path(company_id, id)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(StoreError::Io)?;
+        }
+        if path.exists() {
+            return Err(StoreError::Exists);
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(StoreError::Io)?;
+        file.write_all(bytes).map_err(StoreError::Io)?;
+        file.sync_all().map_err(StoreError::Io)?;
+        self.ensure_inside(&path)
+    }
+
+    fn read_import(&self, company_id: Uuid, id: Uuid) -> Result<Vec<u8>, StoreError> {
+        let path = self.import_path(company_id, id)?;
+        if !path.is_file() {
+            return Err(StoreError::Missing);
+        }
+        self.ensure_inside(&path)?;
+        fs::read(path).map_err(StoreError::Io)
+    }
+
+    fn remove_import(&self, company_id: Uuid, id: Uuid) -> Result<(), StoreError> {
+        let path = self.import_path(company_id, id)?;
+        if !path.exists() {
+            return Ok(());
+        }
+        self.ensure_inside(&path)?;
+        fs::remove_file(path).map_err(StoreError::Io)
+    }
 }
 
 pub fn parse_storage_key(key: &str) -> Result<(Uuid, Uuid), StoreError> {
@@ -254,6 +303,9 @@ pub fn source_kind(route: &str) -> Result<&'static str, LedgerError> {
         "supplier-payments" => Ok("supplier_payment"),
         "bank-transfers" => Ok("bank_transfer"),
         "cheques" => Ok("cheque"),
+        "assets" => Ok("asset"),
+        "asset-documents" => Ok("asset_document"),
+        "asset-maintenance" => Ok("asset_maintenance"),
         _ => Err(LedgerError::NotFound),
     }
 }
@@ -370,7 +422,7 @@ impl From<AttachmentRow> for Attachment {
     }
 }
 
-struct CheckedFile {
+pub(crate) struct CheckedFile {
     file_name: String,
     content_type: &'static str,
     checksum: String,
@@ -510,6 +562,40 @@ async fn finish_staged_inner(
     let description = clean_note(description)?;
     let category = canonical_category(kind, category)?;
     let checked = check_staged(files, id, max_bytes, file_name, declared_type)?;
+    if kind == "asset" && claims_vehicle_licence(description.as_deref()) {
+        let path = files.staged_path(id).map_err(store_error)?;
+        let bytes = read_limited(&path, max_bytes)?;
+        require_vehicle_licence(checked.content_type, &bytes)?;
+    }
+    if kind == "asset" && claims_vehicle_insurance(description.as_deref()) {
+        let path = files.staged_path(id).map_err(store_error)?;
+        let bytes = read_limited(&path, max_bytes)?;
+        require_vehicle_document(
+            checked.content_type,
+            &bytes,
+            "vehicle_insurance",
+            "Use a PDF or a photo of the motor insurance certificate. A CV, spreadsheet, or program is not stored.",
+            "The motor insurance certificate could not be read. A file without the policy number and expiry is not stored.",
+            "This file is not a motor insurance certificate. It was not stored.",
+        )?;
+    }
+    if kind == "asset" && claims_vehicle_inspection(description.as_deref()) {
+        let path = files.staged_path(id).map_err(store_error)?;
+        let bytes = read_limited(&path, max_bytes)?;
+        require_vehicle_document(
+            checked.content_type,
+            &bytes,
+            "vehicle_inspection",
+            "Use a PDF or a photo of the inspection certificate. A CV, spreadsheet, or program is not stored.",
+            "The inspection certificate could not be read. A file without the inspection date or certificate number is not stored.",
+            "This file is not an inspection certificate. It was not stored.",
+        )?;
+    }
+    if kind == "asset" && claims_vehicle_maintenance(description.as_deref()) {
+        let path = files.staged_path(id).map_err(store_error)?;
+        let bytes = read_limited(&path, max_bytes)?;
+        require_vehicle_maintenance(checked.content_type, &bytes)?;
+    }
     if let Some(existing) =
         find_duplicate(pool, company_id, kind, source_id, &checked.checksum).await?
     {
@@ -562,6 +648,148 @@ async fn finish_staged_inner(
     }
 }
 
+fn claims_vehicle_licence(description: Option<&str>) -> bool {
+    matches!(
+        description
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "registration" | "vehicle licence" | "vehicle license"
+    )
+}
+
+fn claims_vehicle_insurance(description: Option<&str>) -> bool {
+    matches!(
+        description
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "insurance" | "motor insurance" | "vehicle insurance"
+    )
+}
+
+fn claims_vehicle_inspection(description: Option<&str>) -> bool {
+    matches!(
+        description
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "inspection" | "vehicle inspection" | "test certificate"
+    )
+}
+
+fn claims_vehicle_maintenance(description: Option<&str>) -> bool {
+    matches!(
+        description
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "maintenance" | "garage invoice" | "repair invoice"
+    )
+}
+
+fn require_vehicle_licence(content_type: &str, bytes: &[u8]) -> Result<(), LedgerError> {
+    require_vehicle_document(
+        content_type,
+        bytes,
+        "vehicle_registration",
+        "Use a PDF or a photo of the vehicle licence. A CV, spreadsheet, or program is not stored.",
+        "The vehicle licence could not be read. A file without the printed plate and chassis is not stored.",
+        "This file is not a vehicle licence. It was not stored.",
+    )
+}
+
+fn require_vehicle_document(
+    content_type: &str,
+    bytes: &[u8],
+    expected_kind: &str,
+    type_message: &'static str,
+    read_message: &'static str,
+    reject_message: &'static str,
+) -> Result<(), LedgerError> {
+    if !matches!(content_type, "application/pdf" | "image/jpeg" | "image/png") {
+        return Err(LedgerError::Validation("vehicle_licence", type_message));
+    }
+    let pages = crate::import_parse::document_pages(bytes, content_type)
+        .map_err(|_| LedgerError::Validation("vehicle_licence", read_message))?;
+    let typed = pages
+        .into_iter()
+        .map(|(number, text)| crate::document_read::Page { number, text })
+        .collect::<Vec<_>>();
+    let review = crate::vehicle_batch::review_vehicle_files(
+        &[crate::vehicle_batch::BatchFile {
+            name: "upload".to_owned(),
+            pages: typed,
+            ocr: content_type.starts_with("image/"),
+        }],
+        &crate::vehicle_batch::ModelAssist {
+            state: "unavailable",
+            model: String::new(),
+            json: None,
+            document: "not_needed",
+        },
+    );
+    let accepted = review["documents"].as_array().is_some_and(|documents| {
+        documents.iter().any(|document| {
+            document["kind"] == expected_kind
+                && document["accepted"] == true
+                && document["role"] == "contribute"
+        })
+    });
+    if !accepted {
+        return Err(LedgerError::Validation("vehicle_licence", reject_message));
+    }
+    Ok(())
+}
+
+fn require_vehicle_maintenance(content_type: &str, bytes: &[u8]) -> Result<(), LedgerError> {
+    if !matches!(content_type, "application/pdf" | "image/jpeg" | "image/png") {
+        return Err(LedgerError::Validation(
+            "vehicle_licence",
+            "Use a PDF or a photo of the repair invoice. A CV, spreadsheet, or program is not stored.",
+        ));
+    }
+    let pages = crate::import_parse::document_pages(bytes, content_type).map_err(|_| {
+        LedgerError::Validation(
+            "vehicle_licence",
+            "The repair invoice could not be read. It was not stored.",
+        )
+    })?;
+    let typed = pages
+        .into_iter()
+        .map(|(number, text)| crate::document_read::Page { number, text })
+        .collect::<Vec<_>>();
+    let review = crate::vehicle_batch::review_vehicle_files(
+        &[crate::vehicle_batch::BatchFile {
+            name: "upload".to_owned(),
+            pages: typed,
+            ocr: content_type.starts_with("image/"),
+        }],
+        &crate::vehicle_batch::ModelAssist {
+            state: "unavailable",
+            model: String::new(),
+            json: None,
+            document: "not_needed",
+        },
+    );
+    let accepted = review["documents"].as_array().is_some_and(|documents| {
+        documents
+            .iter()
+            .any(|document| document["role"] == "maintenance" && document["accepted"] == true)
+    });
+    if !accepted {
+        return Err(LedgerError::Validation(
+            "vehicle_licence",
+            "This file is not a repair invoice for a vehicle. It was not stored.",
+        ));
+    }
+    Ok(())
+}
+
 fn check_staged(
     files: &dyn AttachmentStore,
     id: Uuid,
@@ -574,7 +802,7 @@ fn check_staged(
     inspect_bytes(file_name, declared_type, &bytes)
 }
 
-fn inspect_bytes(
+pub(crate) fn inspect_bytes(
     file_name: &str,
     declared_type: &str,
     bytes: &[u8],
@@ -587,7 +815,7 @@ fn inspect_bytes(
     if !magic_matches(content_type, bytes) || !parsed(content_type, bytes) {
         return Err(LedgerError::Validation(
             "attachment_content",
-            "The file is empty, malformed, or not a PDF, JPEG, or PNG.",
+            "The file is empty, damaged, or a program. A program is not stored.",
         ));
     }
     let mut hasher = Sha256::new();
@@ -819,8 +1047,14 @@ pub async fn record_payment(
                 .map(|(invoice_id, amount)| AllocationInput {
                     invoice_id: *invoice_id,
                     amount: amount.clone(),
+                    foreign_amount: None,
                 })
                 .collect(),
+            settlement_rate: None,
+            settlement_rate_date: None,
+            settlement_rate_source: None,
+            settlement_rate_note: None,
+            bank_fee: None,
         },
     )
     .await?;
@@ -1189,6 +1423,18 @@ async fn visible_parent(
         "cheque" => {
             "SELECT NULL::uuid, false, organization_id, 'posted' FROM cheques WHERE id = $1 AND company_id = $2"
         }
+        "asset" => {
+            "SELECT vertical_id, false, NULL::uuid, 'posted' FROM assets WHERE id = $1 AND company_id = $2"
+        }
+        "asset_document" => {
+            "SELECT vertical_id, false, NULL::uuid, 'posted' FROM asset_documents WHERE id = $1 AND company_id = $2"
+        }
+        "asset_maintenance" => {
+            "SELECT a.vertical_id, false, NULL::uuid, 'posted'
+             FROM asset_maintenance m
+             JOIN assets a ON a.id = m.asset_id
+             WHERE m.id = $1 AND m.company_id = $2"
+        }
         _ => return Err(LedgerError::NotFound),
     };
     let row = sqlx::query_as::<_, (Option<Uuid>, bool, Option<Uuid>, String)>(sql)
@@ -1433,15 +1679,23 @@ fn agreed_type(file_name: &str, declared_type: &str) -> Result<&'static str, Led
         .map(|(_, extension)| extension.to_ascii_lowercase())
         .unwrap_or_default();
     let declared = declared_type.trim().to_ascii_lowercase();
-    match (extension.as_str(), declared.as_str()) {
-        ("pdf", "application/pdf") => Ok("application/pdf"),
-        ("jpg" | "jpeg", "image/jpeg") => Ok("image/jpeg"),
-        ("png", "image/png") => Ok("image/png"),
-        _ => Err(LedgerError::Validation(
+    let expected = match extension.as_str() {
+        "pdf" => "application/pdf",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "csv" => "text/csv",
+        "txt" => "text/plain",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/octet-stream",
+    };
+    if declared != expected {
+        return Err(LedgerError::Validation(
             "attachment_type",
-            "Attachments must be PDF, JPEG, or PNG, and the name, type, and contents must agree.",
-        )),
+            "The file name and the file type do not agree. A program is not stored.",
+        ));
     }
+    Ok(expected)
 }
 
 fn magic_matches(content_type: &str, bytes: &[u8]) -> bool {
@@ -1452,8 +1706,22 @@ fn magic_matches(content_type: &str, bytes: &[u8]) -> bool {
         "application/pdf" => bytes.windows(5).take(1024).any(|window| window == b"%PDF-"),
         "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
         "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n']),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            bytes.starts_with(b"PK")
+        }
+        "text/csv" | "text/plain" => looks_like_text_attachment(bytes),
+        "application/octet-stream" => true,
         _ => false,
     }
+}
+
+fn looks_like_text_attachment(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(4_096)];
+    !sample.is_empty()
+        && !sample.contains(&0)
+        && !sample.starts_with(b"PK")
+        && !sample.starts_with(b"%PDF")
 }
 
 fn parsed(content_type: &str, bytes: &[u8]) -> bool {
@@ -1465,6 +1733,11 @@ fn parsed(content_type: &str, bytes: &[u8]) -> bool {
         }
         "image/jpeg" => decode_image(ImageFormat::Jpeg, bytes),
         "image/png" => decode_image(ImageFormat::Png, bytes),
+        "text/csv"
+        | "text/plain"
+        | "application/octet-stream"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => true,
         _ => false,
     }
 }
@@ -1488,6 +1761,7 @@ fn canonical_category<'a>(kind: &str, category: &'a str) -> Result<&'a str, Ledg
         }
         (_, "supporting") => Ok("supporting"),
         (_, "other") => Ok("other"),
+        ("asset" | "asset_document" | "asset_maintenance", "photo") => Ok("photo"),
         (_, "payment_proof") => Err(LedgerError::Validation(
             "attachment_category",
             "Payment proof belongs on a customer invoice.",
@@ -1519,7 +1793,7 @@ fn clean_note(value: Option<&str>) -> Result<Option<String>, LedgerError> {
 fn size_error() -> LedgerError {
     LedgerError::Validation(
         "attachment_size",
-        "An attachment must be a PDF, JPEG, or PNG between 1 byte and 20 MB.",
+        "An attachment must be between 1 byte and 20 MB. A program is not stored.",
     )
 }
 
@@ -1616,6 +1890,124 @@ mod tests {
         assert!(inspect_bytes("proof.pdf", "application/pdf", b"%PDF-1.4\nno trailer").is_err());
         assert!(inspect_bytes("proof.pdf", "application/pdf", b"").is_err());
         assert!(inspect_bytes("proof.exe", "application/pdf", pdf).is_err());
+    }
+
+    #[test]
+    fn vehicle_files_accept_a_cv_and_reject_a_program() {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF";
+        let word = b"PK\x03\x04[Content_Types].xml word/document.xml";
+        assert!(inspect_bytes("Amina CV.docx", docx, word).is_ok());
+        assert!(inspect_bytes("registration.pdf", "application/pdf", pdf).is_ok());
+        assert!(inspect_bytes("insurance.jpg", "image/jpeg", &jpeg()).is_ok());
+        assert!(inspect_bytes("card.png", "image/png", &png()).is_ok());
+        assert!(inspect_bytes("notes.txt", "text/plain", b"Driver, 8 years.").is_ok());
+        assert!(inspect_bytes("fleet.csv", "text/csv", b"plate,vin\n1,2\n").is_ok());
+        assert!(inspect_bytes("schedule.xlsx", xlsx, b"PK\x03\x04xl/workbook.xml").is_ok());
+        assert!(
+            inspect_bytes(
+                "old-cv.doc",
+                "application/octet-stream",
+                b"\xD0\xCF\x11\xE0cv"
+            )
+            .is_ok()
+        );
+        assert!(inspect_bytes("papers.zip", "application/octet-stream", b"PK\x03\x04").is_ok());
+        assert!(inspect_bytes("cv.exe", "application/octet-stream", b"MZ\x90\x00").is_err());
+        assert!(inspect_bytes("cv.docx", docx, b"MZ\x90\x00").is_err());
+        assert!(inspect_bytes("run.sh", "application/octet-stream", b"#!/bin/sh\n").is_err());
+        assert!(inspect_bytes("cv.docx", docx, b"this is not a word file").is_err());
+        assert!(inspect_bytes("cv.docx", "application/pdf", word).is_err());
+        assert!(inspect_bytes("notes.txt", "text/plain", b"has\0null").is_err());
+        assert_eq!(
+            canonical_category("asset", "supporting").unwrap(),
+            "supporting"
+        );
+        assert!(canonical_category("asset", "supplier_receipt").is_err());
+    }
+
+    #[test]
+    fn only_a_vehicle_licence_passes_the_vehicle_file_gate() {
+        let licence = crate::document_read::dummy_vehicle_licence_pdf();
+        assert!(require_vehicle_licence("application/pdf", &licence).is_ok());
+        let receipt = crate::document_read::dummy_registration_receipt_pdf();
+        assert!(require_vehicle_licence("application/pdf", &receipt).is_ok());
+        let insurance = crate::document_read::dummy_motor_insurance_pdf();
+        assert!(
+            require_vehicle_document(
+                "application/pdf",
+                &insurance,
+                "vehicle_insurance",
+                "type",
+                "read",
+                "reject",
+            )
+            .is_ok()
+        );
+        assert!(
+            require_vehicle_document(
+                "application/pdf",
+                &insurance,
+                "vehicle_registration",
+                "type",
+                "read",
+                "reject",
+            )
+            .is_err()
+        );
+        assert!(require_vehicle_licence("application/pdf", &insurance).is_err());
+        let inspection = crate::document_read::dummy_inspection_pdf();
+        assert!(
+            require_vehicle_document(
+                "application/pdf",
+                &inspection,
+                "vehicle_inspection",
+                "type",
+                "read",
+                "reject",
+            )
+            .is_ok()
+        );
+        assert!(require_vehicle_licence("application/pdf", &inspection).is_err());
+        let combined = crate::document_read::dummy_registration_and_insurance_pdf();
+        assert!(require_vehicle_licence("application/pdf", &combined).is_ok());
+        assert!(
+            require_vehicle_document(
+                "application/pdf",
+                &combined,
+                "vehicle_insurance",
+                "type",
+                "read",
+                "reject",
+            )
+            .is_ok()
+        );
+        let cv = crate::document_read::dummy_cv_pdf();
+        assert!(require_vehicle_licence("application/pdf", &cv).is_err());
+        assert!(require_vehicle_maintenance("application/pdf", &cv).is_err());
+        let sale = crate::document_read::dummy_sales_invoice_pdf();
+        assert!(require_vehicle_maintenance("application/pdf", &sale).is_err());
+        assert!(require_vehicle_licence("application/pdf", &sale).is_err());
+        let garage = crate::document_read::dummy_garage_invoice_pdf();
+        assert!(require_vehicle_maintenance("application/pdf", &garage).is_ok());
+        assert!(require_vehicle_licence("application/pdf", &garage).is_err());
+        let cv = b"%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\nstream\n(Curriculum Vitae) Tj\n(Name: Sara Ali) Tj\n(Work experience) Tj\nendstream\n%%EOF";
+        assert!(require_vehicle_licence("application/pdf", cv).is_err());
+        assert!(
+            require_vehicle_licence(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                b"PK\x03\x04cv.docx",
+            )
+            .is_err()
+        );
+        assert!(
+            require_vehicle_licence(
+                "application/pdf",
+                b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
+            )
+            .is_err()
+        );
     }
 
     #[test]

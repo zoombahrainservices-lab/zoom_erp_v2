@@ -44,6 +44,7 @@ pub struct Account {
     pub reporting_category: String,
     pub active: bool,
     pub cash_equivalent: bool,
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,8 @@ pub struct Journal {
     pub reversal_reason: Option<String>,
     pub debit_total: String,
     pub credit_total: String,
+    pub settlement_document_kind: Option<String>,
+    pub settlement_document_id: Option<Uuid>,
     pub lines: Vec<JournalLine>,
 }
 
@@ -278,8 +281,9 @@ pub async fn close_period(
 }
 
 pub async fn accounts(pool: &PgPool, company_id: Uuid) -> Result<Vec<Account>, LedgerError> {
-    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool)>(
-        "SELECT id, code, name, account_type, reporting_category, active, is_cash_equivalent
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool, bool)>(
+        "SELECT id, code, name, account_type, reporting_category, active, is_cash_equivalent,
+                (archived_at IS NOT NULL)
          FROM accounting_accounts
          WHERE company_id = $1
          ORDER BY lower(code), id",
@@ -291,7 +295,7 @@ pub async fn accounts(pool: &PgPool, company_id: Uuid) -> Result<Vec<Account>, L
     Ok(rows
         .into_iter()
         .map(
-            |(id, code, name, account_type, reporting_category, active, cash_equivalent)| Account {
+            |(
                 id,
                 code,
                 name,
@@ -299,6 +303,16 @@ pub async fn accounts(pool: &PgPool, company_id: Uuid) -> Result<Vec<Account>, L
                 reporting_category,
                 active,
                 cash_equivalent,
+                archived,
+            )| Account {
+                id,
+                code,
+                name,
+                account_type,
+                reporting_category,
+                active,
+                cash_equivalent,
+                archived,
             },
         )
         .collect())
@@ -317,11 +331,12 @@ pub async fn create_account(
     let name = clean_text(name, 1, 120, "account_name")?;
     validate_classification(account_type, reporting_category)?;
     let mut tx = pool.begin().await.map_err(database)?;
-    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool)>(
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool, bool)>(
         "INSERT INTO accounting_accounts
             (company_id, code, name, account_type, reporting_category)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, code, name, account_type, reporting_category, active, is_cash_equivalent",
+         RETURNING id, code, name, account_type, reporting_category, active, is_cash_equivalent,
+                   (archived_at IS NOT NULL)",
     )
     .bind(company_id)
     .bind(&code)
@@ -412,11 +427,12 @@ pub async fn update_account(
 ) -> Result<Account, LedgerError> {
     let name = clean_text(name, 1, 120, "account_name")?;
     let mut tx = pool.begin().await.map_err(database)?;
-    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool)>(
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, bool, bool, bool)>(
         "UPDATE accounting_accounts
          SET name = $3, active = $4, updated_at = now()
          WHERE id = $1 AND company_id = $2
-         RETURNING id, code, name, account_type, reporting_category, active, is_cash_equivalent",
+         RETURNING id, code, name, account_type, reporting_category, active, is_cash_equivalent,
+                   (archived_at IS NOT NULL)",
     )
     .bind(account_id)
     .bind(company_id)
@@ -908,6 +924,13 @@ async fn load_journal(
     .fetch_optional(&mut *connection)
     .await
     .map_err(database)?;
+    let owner = sqlx::query_as::<_, (String, Uuid)>(
+        "SELECT document_kind, document_id FROM settlement_journal_owner($1)",
+    )
+    .bind(journal_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
     let mut debit_total = Decimal::ZERO;
     let mut credit_total = Decimal::ZERO;
     let lines = lines
@@ -946,6 +969,8 @@ async fn load_journal(
         reversal_reason: header.reversal_reason,
         debit_total: format_bhd(debit_total),
         credit_total: format_bhd(credit_total),
+        settlement_document_kind: owner.as_ref().map(|row| row.0.clone()),
+        settlement_document_id: owner.as_ref().map(|row| row.1),
         lines,
     })
 }
@@ -1050,7 +1075,7 @@ async fn record(
     Ok(())
 }
 
-fn account_from_row(row: (Uuid, String, String, String, String, bool, bool)) -> Account {
+fn account_from_row(row: (Uuid, String, String, String, String, bool, bool, bool)) -> Account {
     Account {
         id: row.0,
         code: row.1,
@@ -1059,6 +1084,7 @@ fn account_from_row(row: (Uuid, String, String, String, String, bool, bool)) -> 
         reporting_category: row.4,
         active: row.5,
         cash_equivalent: row.6,
+        archived: row.7,
     }
 }
 
@@ -1211,6 +1237,14 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                     "This idempotency key was already used for a different request.",
                 );
             }
+            if constraint == "control_accounts_company_id_account_id_key" {
+                return LedgerError::Field {
+                    conflict: true,
+                    code: "control_account_taken",
+                    message: "That account is already used for another control role. Choose a different Accounts payable account.",
+                    field: "payable".to_owned(),
+                };
+            }
             if constraint == "accounting_accounts_code_key" {
                 return LedgerError::Field {
                     conflict: true,
@@ -1360,7 +1394,23 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
             ),
             "expense_correction_unconfigured" => LedgerError::Conflict(
                 "expense_correction_unconfigured",
-                "A posted expense was settled by cash or an employee reimbursement. Correcting it is unavailable until that policy is chosen. Employee reimbursements stay as they are.",
+                "A posted expense is reversed from the expense, which also reverses its exchange difference. The journal itself is not reversed from here.",
+            ),
+            "settlement_journal_owned" => LedgerError::Conflict(
+                "settlement_journal_owned",
+                "This journal belongs to a receipt, payment, or expense. Reverse that document so the cash journal and the exchange journal are reversed together.",
+            ),
+            "expense_not_posted" => LedgerError::Conflict(
+                "expense_not_posted",
+                "Only a posted expense can be reversed.",
+            ),
+            "bank_matched" => LedgerError::Conflict(
+                "bank_matched",
+                "This transaction is matched on a bank statement. Remove the match before reversing it.",
+            ),
+            "record_has_history" => LedgerError::Conflict(
+                "record_has_history",
+                "This record has history, so it was not deleted. Archive it instead.",
             ),
             "credit_exceeds_remaining" => LedgerError::Conflict(
                 "credit_exceeds_remaining",

@@ -65,8 +65,8 @@ async fn central_references_are_continuous_and_workspace_scoped() {
         (alpha, realty, "INV"),
         (alpha, events, "QTN"),
         (alpha, events, "BIL"),
-        (alpha, events, "PTY"),
-        (alpha, realty, "PTY"),
+        (alpha, events, "ORG"),
+        (alpha, realty, "ORG"),
         (beta, beta_events, "INV"),
     ] {
         sqlx::query(
@@ -81,6 +81,13 @@ async fn central_references_are_continuous_and_workspace_scoped() {
     }
     sqlx::query(
         "SELECT initialize_reference_series($1, NULL, NULL, true, 'INV', 1, 'Group series start')",
+    )
+    .bind(alpha)
+    .execute(&migrator)
+    .await
+    .unwrap();
+    sqlx::query(
+        "SELECT initialize_reference_series($1, NULL, NULL, true, 'ORG', 1, 'Group party series')",
     )
     .bind(alpha)
     .execute(&migrator)
@@ -259,9 +266,31 @@ async fn central_references_are_continuous_and_workspace_scoped() {
             .await
             .unwrap();
     assert_eq!(party_events, party_again);
-    assert_ne!(party_events, party_realty);
-    assert!(party_events.starts_with("ZGC-EVN-PTY-"));
-    assert!(party_realty.starts_with("ZGC-REA-PTY-"));
+    assert_eq!(party_events, party_realty);
+    assert!(party_events.starts_with("ZGC-ORG-"));
+    assert_eq!(party_events.matches('-').count(), 2);
+    let other_party = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO organizations (company_id, name, is_customer, is_supplier)
+         VALUES ($1, 'Second Workspace Party', true, false)
+         RETURNING id",
+    )
+    .bind(beta)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    let shared_party: String =
+        sqlx::query_scalar("SELECT allocate_party_reference($1, $2, $3, false)")
+            .bind(beta)
+            .bind(other_party)
+            .bind(beta_events)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
+    assert_ne!(shared_party, party_events);
+    assert!(shared_party.starts_with("ZGC-ORG-"));
+    let first_number: i64 = party_events.rsplit('-').next().unwrap().parse().unwrap();
+    let shared_number: i64 = shared_party.rsplit('-').next().unwrap().parse().unwrap();
+    assert_eq!(shared_number, first_number + 1);
     let identities: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM organizations WHERE company_id = $1 AND name = 'Dual Role Party'",
     )

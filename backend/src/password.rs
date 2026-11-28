@@ -102,14 +102,37 @@ pub fn permissions_for(role: &str) -> &'static [&'static str] {
             "read_ledger",
             "write_journals",
             "view_audit",
+            "import_records",
+            "view_staff",
+            "manage_staff",
+            "view_personal_documents",
+            "view_salary_documents",
+            "view_company_documents",
+            "download_documents",
+            "export_documents",
+            "manage_documents",
+            "manage_retention",
+            "view_own_staff",
+            "view_project_costs",
         ],
         "accountant" => &[
             "view_company",
             "read_ledger",
             "write_journals",
             "view_audit",
+            "import_records",
+            "view_staff",
+            "view_company_documents",
+            "download_documents",
+            "view_own_staff",
+            "view_project_costs",
         ],
-        "viewer" => &["view_company", "read_ledger"],
+        "viewer" => &[
+            "view_company",
+            "read_ledger",
+            "view_staff",
+            "view_own_staff",
+        ],
         _ => &[],
     }
 }
@@ -150,9 +173,25 @@ mod tests {
         assert!(!allows("accountant", "manage_accounting"));
         assert!(allows("viewer", "read_ledger"));
         assert!(!allows("viewer", "write_journals"));
+        assert!(allows("company_administrator", "import_records"));
+        assert!(allows("accountant", "import_records"));
+        assert!(!allows("viewer", "import_records"));
         assert!(allows("company_administrator", "view_audit"));
         assert!(allows("accountant", "view_audit"));
         assert!(!allows("viewer", "view_audit"));
+        assert!(allows("company_administrator", "view_personal_documents"));
+        assert!(allows("company_administrator", "view_salary_documents"));
+        assert!(allows("company_administrator", "export_documents"));
+        assert!(!allows("accountant", "view_personal_documents"));
+        assert!(!allows("accountant", "view_salary_documents"));
+        assert!(!allows("accountant", "export_documents"));
+        assert!(!allows("accountant", "manage_staff"));
+        assert!(allows("accountant", "view_company_documents"));
+        assert!(allows("viewer", "view_own_staff"));
+        assert!(!allows("viewer", "download_documents"));
+        assert!(allows("company_administrator", "view_project_costs"));
+        assert!(allows("accountant", "view_project_costs"));
+        assert!(!allows("viewer", "view_project_costs"));
         assert!(permissions_for("platform_admin").is_empty());
     }
 }

@@ -27,6 +27,152 @@ class ZoomColors {
   static const muted = Color(0xFF5C6B73);
   static const body = Color(0xFF1C2B33);
   static const danger = fieldErrorColor;
+
+  /// Shell bar and active menu marks. Zoom's own blues, not a new theme.
+  static const shell = zoomDarkBlue;
+  static const shellText = Color(0xFFD6E7EF);
+  static const selectedRow = Color(0xFFE3F3FB);
+
+  static const success = Color(0xFF1E7B4A);
+  static const successSoft = Color(0xFFE4F4EA);
+  static const warning = Color(0xFF8A5A00);
+  static const warningSoft = Color(0xFFFFF3D6);
+  static const dangerSoft = Color(0xFFFBE7E7);
+  static const info = zoomDarkBlue;
+  static const infoSoft = Color(0xFFE3F0F6);
+  static const neutralSoft = Color(0xFFEDF1F3);
+}
+
+/// The meaning of a status tag. Colours carry meaning only, never decoration.
+enum ZoomTone { neutral, info, success, warning, danger }
+
+(Color, Color) zoomToneColors(ZoomTone tone) => switch (tone) {
+  ZoomTone.neutral => (ZoomColors.muted, ZoomColors.neutralSoft),
+  ZoomTone.info => (ZoomColors.info, ZoomColors.infoSoft),
+  ZoomTone.success => (ZoomColors.success, ZoomColors.successSoft),
+  ZoomTone.warning => (ZoomColors.warning, ZoomColors.warningSoft),
+  ZoomTone.danger => (ZoomColors.danger, ZoomColors.dangerSoft),
+};
+
+/// Tone for the states the server returns. Unknown states stay neutral.
+ZoomTone zoomStateTone(String state) => switch (state) {
+  'posted' ||
+  'issued' ||
+  'paid' ||
+  'accepted' ||
+  'done' ||
+  'current' ||
+  'available' ||
+  'passed' ||
+  'confirmed' => ZoomTone.success,
+  'part_paid' ||
+  'partially_paid' ||
+  'part_settled' ||
+  'in_progress' ||
+  'open' ||
+  'assigned' ||
+  'upcoming' ||
+  'due_soon' => ZoomTone.info,
+  'overdue' ||
+  'rejected' ||
+  'reversed' ||
+  'failed' ||
+  'failed_inspection' ||
+  'expired' ||
+  'revoked' ||
+  'disposed' => ZoomTone.danger,
+  'draft' ||
+  'unpaid' ||
+  'pending' ||
+  'no_due_date' ||
+  'dates_unknown' ||
+  'needs_review' ||
+  'under_maintenance' ||
+  'conditional' => ZoomTone.warning,
+  _ => ZoomTone.neutral,
+};
+
+/// A readable label for a server state such as `part_paid`.
+String zoomStateLabel(String state) {
+  if (state.isEmpty) {
+    return '';
+  }
+  final words = state.replaceAll('_', ' ');
+  return '${words[0].toUpperCase()}${words.substring(1)}';
+}
+
+class ZoomStatusTag extends StatelessWidget {
+  const ZoomStatusTag(this.label, {this.tone, this.state, super.key});
+
+  /// Builds the tag from a server state such as `issued`.
+  factory ZoomStatusTag.state(String state, {Key? key}) => ZoomStatusTag(
+    zoomStateLabel(state),
+    tone: zoomStateTone(state),
+    key: key,
+  );
+
+  final String label;
+  final ZoomTone? tone;
+  final String? state;
+
+  @override
+  Widget build(BuildContext context) {
+    final (ink, fill) = zoomToneColors(tone ?? ZoomTone.neutral);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: ink, fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
+/// A one-line message above a list or form: a warning, a saved notice, or a
+/// load failure with Retry.
+class ZoomNotice extends StatelessWidget {
+  const ZoomNotice(
+    this.message, {
+    this.tone = ZoomTone.info,
+    this.action,
+    this.onAction,
+    super.key,
+  });
+
+  final String message;
+  final ZoomTone tone;
+  final String? action;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final (ink, fill) = zoomToneColors(tone);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: fill,
+        border: Border(left: BorderSide(color: ink, width: 3)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: ink, fontSize: 13, height: 1.3),
+            ),
+          ),
+          if (action != null && onAction != null)
+            TextButton(onPressed: onAction, child: Text(action!)),
+        ],
+      ),
+    );
+  }
 }
 
 class ZoomType {
@@ -162,6 +308,32 @@ ThemeData zoomTheme() {
   );
 }
 
+class ZoomAmountRow extends StatelessWidget {
+  const ZoomAmountRow(this.label, this.amount, {this.strong = false, super.key});
+
+  final String label;
+  final String amount;
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = strong ? ZoomType.sectionTitle : ZoomType.body;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: style)),
+          Text(
+            amount.isEmpty ? '—' : amount,
+            textAlign: TextAlign.right,
+            style: style,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class ZoomButtonRow extends StatelessWidget {
   const ZoomButtonRow({required this.children, this.expand = false, super.key});
 
@@ -228,6 +400,32 @@ class ZoomToolbarButton extends StatelessWidget {
       onPressed: onPressed,
       style: zoomToolbarButtonStyle(),
       child: Text(label),
+    );
+  }
+}
+
+class ZoomPlusButton extends StatelessWidget {
+  const ZoomPlusButton({required this.onPressed, super.key});
+
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: ZoomSpace.field),
+      child: IconButton(
+        tooltip: 'Add line',
+        onPressed: onPressed,
+        style: IconButton.styleFrom(
+          foregroundColor: ZoomColors.action,
+          backgroundColor: ZoomColors.surface,
+          side: const BorderSide(color: ZoomColors.line),
+          minimumSize: const Size(36, 36),
+          padding: const EdgeInsets.all(4),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: const Icon(Icons.add),
+      ),
     );
   }
 }
@@ -408,9 +606,14 @@ class ZoomTable extends StatefulWidget {
     required this.rows,
     this.empty = 'Nothing to show.',
     this.amountFrom,
+    this.amountUntil,
     this.onRowTap,
     this.trailing,
+    this.actionsWidth = 220,
     this.emptyKey,
+    this.fitWidth = false,
+    this.columnFlex,
+    this.fixedRows,
     super.key,
   });
 
@@ -421,6 +624,12 @@ class ZoomTable extends StatefulWidget {
   /// Columns from this index align to the right. Use it for amounts.
   final int? amountFrom;
 
+  /// Stops right alignment before this index. Status columns after the amounts stay left.
+  final int? amountUntil;
+
+  /// Width of the actions column when [trailing] is set.
+  final double actionsWidth;
+
   /// Called with the row index. The checkbox column stays hidden.
   final void Function(int index)? onRowTap;
 
@@ -429,11 +638,22 @@ class ZoomTable extends StatefulWidget {
 
   final Key? emptyKey;
 
+  /// Draws every column inside the available width. The table does not scroll sideways.
+  final bool fitWidth;
+
+  /// Relative column widths used when [fitWidth] is set. One value per header.
+  final List<double>? columnFlex;
+
+  /// Keeps this many data rows at one height. A shorter page does not shrink the table.
+  final int? fixedRows;
+
   @override
   State<ZoomTable> createState() => _ZoomTableState();
 }
 
 class _ZoomTableState extends State<ZoomTable> {
+  static const _lockedRowHeight = 40.0;
+
   final _scroll = ScrollController();
 
   @override
@@ -446,6 +666,18 @@ class _ZoomTableState extends State<ZoomTable> {
   Widget build(BuildContext context) {
     if (widget.rows.isEmpty) {
       return Text(widget.empty, key: widget.emptyKey, style: ZoomType.body);
+    }
+    if (widget.fitWidth) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final table = _fittedTable();
+          if (!width.isFinite) {
+            return table;
+          }
+          return SizedBox(width: width, child: table);
+        },
+      );
     }
     final trailing = widget.trailing;
     return Scrollbar(
@@ -466,11 +698,16 @@ class _ZoomTableState extends State<ZoomTable> {
           columns: [
             for (var index = 0; index < widget.headers.length; index += 1)
               DataColumn(
-                numeric:
-                    widget.amountFrom != null && index >= widget.amountFrom!,
+                numeric: _isAmount(index),
                 label: Text(widget.headers[index], style: ZoomType.tableHeader),
               ),
-            if (trailing != null) const DataColumn(label: Text('')),
+            if (trailing != null)
+              DataColumn(
+                label: SizedBox(
+                  width: widget.actionsWidth,
+                  child: const Text('Actions', style: ZoomType.tableHeader),
+                ),
+              ),
           ],
           rows: [
             for (var index = 0; index < widget.rows.length; index += 1)
@@ -480,12 +717,128 @@ class _ZoomTableState extends State<ZoomTable> {
                     : (_) => widget.onRowTap!(index),
                 cells: [
                   for (final cell in widget.rows[index]) DataCell(Text(cell)),
-                  if (trailing != null) DataCell(trailing[index]),
+                  if (trailing != null)
+                    DataCell(
+                      SizedBox(
+                        width: widget.actionsWidth,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: trailing[index],
+                        ),
+                      ),
+                    ),
                 ],
               ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _fittedTable() {
+    final trailing = widget.trailing;
+    final columnCount = widget.headers.length + (trailing == null ? 0 : 1);
+    final flex = widget.columnFlex;
+    final reserved = widget.fixedRows;
+    final rowCount = reserved == null || reserved < widget.rows.length
+        ? widget.rows.length
+        : reserved;
+    return Table(
+      border: TableBorder.all(color: ZoomColors.line),
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+      columnWidths: {
+        for (var index = 0; index < columnCount; index += 1)
+          index: trailing != null && index == columnCount - 1
+              ? FixedColumnWidth(widget.actionsWidth)
+              : FlexColumnWidth(
+                  flex != null && index < flex.length ? flex[index] : 1,
+                ),
+      },
+      children: [
+        TableRow(
+          decoration: const BoxDecoration(color: ZoomColors.heading),
+          children: [
+            for (var index = 0; index < widget.headers.length; index += 1)
+              _fitCell(
+                widget.headers[index],
+                header: true,
+                end: _isAmount(index),
+              ),
+            if (trailing != null)
+              _fitCell('Actions', header: true, end: true),
+          ],
+        ),
+        for (var index = 0; index < rowCount; index += 1)
+          if (index < widget.rows.length)
+            TableRow(
+              children: [
+                for (
+                  var column = 0;
+                  column < widget.rows[index].length;
+                  column += 1
+                )
+                  _fitCell(
+                    widget.rows[index][column],
+                    header: false,
+                    end: _isAmount(column),
+                    onTap: widget.onRowTap == null
+                        ? null
+                        : () => widget.onRowTap!(index),
+                  ),
+                if (trailing != null) trailing[index],
+              ],
+            )
+          else
+            TableRow(
+              children: [
+                for (var column = 0; column < columnCount; column += 1)
+                  const SizedBox(height: _lockedRowHeight),
+              ],
+            ),
+      ],
+    );
+  }
+
+  bool _isAmount(int index) {
+    return widget.amountFrom != null &&
+        index >= widget.amountFrom! &&
+        (widget.amountUntil == null || index < widget.amountUntil!);
+  }
+
+  Widget _fitCell(
+    String text, {
+    required bool header,
+    required bool end,
+    VoidCallback? onTap,
+  }) {
+    final locked = widget.fixedRows != null && !header;
+    final child = Padding(
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: locked ? 0 : 8),
+      child: Text(
+        text,
+        maxLines: locked ? 1 : null,
+        overflow: locked ? TextOverflow.ellipsis : null,
+        softWrap: !locked,
+        style: header ? ZoomType.tableHeader : ZoomType.tableCell,
+        textAlign: end ? TextAlign.right : TextAlign.left,
+      ),
+    );
+    if (locked) {
+      final box = SizedBox(
+        height: _lockedRowHeight,
+        child: Align(
+          alignment: end ? Alignment.centerRight : Alignment.centerLeft,
+          child: child,
+        ),
+      );
+      if (onTap == null) {
+        return box;
+      }
+      return InkWell(onTap: onTap, child: box);
+    }
+    if (onTap == null) {
+      return child;
+    }
+    return InkWell(onTap: onTap, child: child);
   }
 }

@@ -91,7 +91,10 @@ class _MfaScreenState extends State<MfaScreen> {
       _error = null;
     });
     try {
-      final codes = await widget.api.confirmMfa(widget.token, _code.text.trim());
+      final codes = await widget.api.confirmMfa(
+        widget.token,
+        _code.text.trim(),
+      );
       if (!mounted) {
         return;
       }

@@ -5,6 +5,7 @@ class InvoiceWordLine {
     required this.price,
     required this.vat,
     required this.amount,
+    this.unit = '',
   });
 
   final String item;
@@ -12,16 +13,146 @@ class InvoiceWordLine {
   final String price;
   final String vat;
   final String amount;
+  final String unit;
+}
+
+const invoiceUnits = <(String, String)>[
+  ('', 'None'),
+  ('pcs', 'Piece'),
+  ('box', 'Box'),
+  ('ltr', 'Liter'),
+  ('kg', 'Kilogram'),
+  ('g', 'Gram'),
+  ('m', 'Meter'),
+  ('sqm', 'Square meter'),
+  ('cbm', 'Cubic meter'),
+  ('hr', 'Hour'),
+  ('day', 'Day'),
+  ('month', 'Month'),
+  ('set', 'Set'),
+  ('ctn', 'Carton'),
+  ('pack', 'Pack'),
+  ('roll', 'Roll'),
+  ('pair', 'Pair'),
+  ('trip', 'Trip'),
+  ('ton', 'Ton'),
+];
+
+String invoiceUnitLabel(String code) {
+  for (final option in invoiceUnits) {
+    if (option.$1 == code) {
+      return option.$1.isEmpty ? '' : option.$2;
+    }
+  }
+  return '';
+}
+
+String invoiceQuantityLabel(String quantity, String unit) {
+  final qty = quantity.trim().isEmpty ? '1' : quantity.trim();
+  final label = invoiceUnitLabel(unit);
+  if (label.isEmpty) {
+    return qty;
+  }
+  return '$qty $label';
+}
+
+String invoiceVatTitle({
+  String key = '',
+  String treatment = '',
+  String rate = '',
+  String name = '',
+}) {
+  if (key.isNotEmpty) {
+    return switch (key) {
+      'standard_5' => 'VAT 5%',
+      'standard' => 'VAT 10%',
+      'zero_rated' => 'Zero-rated',
+      'exempt' => 'Exempt',
+      _ => 'No VAT',
+    };
+  }
+  if (treatment == 'standard') {
+    final numeric = double.tryParse(rate.trim());
+    if (numeric != null && numeric > 0 && numeric < 7.5) {
+      return 'VAT 5%';
+    }
+    return 'VAT 10%';
+  }
+  if (treatment == 'zero_rated') {
+    return 'Zero-rated';
+  }
+  if (treatment == 'exempt') {
+    return 'Exempt';
+  }
+  final title = name.trim();
+  if (title.isNotEmpty && treatment != 'out_of_scope') {
+    return title;
+  }
+  return 'No VAT';
+}
+
+String invoiceVatCell(String title, String amount) {
+  if (title == 'VAT 5%' || title == 'VAT 10%') {
+    final money = amount.trim().isEmpty ? '0.000' : amount.trim();
+    return '$title  $money';
+  }
+  return title;
 }
 
 const zoomSellerVat = '220012125900002';
-const _bankTitle = 'Al Salam Bank Details';
-const _accountNumber = '0100507417001';
-const _bankName = 'KHALEEJI BANK B.S.C.';
-const _iban = 'BH37KHCB00100507417001';
-const _swift = 'KHCBBHBM';
+
+class InvoiceBank {
+  const InvoiceBank({
+    this.id = '',
+    required this.title,
+    required this.accountNumber,
+    required this.bankName,
+    required this.iban,
+    this.swift = '',
+    this.holder = '',
+  });
+
+  final String id;
+  final String title;
+  final String accountNumber;
+  final String bankName;
+  final String iban;
+  final String swift;
+  final String holder;
+
+  static const fallback = InvoiceBank(
+    title: 'Al Salam Bank Details',
+    accountNumber: '0100507417001',
+    bankName: 'KHALEEJI BANK B.S.C.',
+    iban: 'BH37KHCB00100507417001',
+    swift: 'KHCBBHBM',
+  );
+
+  String get heading => title.trim().isEmpty ? bankName : title.trim();
+}
+
+InvoiceBank invoiceBankFrom(Map<String, dynamic>? document) {
+  if (document == null) {
+    return InvoiceBank.fallback;
+  }
+  final number = '${document['bank_account_number'] ?? ''}'.trim();
+  if (number.isEmpty) {
+    return InvoiceBank.fallback;
+  }
+  final title = '${document['bank_display_name'] ?? ''}'.trim();
+  final name = '${document['bank_name'] ?? ''}'.trim();
+  return InvoiceBank(
+    id: '${document['bank_account_id'] ?? ''}',
+    title: title.isEmpty ? name : title,
+    accountNumber: number,
+    bankName: name,
+    iban: '${document['bank_iban'] ?? ''}'.trim(),
+    holder: '${document['bank_holder'] ?? ''}'.trim(),
+  );
+}
 
 String invoiceWordDocument({
+  String heading = 'TAX INVOICE',
   required String sellerName,
   required String number,
   required String issueDate,
@@ -35,6 +166,7 @@ String invoiceWordDocument({
   required String subtotal,
   required String vat,
   required String total,
+  InvoiceBank bank = InvoiceBank.fallback,
 }) {
   final rows = <String>[];
   for (var index = 0; index < lines.length; index += 1) {
@@ -43,7 +175,7 @@ String invoiceWordDocument({
       '<tr>'
       '<td>${index + 1}</td>'
       '<td>${_xml(line.item)}</td>'
-      '<td>${_xml(line.quantity)}</td>'
+      '<td>${_xml(invoiceQuantityLabel(line.quantity, line.unit))}</td>'
       '<td>${_xml(line.price)}</td>'
       '<td>${_xml(line.vat)}</td>'
       '<td>${_xml(line.amount)}</td>'
@@ -64,7 +196,7 @@ table.lines th { background: #1a365d; color: white; text-align: left; }
 td.num, th.num { text-align: right; }
 </style></head>
 <body>
-<h1>TAX INVOICE</h1>
+<h1>${_xml(heading)}</h1>
 <table class="meta">
 <tr><td>No:</td><td>${_xml(number)}</td></tr>
 <tr><td>Date:</td><td>${_xml(writtenDate(issueDate))}</td></tr>
@@ -93,11 +225,11 @@ VAT: ${_xml(vat)}<br/>
 <p><b>In words:</b> ${_xml(bhdInWords(total))}</p>
 <p><b>Invoice Description:</b> ${_xml(scope.trim().isEmpty ? '—' : scope)}</p>
 <p><b>Bank Details:</b><br/>
-$_bankTitle<br/>
-Account Number: $_accountNumber<br/>
-Bank Name: $_bankName<br/>
-IBAN: $_iban<br/>
-SWIFT Code: $_swift</p>
+${_xml(bank.heading)}<br/>
+Account Number: ${_xml(bank.accountNumber)}<br/>
+Bank Name: ${_xml(bank.bankName)}<br/>
+IBAN: ${_xml(bank.iban.trim().isEmpty ? '-' : bank.iban)}<br/>
+${bank.swift.trim().isEmpty ? 'Account holder' : 'SWIFT Code'}: ${_xml(bank.swift.trim().isEmpty ? (bank.holder.trim().isEmpty ? '-' : bank.holder) : bank.swift)}</p>
 <p>Thank you for using our services.</p>
 </body>
 </html>

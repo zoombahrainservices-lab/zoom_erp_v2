@@ -121,14 +121,16 @@ pub fn client_build_header(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Why this build must not serve the database, if it must not. The code writes columns the
-/// newest migrations add, so a database without them would fail ordinary saves.
+/// newest migrations add, so a database without them would fail ordinary saves. A database
+/// this build does not know, or whose migration bytes differ, is refused the same way.
 pub fn startup_problem(schema: &Schema) -> Option<String> {
     let expected = schema.expected_version.unwrap_or_default();
+    let applied = schema.applied_version.unwrap_or_default();
     match schema.status {
+        "current" => None,
         "pending" => Some(format!(
-            "the database is at migration {}, and this build needs migration {expected}. \
-             Back up, then run scripts/Apply-Migrations.ps1",
-            schema.applied_version.unwrap_or_default()
+            "the database is at migration {applied}, and this build needs migration {expected}. \
+             Back up, then run scripts/Apply-Migrations.ps1"
         )),
         "unreadable" => Some(format!(
             "the database schema version could not be read, and this build needs migration \
@@ -138,7 +140,17 @@ pub fn startup_problem(schema: &Schema) -> Option<String> {
             "migration {:?} did not finish. Restore the latest backup before starting",
             schema.failed
         )),
-        _ => None,
+        "api_older" => Some(format!(
+            "the database is at migration {applied}, and this build only knows migration {expected}. \
+             This build is older than the database and will not serve it"
+        )),
+        "mismatch" => Some(format!(
+            "migration {:?} does not match this build. This build will not serve the database",
+            schema.checksum_mismatch
+        )),
+        other => Some(format!(
+            "the database schema status is {other}. This build will not serve it"
+        )),
     }
 }
 
@@ -281,7 +293,16 @@ mod tests {
             (3, true, vec![3]),
             (4, true, vec![4]),
         ];
-        assert_eq!(startup_problem(&compare(&expected(), Some(&ahead))), None);
+        let ahead_message = startup_problem(&compare(&expected(), Some(&ahead))).unwrap();
+        assert!(
+            ahead_message.contains("older than the database"),
+            "{ahead_message}"
+        );
+        assert!(ahead_message.contains("migration 4"), "{ahead_message}");
+        assert!(ahead_message.contains("migration 3"), "{ahead_message}");
+        let changed = [(1, true, vec![1]), (2, true, vec![9]), (3, true, vec![3])];
+        let mismatch = startup_problem(&compare(&expected(), Some(&changed))).unwrap();
+        assert!(mismatch.contains("does not match"), "{mismatch}");
     }
 
     #[test]

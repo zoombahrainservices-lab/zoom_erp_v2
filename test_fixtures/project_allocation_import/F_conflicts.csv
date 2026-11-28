@@ -1,0 +1,5 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,document_total,project_allocation_amount,project_code,conflict,notes
+sales_invoice,mit-invoice-one,,2026-11-12,BHD,,MIT,1500.000,1500.000,MIT-001,date,ERP invoice date is 2026-11-10. Do not fall through to mit-invoice-two.
+sales_invoice,mit-invoice-one,,2026-11-10,USD,,MIT,1500.000,1500.000,MIT-001,currency,Company currency is BHD. This company has no document_currencies rows. Do not treat USD as BHD.
+sales_invoice,mit-invoice-one,,2026-11-10,BHD,,MIT,1600.000,1600.000,MIT-001,amount,ERP total and net are 1500.000.
+sales_invoice,mit-invoice-one,,2026-11-10,BHD,,Someone Else,1500.000,1500.000,MIT-001,customer,ERP customer is MIT.

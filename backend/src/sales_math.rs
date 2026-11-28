@@ -7,6 +7,9 @@ use crate::money::{self, format_bhd};
 /// Bahrain standard VAT rate since 1 January 2022, from the NBR VAT FAQ.
 pub const BAHRAIN_STANDARD_VAT_RATE: &str = "10.000";
 
+/// Earlier Bahrain VAT rate, still accepted on a standard-rated tax code.
+pub const BAHRAIN_REDUCED_VAT_RATE: &str = "5.000";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineAmounts {
     pub extended: Decimal,
@@ -103,6 +106,16 @@ pub fn price_line(
 }
 
 pub fn sum_lines(lines: &[LineAmounts]) -> Result<DocumentTotals, &'static str> {
+    finish_totals(lines, false)
+}
+
+/// Expenses may total exactly zero. A negative total is still rejected.
+/// Invoices and bills keep using `sum_lines`, which rejects zero.
+pub fn sum_lines_allowing_zero(lines: &[LineAmounts]) -> Result<DocumentTotals, &'static str> {
+    finish_totals(lines, true)
+}
+
+fn finish_totals(lines: &[LineAmounts], allow_zero: bool) -> Result<DocumentTotals, &'static str> {
     if lines.is_empty() || lines.len() > 40 {
         return Err(if lines.is_empty() {
             "no_lines"
@@ -122,7 +135,7 @@ pub fn sum_lines(lines: &[LineAmounts]) -> Result<DocumentTotals, &'static str> 
         totals.tax += line.tax;
         totals.total += line.total;
     }
-    if totals.total <= Decimal::ZERO {
+    if totals.total.is_sign_negative() || (!allow_zero && totals.total.is_zero()) {
         return Err("invoice_total");
     }
     // The receivable or payable journal line carries the whole total.
@@ -226,6 +239,7 @@ fn parse_scaled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::Decimal;
 
     fn line(quantity: &str, price: &str, kind: &str, discount: &str, rate: &str) -> LineAmounts {
         price_line(
@@ -240,6 +254,23 @@ mod tests {
             parse_rate(rate).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn an_expense_total_of_zero_is_kept_and_an_invoice_total_of_zero_is_not() {
+        let zero = price_line(
+            Decimal::ONE,
+            Decimal::ZERO,
+            "amount",
+            Decimal::ZERO,
+            Decimal::ZERO,
+        )
+        .unwrap();
+        assert_eq!(
+            format_money(sum_lines_allowing_zero(&[zero.clone()]).unwrap().total),
+            "0.000"
+        );
+        assert_eq!(sum_lines(&[zero]).unwrap_err(), "invoice_total");
     }
 
     #[test]

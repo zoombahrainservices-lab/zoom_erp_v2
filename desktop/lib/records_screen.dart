@@ -3,8 +3,11 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'date_fields.dart';
+import 'document_marks_panel.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'shell/zoom_nav.dart';
+import 'ui/zoom_control_panel.dart';
 import 'zoom_design.dart';
 
 class RecordsScreen extends StatefulWidget {
@@ -15,8 +18,13 @@ class RecordsScreen extends StatefulWidget {
     required this.companyName,
     required this.role,
     this.onSignedOut,
+    this.section = 'all',
     super.key,
   });
+
+  /// `documents` for branding, document details, and numbering; `controls`
+  /// for the control account and opening balances; `all` for both.
+  final String section;
 
   final LedgerApi api;
   final String token;
@@ -30,6 +38,9 @@ class RecordsScreen extends StatefulWidget {
 }
 
 class _RecordsScreenState extends State<RecordsScreen> {
+  bool get _documents => widget.section != 'controls';
+  bool get _controls => widget.section != 'documents';
+
   final _legalName = TextEditingController();
   final _address = TextEditingController();
   final _tax = TextEditingController();
@@ -50,6 +61,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
   List<Map<String, dynamic>> _bindings = const [];
   String? _bindingId;
   var _busy = false;
+  var _refreshing = false;
   String? _error;
   String? _openingKey;
 
@@ -77,6 +89,10 @@ class _RecordsScreenState extends State<RecordsScreen> {
   }
 
   Future<void> _load() async {
+    if (_refreshing) {
+      return;
+    }
+    setState(() => _refreshing = true);
     try {
       final accounts = await widget.api.accounts(
         widget.token,
@@ -109,9 +125,15 @@ class _RecordsScreenState extends State<RecordsScreen> {
         _openingAccountId ??= _accounts.isEmpty ? null : _accounts.first.id;
         _numbering = numbering;
         _bindings = bindings;
-        _bindingId ??= bindings.isEmpty ? null : '${bindings.first['vertical_id']}';
+        _bindingId ??= bindings.isEmpty
+            ? null
+            : '${bindings.first['vertical_id']}';
+        _refreshing = false;
       });
     } on LedgerException catch (error) {
+      if (mounted) {
+        setState(() => _refreshing = false);
+      }
       _fail(error);
     }
   }
@@ -171,7 +193,9 @@ class _RecordsScreenState extends State<RecordsScreen> {
       }
     }
     if (gaps is List && gaps.isNotEmpty) {
-      lines.add('Unresolved cutover items: ${gaps.length}. They were not guessed.');
+      lines.add(
+        'Unresolved cutover items: ${gaps.length}. They were not guessed.',
+      );
     }
     return lines.join('\n');
   }
@@ -265,251 +289,334 @@ class _RecordsScreenState extends State<RecordsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final controlsOnly = _controls && !_documents;
     return LedgerPage(
-      title: 'Business details',
+      title: controlsOnly ? 'Control accounts' : 'Business details',
       embedded: true,
       children: [
-        const Text(
-          'Name and address printed on invoices, which account tracks money customers owe, and the next invoice number.',
-          style: ZoomType.body,
+        ZoomControlPanel(
+          crumbs: ZoomNav.maybeOf(context)?.crumbs() ?? const [],
+          onRefresh: _busy || _refreshing ? null : _load,
+          refreshing: _busy || _refreshing,
+        ),
+        const SizedBox(height: ZoomSpace.chip),
+        Text(
+          controlsOnly
+              ? 'Choose the account for each role, then post an opening balance when the books start.'
+              : 'Name and address printed on invoices, which account tracks money customers owe, and the next invoice number.',
+          style: ZoomType.muted,
         ),
         LedgerErrorText(_error),
-        if (_canManage) ...[
-          ZoomFormCard(
-            title: 'Document details',
+        if (_documents)
+          DocumentMarksPanel(
+            ledger: widget.api,
+            token: widget.token,
+            companyId: widget.companyId,
+            canManage: _canManage,
+          ),
+        if (_documents)
+          Wrap(
+            spacing: ZoomSpace.button,
+            runSpacing: ZoomSpace.button,
             children: [
-              TextField(
-                controller: _legalName,
-                enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Legal name'),
+              ZoomOutlineButton(
+                label: 'Company details',
+                onPressed: () => ZoomNav.maybeOf(context)?.open('companies'),
               ),
-              TextField(
-                controller: _address,
-                enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Address'),
-              ),
-              TextField(
-                controller: _tax,
-                enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Tax identifier'),
-              ),
-              TextField(
-                controller: _phone,
-                enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Phone'),
-              ),
-              TextField(
-                controller: _email,
-                enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Email'),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: ZoomPrimaryButton(
-                  label: 'Save document details',
-                  onPressed: _busy ? null : _saveProfile,
+              ZoomOutlineButton(
+                label: 'Company documents',
+                onPressed: () => ZoomNav.maybeOf(context)?.open(
+                  'documents',
+                  const ZoomOpenArgs(filters: {'view': 'company'}),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: ZoomSpace.section),
-          ZoomFormCard(
-            title: 'Control account',
-            children: [
-          DropdownButtonFormField<String>(
-            key: ValueKey('role-$_roleName'),
-            initialValue: _roleName,
-            decoration: const InputDecoration(
-              labelText: 'Control account role',
-            ),
-            items: const [
-              DropdownMenuItem(
-                value: 'opening_balance_equity',
-                child: Text('Opening balance equity'),
-              ),
-              DropdownMenuItem(
-                value: 'accounts_receivable',
-                child: Text('Accounts receivable'),
-              ),
-              DropdownMenuItem(
-                value: 'accounts_payable',
-                child: Text('Accounts payable'),
-              ),
-              DropdownMenuItem(
-                value: 'employee_reimbursements',
-                child: Text('Employee reimbursements'),
-              ),
-              DropdownMenuItem(
-                value: 'sales_revenue',
-                child: Text('Sales revenue'),
-              ),
-              DropdownMenuItem(value: 'vat_output', child: Text('VAT output')),
-              DropdownMenuItem(value: 'vat_input', child: Text('VAT input')),
-              DropdownMenuItem(
-                value: 'default_cash',
-                child: Text('Default cash'),
-              ),
-              DropdownMenuItem(
-                value: 'default_bank',
-                child: Text('Default bank'),
-              ),
-              DropdownMenuItem(
-                value: 'transfer_clearing',
-                child: Text('Transfer in transit'),
-              ),
-              DropdownMenuItem(
-                value: 'bank_charges',
-                child: Text('Bank charges'),
-              ),
-              DropdownMenuItem(
-                value: 'bank_interest',
-                child: Text('Bank interest income'),
-              ),
-            ],
-            onChanged: _busy
-                ? null
-                : (value) {
-                    if (value != null) {
-                      setState(() => _roleName = value);
-                    }
-                  },
-          ),
-          _accountPicker(
-            label: 'Control account',
-            value: _controlAccountId,
-            onChanged: (value) => setState(() => _controlAccountId = value),
-          ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ZoomPrimaryButton(
-              label: 'Save control account',
-              onPressed: _busy ? null : _saveControl,
-            ),
-          ),
-            ],
-          ),
-          const SizedBox(height: ZoomSpace.section),
-          ZoomFormCard(
-            title: 'Document numbers',
-            note:
-                'Document numbers are continuous. The year is shown and does not restart the series. The next candidate is informational and is not reserved.',
-            children: [
-          Text(_numberingText(), style: ZoomType.body),
-          if (_bindings.isNotEmpty)
-            DropdownButtonFormField<String>(
-              key: ValueKey('binding-$_bindingId'),
-              initialValue: _bindingId,
-              decoration: const InputDecoration(labelText: 'Vertical series'),
-              items: [
-                for (final binding in _bindings)
-                  DropdownMenuItem(
-                    value: '${binding['vertical_id']}',
-                    child: Text(
-                      '${binding['official_code']} ${binding['vertical_name']}',
-                    ),
+        const SizedBox(height: ZoomSpace.section),
+        if (_canManage) ...[
+          if (_documents)
+            ZoomFormCard(
+              title: 'Document details',
+              children: [
+                TextField(
+                  controller: _legalName,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Legal name'),
+                ),
+                TextField(
+                  controller: _address,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Address'),
+                ),
+                TextField(
+                  controller: _tax,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    labelText: 'Tax identifier',
                   ),
+                ),
+                TextField(
+                  controller: _phone,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Phone'),
+                ),
+                TextField(
+                  controller: _email,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Email'),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ZoomPrimaryButton(
+                    label: 'Save document details',
+                    onPressed: _busy ? null : _saveProfile,
+                  ),
+                ),
               ],
-              onChanged: _busy || _groupContext
-                  ? null
-                  : (value) => setState(() => _bindingId = value),
             ),
-          DropdownButtonFormField<String>(
-            key: ValueKey('kind-$_documentKind'),
-            initialValue: _documentKind,
-            decoration: const InputDecoration(labelText: 'Document type'),
-            items: const [
-              DropdownMenuItem(value: 'QTN', child: Text('Quotation QTN')),
-              DropdownMenuItem(value: 'INV', child: Text('Invoice INV')),
-              DropdownMenuItem(value: 'RCT', child: Text('Receipt RCT')),
-              DropdownMenuItem(value: 'BIL', child: Text('Supplier bill BIL')),
-              DropdownMenuItem(value: 'PAY', child: Text('Payment PAY')),
-              DropdownMenuItem(value: 'EXP', child: Text('Expense EXP')),
-              DropdownMenuItem(value: 'CRN', child: Text('Customer credit CRN')),
-              DropdownMenuItem(value: 'DBN', child: Text('Additional charge DBN')),
-              DropdownMenuItem(value: 'CRF', child: Text('Customer refund CRF')),
-              DropdownMenuItem(value: 'SCN', child: Text('Supplier credit SCN')),
-              DropdownMenuItem(value: 'SRF', child: Text('Supplier refund SRF')),
-              DropdownMenuItem(value: 'JNL', child: Text('Journal JNL')),
-              DropdownMenuItem(value: 'PTY', child: Text('Party PTY')),
-              DropdownMenuItem(value: 'CON', child: Text('Contact CON')),
-              DropdownMenuItem(value: 'ROP', child: Text('Customer opening ROP')),
-              DropdownMenuItem(value: 'POP', child: Text('Supplier opening POP')),
-            ],
-            onChanged: _busy
-                ? null
-                : (value) {
-                    if (value != null) {
-                      setState(() => _documentKind = value);
-                    }
-                  },
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Explicit group reference'),
-            subtitle: const Text('Uses ZGC-TYPE-YEAR-NUMBER. It does not invent a vertical.'),
-            value: _groupContext,
-            onChanged: _busy || !_canManage
-                ? null
-                : (value) => setState(() => _groupContext = value),
-          ),
-          TextField(
-            controller: _nextNumber,
-            enabled: !_busy && _canManage,
-            decoration: const InputDecoration(
-              labelText: 'Next number to initialize or advance',
+          if (_documents && _controls)
+            const SizedBox(height: ZoomSpace.section),
+          if (_controls)
+            ZoomFormCard(
+              title: 'Control account',
+              children: [
+                DropdownButtonFormField<String>(
+                  key: ValueKey('role-$_roleName'),
+                  initialValue: _roleName,
+                  decoration: const InputDecoration(
+                    labelText: 'Control account role',
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'opening_balance_equity',
+                      child: Text('Opening balance equity'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'accounts_receivable',
+                      child: Text('Accounts receivable'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'accounts_payable',
+                      child: Text('Accounts payable'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'employee_reimbursements',
+                      child: Text('Employee reimbursements'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'sales_revenue',
+                      child: Text('Sales revenue'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'vat_output',
+                      child: Text('VAT output'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'vat_input',
+                      child: Text('VAT input'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'default_cash',
+                      child: Text('Default cash'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'default_bank',
+                      child: Text('Default bank'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'transfer_clearing',
+                      child: Text('Transfer in transit'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bank_charges',
+                      child: Text('Bank charges'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bank_interest',
+                      child: Text('Bank interest income'),
+                    ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _roleName = value);
+                          }
+                        },
+                ),
+                _accountPicker(
+                  label: 'Control account',
+                  value: _controlAccountId,
+                  onChanged: (value) =>
+                      setState(() => _controlAccountId = value),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ZoomPrimaryButton(
+                    label: 'Save control account',
+                    onPressed: _busy ? null : _saveControl,
+                  ),
+                ),
+              ],
             ),
-          ),
-          TextField(
-            controller: _reason,
-            enabled: !_busy && _canManage,
-            decoration: const InputDecoration(
-              labelText: 'Reason, 8 to 200 characters',
+          if (_documents) const SizedBox(height: ZoomSpace.section),
+          if (_documents)
+            ZoomFormCard(
+              title: 'Document numbers',
+              note: 'Document numbers are continuous. The year is shown and does not restart the series. The next candidate is informational and is not reserved.',
+              children: [
+                Text(_numberingText(), style: ZoomType.body),
+                if (_bindings.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('binding-$_bindingId'),
+                    initialValue: _bindingId,
+                    decoration: const InputDecoration(
+                      labelText: 'Vertical series',
+                    ),
+                    items: [
+                      for (final binding in _bindings)
+                        DropdownMenuItem(
+                          value: '${binding['vertical_id']}',
+                          child: Text(
+                            '${binding['official_code']} ${binding['vertical_name']}',
+                          ),
+                        ),
+                    ],
+                    onChanged: _busy || _groupContext
+                        ? null
+                        : (value) => setState(() => _bindingId = value),
+                  ),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('kind-$_documentKind'),
+                  initialValue: _documentKind,
+                  decoration: const InputDecoration(labelText: 'Document type'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'QTN',
+                      child: Text('Quotation QTN'),
+                    ),
+                    DropdownMenuItem(value: 'INV', child: Text('Invoice INV')),
+                    DropdownMenuItem(value: 'RCT', child: Text('Receipt RCT')),
+                    DropdownMenuItem(
+                      value: 'BIL',
+                      child: Text('Supplier bill BIL'),
+                    ),
+                    DropdownMenuItem(value: 'PAY', child: Text('Payment PAY')),
+                    DropdownMenuItem(value: 'EXP', child: Text('Expense EXP')),
+                    DropdownMenuItem(
+                      value: 'CRN',
+                      child: Text('Customer credit CRN'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'DBN',
+                      child: Text('Additional charge DBN'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'CRF',
+                      child: Text('Customer refund CRF'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'SCN',
+                      child: Text('Supplier credit SCN'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'SRF',
+                      child: Text('Supplier refund SRF'),
+                    ),
+                    DropdownMenuItem(value: 'JNL', child: Text('Journal JNL')),
+                    DropdownMenuItem(value: 'ORG', child: Text('Party ORG')),
+                    DropdownMenuItem(value: 'CON', child: Text('Contact CON')),
+                    DropdownMenuItem(
+                      value: 'ROP',
+                      child: Text('Customer opening ROP'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'POP',
+                      child: Text('Supplier opening POP'),
+                    ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _documentKind = value);
+                          }
+                        },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Explicit group reference'),
+                  subtitle: const Text(
+                    'Uses ZGC-TYPE-YEAR-NUMBER. It does not invent a vertical.',
+                  ),
+                  value: _groupContext,
+                  onChanged: _busy || !_canManage
+                      ? null
+                      : (value) => setState(() => _groupContext = value),
+                ),
+                TextField(
+                  controller: _nextNumber,
+                  enabled: !_busy && _canManage,
+                  decoration: const InputDecoration(
+                    labelText: 'Next number to initialize or advance',
+                  ),
+                ),
+                TextField(
+                  controller: _reason,
+                  enabled: !_busy && _canManage,
+                  decoration: const InputDecoration(
+                    labelText: 'Reason, 8 to 200 characters',
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ZoomPrimaryButton(
+                    label: 'Initialize or advance series',
+                    onPressed: _busy || !_canManage ? null : _saveSequence,
+                  ),
+                ),
+              ],
             ),
-          ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ZoomPrimaryButton(
-              label: 'Initialize or advance series',
-              onPressed: _busy || !_canManage ? null : _saveSequence,
+          if (_controls) const SizedBox(height: ZoomSpace.section),
+          if (_controls)
+            ZoomFormCard(
+              title: 'Opening balance',
+              children: [
+                _accountPicker(
+                  label: 'Account to open',
+                  value: _openingAccountId,
+                  onChanged: (value) =>
+                      setState(() => _openingAccountId = value),
+                ),
+                AccountingDateField(
+                  controller: _date,
+                  label: 'Opening date',
+                  enabled: !_busy,
+                ),
+                TextField(
+                  controller: _debit,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Debit'),
+                ),
+                TextField(
+                  controller: _credit,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(labelText: 'Credit'),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ZoomPrimaryButton(
+                    label: 'Post opening balance',
+                    onPressed: _busy ? null : _postOpening,
+                  ),
+                ),
+              ],
             ),
-          ),
-            ],
-          ),
-          const SizedBox(height: ZoomSpace.section),
-          ZoomFormCard(
-            title: 'Opening balance',
-            children: [
-          _accountPicker(
-            label: 'Account to open',
-            value: _openingAccountId,
-            onChanged: (value) => setState(() => _openingAccountId = value),
-          ),
-          AccountingDateField(
-            controller: _date,
-            label: 'Opening date',
-            enabled: !_busy,
-          ),
-          TextField(
-            controller: _debit,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Debit'),
-          ),
-          TextField(
-            controller: _credit,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Credit'),
-          ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ZoomPrimaryButton(
-              label: 'Post opening balance',
-              onPressed: _busy ? null : _postOpening,
-            ),
-          ),
-            ],
-          ),
         ] else
-          const Text('A company administrator maintains these records.'),
+          const ZoomNotice(
+            'A company administrator maintains these records.',
+            tone: ZoomTone.warning,
+          ),
       ],
     );
   }

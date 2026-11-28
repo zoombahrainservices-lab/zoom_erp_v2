@@ -20,6 +20,8 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "party\\_opening\\_%",
         ],
     ),
+    ("jobs", &["job\\_%", "record\\_%"]),
+    ("assets", &["asset\\_%"]),
     ("attachments", &["attachment\\_%"]),
     (
         "access",
@@ -312,6 +314,10 @@ LEFT JOIN LATERAL (
     SELECT t.business_reference, NULL, NULL, NULL, NULL, NULL
     FROM bank_transfers t
     WHERE link.kind = 'bank_transfer' AND t.id = link.id AND t.company_id = e.company_id
+    UNION ALL
+    SELECT jb.code, jb.vertical_id, NULL, NULL, NULL, NULL
+    FROM jobs jb
+    WHERE link.kind = 'job' AND jb.id = link.id AND jb.company_id = e.company_id
     LIMIT 1
 ) doc ON true
 LEFT JOIN LATERAL (

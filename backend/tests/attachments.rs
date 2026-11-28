@@ -161,6 +161,7 @@ async fn document_files_do_not_post_and_restore_matches_checksums() {
     .await;
     let revenue = account(&app, &admin, company, "4000", "Sales", "income", "revenue").await;
     map_control(&app, &admin, company, "accounts_receivable", &receivable).await;
+    map_control(&app, &admin, company, "default_cash", &cash).await;
     map_control(&app, &admin, company, "opening_balance_equity", &equity).await;
     ok(
         &app,
@@ -838,6 +839,441 @@ fn manifest(rows: &Value, company: Uuid) -> Vec<ManifestEntry> {
         .collect()
 }
 
+#[tokio::test]
+#[ignore]
+async fn local_reading_rejects_a_cv_as_cpr_and_reminds_on_a_permit() {
+    let _permit = GATE.acquire().await.unwrap();
+    let runtime = test_config();
+    let migrator = migrator_pool();
+    reset(&migrator).await;
+    create_user(&migrator, "att.user.admin", ADMIN_PASSWORD, false)
+        .await
+        .unwrap();
+    create_user(&migrator, "att.user.viewer", VIEWER_PASSWORD, false)
+        .await
+        .unwrap();
+    create_company(&migrator, "Test Attachments Read")
+        .await
+        .unwrap();
+    grant_membership(
+        &migrator,
+        "att.user.admin",
+        "Test Attachments Read",
+        "company_administrator",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
+    grant_membership(
+        &migrator,
+        "att.user.viewer",
+        "Test Attachments Read",
+        "viewer",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
+    let directory = std::env::temp_dir().join(format!("zoom-readings-{}", Uuid::new_v4()));
+    let (app, _state) = router(&runtime, &directory, 20 * 1024 * 1024, 1);
+    let admin = token(&app, "att.user.admin", ADMIN_PASSWORD).await;
+    let viewer = token(&app, "att.user.viewer", VIEWER_PASSWORD).await;
+    let company = company_id(&migrator, "Test Attachments Read").await;
+    let journals_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM journals WHERE company_id = $1 AND state = 'posted'",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    let staff = json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/staff"),
+        &admin,
+        &json!({
+            "staff_number": "E-14",
+            "name": "Hassan Yusuf",
+            "status": "active",
+            "residence_class": "other",
+            "residence_basis": "sponsored"
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(staff["identity_confirmed"], false);
+    let staff_id = staff["id"].as_str().unwrap();
+    sqlx::query(
+        "INSERT INTO asset_requirement_rules (
+            company_id, code, document_type_id, applies_to, nationality_class, source_note
+         )
+         SELECT $1, 'staff_cpr_other', id, 'staff', 'other', 'CPR stays required until a CPR card is saved.'
+         FROM asset_document_types
+         WHERE company_id = $1 AND code = 'cpr'",
+    )
+    .bind(company)
+    .execute(&migrator)
+    .await
+    .unwrap();
+    let cv = text_pdf("Curriculum Vitae\nName: Sara Ali\nWork experience\nEducation\n");
+    let wrong = read_upload(&app, &admin, company, "cv.pdf", "cpr", &cv).await;
+    assert_eq!(wrong["reading"]["accepted"], false);
+    assert_eq!(wrong["reading"]["kind"], "cv");
+    assert_eq!(wrong["reading"]["activates_staff"], false);
+    assert_eq!(wrong["reading"]["confirms_identity"], false);
+    assert_eq!(
+        wrong["reading"]["message"],
+        "This looks like a CV. Save it under CV, or choose the employee’s CPR card."
+    );
+    let staff_after = json_ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/staff/{staff_id}"),
+        &admin,
+        "",
+    )
+    .await;
+    assert_eq!(staff_after["identity_confirmed"], false);
+    assert_eq!(staff_after["status"], "active");
+    let cpr = staff_after["checklist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["document_type"] == "cpr")
+        .unwrap();
+    assert_eq!(cpr["state"], "missing");
+    let denied_identity = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/staff/{staff_id}/confirm-identity"),
+        Some(&admin),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(
+        denied_identity.0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        denied_identity.1
+    );
+    let reading_id = wrong["reading"]["id"].as_str().unwrap();
+    let hidden = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/document-readings/{reading_id}"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(hidden.0, StatusCode::FORBIDDEN, "{}", hidden.1);
+    let visible = json_ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/document-readings/{reading_id}"),
+        &admin,
+        "",
+    )
+    .await;
+    assert!(
+        visible["text"]
+            .as_str()
+            .unwrap()
+            .contains("Curriculum Vitae")
+    );
+    let corrected = json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/document-readings/{reading_id}"),
+        &admin,
+        &json!({"kind": "cv"}).to_string(),
+    )
+    .await;
+    assert_eq!(corrected["corrected_kind"], "cv");
+    let duplicate = read_upload(&app, &admin, company, "cv-again.pdf", "cpr", &cv).await;
+    assert_eq!(duplicate["reading"]["accepted"], false);
+    assert!(
+        duplicate["reading"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cv.pdf")
+    );
+    let expiry: String = sqlx::query_scalar("SELECT (CURRENT_DATE + 60)::text")
+        .fetch_one(&migrator)
+        .await
+        .unwrap();
+    let permit = text_pdf(&format!(
+        "Residence Permit\nName: HASSAN YUSUF\nRP No: 001234567\nBranch: Manama\nDate of issue: 2024-01-14\nExpiry date: {expiry}\n"
+    ));
+    let read = read_upload(&app, &admin, company, "rp.pdf", "residence_permit", &permit).await;
+    assert_eq!(read["reading"]["accepted"], true);
+    assert_eq!(read["reading"]["kind"], "residence_permit");
+    assert_eq!(read["reading"]["activates_staff"], false);
+    let fields = read["reading"]["fields"].as_array().unwrap();
+    let number = fields
+        .iter()
+        .find(|field| field["field"] == "document_number")
+        .unwrap();
+    assert_eq!(number["value"], "001234567");
+    let expiry_field = fields
+        .iter()
+        .find(|field| field["field"] == "expiry_date")
+        .unwrap();
+    assert_eq!(expiry_field["value"], expiry);
+    let type_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM asset_document_types WHERE company_id = $1 AND code = 'residence_permit'",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    let saved = json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/asset-documents"),
+        &admin,
+        &json!({
+            "staff_id": staff_id,
+            "document_type_id": type_id,
+            "reference_number": number["value"],
+            "issuer_name": "Manama",
+            "title": "HASSAN YUSUF",
+            "issue_date": "2024-01-14",
+            "expiry_date": expiry,
+            "expiry_state": "dated"
+        })
+        .to_string(),
+    )
+    .await;
+    let document_id = saved["id"].as_str().unwrap();
+    json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/asset-documents/{document_id}/review"),
+        &admin,
+        &json!({"decision": "confirm", "version": 1}).to_string(),
+    )
+    .await;
+    json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/asset-reminders/run"),
+        &admin,
+        "",
+    )
+    .await;
+    let reminders: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM asset_notifications
+         WHERE company_id = $1 AND document_id = $2 AND kind = 'expiry'",
+    )
+    .bind(company)
+    .bind(Uuid::parse_str(document_id).unwrap())
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert!(reminders >= 1, "expiry reminder was not scheduled");
+    let scan = read_image(
+        &app,
+        &admin,
+        company,
+        "rp-scan.png",
+        "residence_permit",
+        &scanned_permit(&expiry),
+    )
+    .await;
+    assert_eq!(scan["reading"]["accepted"], true);
+    assert_eq!(scan["reading"]["kind"], "residence_permit");
+    assert!(
+        scan["reading"]["model_status"]
+            .as_str()
+            .unwrap()
+            .contains("local model was not used")
+    );
+    let scan_fields = scan["reading"]["fields"].as_array().unwrap();
+    let scan_number = scan_fields
+        .iter()
+        .find(|field| field["field"] == "document_number")
+        .unwrap();
+    assert_eq!(scan_number["value"], "001234567");
+    let scan_expiry = scan_fields
+        .iter()
+        .find(|field| field["field"] == "expiry_date")
+        .unwrap();
+    assert_eq!(scan_expiry["value"], expiry);
+    let scanned = json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/asset-documents"),
+        &admin,
+        &json!({
+            "staff_id": staff_id,
+            "document_type_id": type_id,
+            "reference_number": scan_number["value"],
+            "issuer_name": "Manama",
+            "title": "HASSAN YUSUF",
+            "issue_date": "2024-01-15",
+            "expiry_date": expiry,
+            "expiry_state": "dated"
+        })
+        .to_string(),
+    )
+    .await;
+    let scanned_id = scanned["id"].as_str().unwrap();
+    json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/asset-documents/{scanned_id}/review"),
+        &admin,
+        &json!({"decision": "confirm", "version": 1}).to_string(),
+    )
+    .await;
+    json_ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/asset-reminders/run"),
+        &admin,
+        "",
+    )
+    .await;
+    let scanned_reminders: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM asset_notifications
+         WHERE company_id = $1 AND document_id = $2 AND kind = 'expiry'",
+    )
+    .bind(company)
+    .bind(Uuid::parse_str(scanned_id).unwrap())
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert!(
+        scanned_reminders >= 1,
+        "scanned permit reminder was not scheduled"
+    );
+    let journals_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM journals WHERE company_id = $1 AND state = 'posted'",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(journals_after, journals_before);
+}
+
+fn scanned_permit(expiry_iso: &str) -> Vec<u8> {
+    let png = std::env::temp_dir().join(format!("zoom-rp-{}.png", Uuid::new_v4()));
+    let script = png.with_extension("ps1");
+    let png_path = png.display().to_string().replace('\'', "''");
+    let body = format!(
+        "$ErrorActionPreference = 'Stop'\nAdd-Type -AssemblyName System.Drawing\n$bmp = New-Object System.Drawing.Bitmap 1600, 1000\n$g = [System.Drawing.Graphics]::FromImage($bmp)\n$g.Clear([System.Drawing.Color]::White)\n$g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias\n$font = New-Object System.Drawing.Font 'Arial', 48\n$text = @'\nResidence Permit\nName: HASSAN YUSUF\nRP No: 001234567\nBranch: Manama\nDate of issue: 2024-01-15\nExpiry date: {expiry_iso}\n'@\n$g.DrawString($text, $font, [System.Drawing.Brushes]::Black, 60, 50)\n$bmp.Save('{png_path}', [System.Drawing.Imaging.ImageFormat]::Png)\n$g.Dispose()\n$bmp.Dispose()\n"
+    );
+    std::fs::write(&script, &body).unwrap();
+    let status = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .status()
+        .expect("PowerShell should render the scanned permit");
+    assert!(status.success(), "the scanned permit image was not created");
+    let bytes = std::fs::read(&png).unwrap();
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_file(&script);
+    bytes
+}
+
+fn text_pdf(text: &str) -> Vec<u8> {
+    let lines = text
+        .lines()
+        .map(|line| format!("({line}) Tj\n"))
+        .collect::<String>();
+    let stream = format!("BT\n{lines}ET\n");
+    let page = format!(
+        "%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>endobj\n4 0 obj<< /Length {} >>stream\n{stream}endstream\nendobj\ntrailer<< /Root 1 0 R >>\n%%EOF",
+        stream.len()
+    );
+    page.into_bytes()
+}
+
+async fn read_image(
+    app: &axum::Router,
+    token: &str,
+    company: Uuid,
+    file_name: &str,
+    expected_kind: &str,
+    file: &[u8],
+) -> Value {
+    read_file(
+        app,
+        token,
+        company,
+        file_name,
+        "image/png",
+        expected_kind,
+        file,
+    )
+    .await
+}
+
+async fn read_upload(
+    app: &axum::Router,
+    token: &str,
+    company: Uuid,
+    file_name: &str,
+    expected_kind: &str,
+    file: &[u8],
+) -> Value {
+    read_file(
+        app,
+        token,
+        company,
+        file_name,
+        "application/pdf",
+        expected_kind,
+        file,
+    )
+    .await
+}
+
+async fn read_file(
+    app: &axum::Router,
+    token: &str,
+    company: Uuid,
+    file_name: &str,
+    content_type: &str,
+    expected_kind: &str,
+    file: &[u8],
+) -> Value {
+    let boundary = "ZoomReadingBoundary7f3a";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"expected_kind\"\r\n\r\n{expected_kind}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend(file);
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/companies/{company}/asset-documents/suggest-file"))
+                .header("authorization", format!("Bearer {token}"))
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn json_ok(app: &axum::Router, method: &str, uri: &str, token: &str, body: &str) -> Value {
+    let (status, response) = call(app, method, uri, Some(token), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{uri} {response}");
+    serde_json::from_str(&response).unwrap()
+}
+
 fn pdf() -> Vec<u8> {
     b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF".to_vec()
 }
@@ -990,7 +1426,8 @@ fn party(name: &str) -> String {
         "billing_address": "Manama",
         "tax_identifier": "200000001",
         "phone": "",
-        "email": ""
+        "email": "",
+        "duplicate_confirmed": true
     })
     .to_string()
 }

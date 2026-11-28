@@ -1,0 +1,3 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,amount,project_code,amount_meaning,notes
+supplier_bill,ADW-2026-118,ZGC-EVN-BIL-2026-000002,2026-11-13,BHD,AdWorks Media,MIT,500.000,MIT-001,unspecified,Single amount column. It matches the document total. It is not labeled as the project share. Needs review until the user says whether 500.000 is the document total or the allocation.
+supplier_bill,LENS-4471,ZGC-EVN-BIL-2026-000001,2026-11-11,BHD,Lens Studio,MIT,300.000,MIT-001,allocate_whole_document,Explicit whole-document case. The 300.000 is the document total and the share is the whole posted bill. The bill is already attributed at 100 percent through its header job.

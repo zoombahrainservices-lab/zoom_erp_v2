@@ -1,12 +1,59 @@
 import 'package:flutter/material.dart';
 
 import 'date_fields.dart';
+import 'record_removal.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
 import 'money.dart';
 import 'operation_recovery.dart';
+import 'shell/zoom_nav.dart';
+import 'shell/zoom_navigation.dart';
+import 'ui/zoom_control_panel.dart';
+import 'ui/zoom_list_view.dart';
+import 'ui/zoom_record_form.dart';
 import 'work_context.dart';
 import 'zoom_design.dart';
+import 'zoom_layout.dart';
+
+/// The page size [LedgerApi.journals] asks the server for.
+const _journalPageSize = 25;
+
+/// Label sits on the outline so it never covers the value. Callers stack
+/// these with [ZoomSpace.field] between them.
+InputDecoration _journalCompact(String hint) {
+  return _journalFieldDecoration(hint).copyWith(
+    labelText: null,
+    hintText: hint,
+    floatingLabelBehavior: FloatingLabelBehavior.never,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+  );
+}
+
+InputDecoration _journalFieldDecoration(String label) {
+  const border = OutlineInputBorder(
+    borderSide: BorderSide(color: ZoomColors.line),
+  );
+  return const InputDecoration(
+    floatingLabelBehavior: FloatingLabelBehavior.always,
+    filled: true,
+    fillColor: ZoomColors.surface,
+    contentPadding: EdgeInsets.fromLTRB(12, 18, 12, 14),
+    labelStyle: ZoomType.muted,
+    floatingLabelStyle: TextStyle(
+      color: ZoomColors.muted,
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    ),
+  ).copyWith(
+    labelText: label,
+    border: border,
+    enabledBorder: border,
+    disabledBorder: border,
+    focusedBorder: const OutlineInputBorder(
+      borderSide: BorderSide(color: ZoomColors.action, width: 1.5),
+    ),
+  );
+}
 
 class JournalsScreen extends StatefulWidget {
   const JournalsScreen({
@@ -34,6 +81,50 @@ class JournalsScreen extends StatefulWidget {
 
   @override
   State<JournalsScreen> createState() => _JournalsScreenState();
+}
+
+class _JournalLineHeader extends StatelessWidget {
+  const _JournalLineHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 40,
+      color: ZoomColors.heading,
+      child: const Row(
+        children: [
+          Expanded(
+            flex: 3,
+            child: Text('Account', style: ZoomType.tableHeader),
+          ),
+          SizedBox(width: 8),
+          Expanded(
+            flex: 3,
+            child: Text('Description', style: ZoomType.tableHeader),
+          ),
+          SizedBox(width: 8),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Debit',
+              textAlign: TextAlign.right,
+              style: ZoomType.tableHeader,
+            ),
+          ),
+          SizedBox(width: 8),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Credit',
+              textAlign: TextAlign.right,
+              style: ZoomType.tableHeader,
+            ),
+          ),
+          SizedBox(width: 40),
+        ],
+      ),
+    );
+  }
 }
 
 class _LineEditors {
@@ -543,6 +634,88 @@ class _JournalsScreenState extends State<JournalsScreen> {
     }
   }
 
+  String? _settlementEntry(JournalEntry journal) {
+    return switch (journal.settlementDocumentKind) {
+      'customer_receipt' => 'receipts',
+      'supplier_payment' => 'supplier-payments',
+      'direct_expense' => 'expenses',
+      _ => null,
+    };
+  }
+
+  bool _canOpenSettlement(JournalEntry journal) {
+    final entry = _settlementEntry(journal);
+    final documentId = journal.settlementDocumentId;
+    if (entry == null || documentId == null || documentId.isEmpty) {
+      return false;
+    }
+    final nav = ZoomNav.maybeOf(context);
+    if (nav == null) {
+      return false;
+    }
+    final location = locateEntry(entry);
+    if (location == null ||
+        !location.item.shown ||
+        !location.item.allowed(nav.access)) {
+      return false;
+    }
+    return true;
+  }
+
+  void _openSettlement(JournalEntry journal) {
+    final entry = _settlementEntry(journal);
+    final documentId = journal.settlementDocumentId;
+    if (entry == null || documentId == null) {
+      return;
+    }
+    ZoomNav.maybeOf(context)?.open(entry, ZoomOpenArgs(recordId: documentId));
+  }
+
+  Future<void> _openOwningDocumentOrReverse(String journalId) async {
+    try {
+      final entry = await widget.api.journal(
+        widget.token,
+        widget.companyId,
+        journalId,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (_canOpenSettlement(entry)) {
+        _openSettlement(entry);
+        return;
+      }
+    } on LedgerException catch (error) {
+      _fail(error);
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    confirmRecordRemoval(
+      context: context,
+      post: (path, body) => widget.api.recordAction(
+        widget.token,
+        widget.companyId,
+        path,
+        body,
+      ),
+      kind: 'journal',
+      ids: [journalId],
+      preferredAction: 'reverse',
+      onFinished: _loadList,
+    );
+  }
+
+  String _settlementLabel(JournalEntry journal) {
+    return switch (journal.settlementDocumentKind) {
+      'customer_receipt' => 'Open receipt',
+      'supplier_payment' => 'Open payment',
+      'direct_expense' => 'Open expense',
+      _ => 'Open document',
+    };
+  }
+
   Future<void> _reverse() async {
     final current = _open;
     if (_busy || current == null) {
@@ -560,10 +733,12 @@ class _JournalsScreenState extends State<JournalsScreen> {
             const Text(
               'This creates a new posted journal that swaps every debit and credit. The original stays posted.',
             ),
+            const SizedBox(height: ZoomSpace.field),
             AccountingDateField(controller: date, label: 'Reversal date'),
+            const SizedBox(height: ZoomSpace.field),
             TextField(
               controller: reason,
-              decoration: const InputDecoration(labelText: 'Reason'),
+              decoration: _journalFieldDecoration('Reason'),
             ),
           ],
         ),
@@ -669,10 +844,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         .pending(widget.companyId, verticalId: widget.api.scope.verticalId)
         .where((item) => item.action == action);
     final attempt = pending.isEmpty
-        ? OperationAttempt(
-            companyId: widget.companyId,
-            action: action,
-          )
+        ? OperationAttempt(companyId: widget.companyId, action: action)
         : pending.first;
     attempt.prepare(hashed);
     attempt.uncertain = true;
@@ -685,60 +857,168 @@ class _JournalsScreenState extends State<JournalsScreen> {
     if (_editing || _open != null) {
       return _editor();
     }
+    final first = (_cursors.length - 1) * _journalPageSize + 1;
+    final list = ZoomListView<JournalSummary>(
+      key: const Key('journals-list'),
+      columns: [
+        ZoomColumn(
+          id: 'date',
+          label: 'Date',
+          text: (journal) => journal.accountingDate ?? '',
+          width: 110,
+        ),
+        ZoomColumn(
+          id: 'number',
+          label: 'Number',
+          text: (journal) => journal.postedNumber?.toString() ?? '',
+          width: 100,
+        ),
+        ZoomColumn(
+          id: 'description',
+          label: 'Description',
+          text: (journal) => journal.description,
+          width: 240,
+          flex: 3,
+        ),
+        ZoomColumn(
+          id: 'state',
+          label: 'State',
+          text: (journal) => zoomStateLabel(journal.state),
+          build: (journal) => ZoomStatusTag.state(journal.state),
+          width: 110,
+        ),
+      ],
+      rows: _journals,
+      rowKey: (journal) => journal.id,
+      onOpen: (journal) {
+        if (!_busy) {
+          _openJournal(journal.id);
+        }
+      },
+      loading: _busy && _journals.isEmpty,
+      empty: 'No journals on this page.',
+      rowActions: _canWrite
+          ? (journal) => [
+              ZoomRowAction(
+                label: journal.state == 'draft'
+                    ? 'Delete draft'
+                    : 'Reverse journal',
+                onSelected: () {
+                  if (journal.state == 'draft') {
+                    confirmRecordRemoval(
+                      context: context,
+                      post: (path, body) => widget.api.recordAction(
+                        widget.token,
+                        widget.companyId,
+                        path,
+                        body,
+                      ),
+                      kind: 'journal',
+                      ids: [journal.id],
+                      preferredAction: 'cancel',
+                      onFinished: _loadList,
+                    );
+                    return;
+                  }
+                  _openOwningDocumentOrReverse(journal.id);
+                },
+              ),
+            ]
+          : null,
+    );
     return LedgerPage(
       title: 'Adjustments',
       embedded: widget.embedded,
       children: [
-        const Text(
-          'A normal sale is made under Sale. Use an adjustment only to correct the books by hand.',
-          style: ZoomType.body,
-        ),
-        const SizedBox(height: 12),
-        DropdownButton<String>(
-          value: _stateFilter,
-          items: const [
-            DropdownMenuItem(value: '', child: Text('All states')),
-            DropdownMenuItem(value: 'draft', child: Text('Draft')),
-            DropdownMenuItem(value: 'posted', child: Text('Posted')),
-            DropdownMenuItem(value: 'cancelled', child: Text('Cancelled')),
-          ],
-          onChanged: _busy
+        ZoomControlPanel(
+          crumbs: ZoomNav.maybeOf(context)?.crumbs() ?? const [],
+          primaryLabel: _canWrite ? 'New adjustment' : null,
+          primaryKey: const Key('journal-new'),
+          onPrimary: _busy ? null : _newDraft,
+          onRefresh: _busy ? null : _loadList,
+          refreshing: _busy,
+          pager: _journals.isEmpty
               ? null
-              : (value) {
-                  setState(() {
-                    _stateFilter = value ?? '';
-                    _cursors
-                      ..clear()
-                      ..add(null);
-                  });
-                  _loadList();
-                },
-        ),
-        AccountingDateRange(
-          from: _from,
-          to: _to,
-          enabled: !_busy,
-          financialYearStart: _yearStart,
-          financialYearEnd: _yearEnd,
+              : ZoomPager(
+                  first: first,
+                  last: first + _journals.length - 1,
+                  onPrevious: _busy || _cursors.length <= 1
+                      ? null
+                      : _previousPage,
+                  onNext: _busy || _pendingCursor == null ? null : _nextPage,
+                ),
         ),
         const SizedBox(height: ZoomSpace.chip),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: ZoomToolbarButton(
-            label: 'Apply filters',
-            onPressed: _busy
-                ? null
-                : () {
-                    _cursors
-                      ..clear()
-                      ..add(null);
-                    _loadList();
-                  },
-          ),
+        const Text(
+          'A normal sale is made under Sale. Use an adjustment only to correct the books by hand.',
+          style: ZoomType.muted,
         ),
-        if (_busy && _journals.isEmpty)
-          const Text('Loading journals...', style: ZoomType.body)
-        else if (_error != null) ...[
+        const SizedBox(height: ZoomSpace.chip),
+        Wrap(
+          spacing: ZoomSpace.button,
+          runSpacing: ZoomSpace.chip,
+          crossAxisAlignment: WrapCrossAlignment.end,
+          children: [
+            SizedBox(
+              width: 200,
+              child: DropdownButtonFormField<String>(
+                key: const Key('journal-state-filter'),
+                isExpanded: true,
+                initialValue: _stateFilter,
+                decoration: const InputDecoration(labelText: 'State'),
+                items: const [
+                  DropdownMenuItem(value: '', child: Text('All states')),
+                  DropdownMenuItem(value: 'draft', child: Text('Draft')),
+                  DropdownMenuItem(value: 'posted', child: Text('Posted')),
+                  DropdownMenuItem(
+                    value: 'cancelled',
+                    child: Text('Cancelled'),
+                  ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        setState(() {
+                          _stateFilter = value ?? '';
+                          _cursors
+                            ..clear()
+                            ..add(null);
+                        });
+                        _loadList();
+                      },
+              ),
+            ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: AccountingDateRange(
+                from: _from,
+                to: _to,
+                enabled: !_busy,
+                financialYearStart: _yearStart,
+                financialYearEnd: _yearEnd,
+                onPreset: (_) {
+                  _cursors
+                    ..clear()
+                    ..add(null);
+                  _loadList();
+                },
+              ),
+            ),
+            ZoomOutlineButton(
+              label: 'Apply filters',
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _cursors
+                        ..clear()
+                        ..add(null);
+                      _loadList();
+                    },
+            ),
+          ],
+        ),
+        const SizedBox(height: ZoomSpace.button),
+        if (_error != null) ...[
           LedgerErrorText(_error),
           Align(
             alignment: Alignment.centerLeft,
@@ -748,47 +1028,10 @@ class _JournalsScreenState extends State<JournalsScreen> {
               onPressed: _busy ? null : _loadList,
             ),
           ),
-        ] else ...[
-          const SizedBox(height: ZoomSpace.section),
-          ZoomTable(
-            headers: const ['Date', 'Number', 'Description', 'State'],
-            empty: 'No journals on this page.',
-            emptyKey: const Key('journals-empty'),
-            onRowTap: _busy ? null : (index) => _openJournal(_journals[index].id),
-            rows: [
-              for (final journal in _journals)
-                [
-                  journal.accountingDate ?? '',
-                  journal.postedNumber?.toString() ?? '',
-                  journal.description,
-                  journal.state,
-                ],
-            ],
-          ),
-          const SizedBox(height: ZoomSpace.button),
-          ZoomButtonRow(
-            children: [
-              ZoomOutlineButton(
-                label: 'Previous',
-                onPressed: _busy || _cursors.length <= 1 ? null : _previousPage,
-              ),
-              ZoomOutlineButton(
-                label: 'Next',
-                onPressed: _busy || _pendingCursor == null ? null : _nextPage,
-              ),
-            ],
-          ),
-        ],
-        if (_canWrite) ...[
-          const SizedBox(height: ZoomSpace.section),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ZoomPrimaryButton(
-              label: 'New adjustment',
-              onPressed: _busy ? null : _newDraft,
-            ),
-          ),
-        ],
+        ] else if (!_busy && _journals.isEmpty)
+          KeyedSubtree(key: const Key('journals-empty'), child: list)
+        else
+          list,
         if (!widget.embedded)
           TextButton(
             onPressed: _busy ? null : () => Navigator.pop(context),
@@ -796,6 +1039,252 @@ class _JournalsScreenState extends State<JournalsScreen> {
           ),
       ],
     );
+  }
+
+  Widget _journalLines(List<LedgerAccount> choices, bool readOnly) {
+    final phone = zoomPhone(context);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: ZoomColors.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: ZoomColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!phone) const _JournalLineHeader(),
+          for (var index = 0; index < _lines.length; index += 1)
+            _journalLine(index, choices, readOnly, phone),
+          if (!readOnly)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ZoomPlusButton(
+                onPressed: _busy
+                    ? null
+                    : () {
+                        setState(() => _lines.add(_LineEditors(_onEdit)));
+                        _publishUnsaved();
+                      },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _journalLine(
+    int index,
+    List<LedgerAccount> choices,
+    bool readOnly,
+    bool phone,
+  ) {
+    final line = _lines[index];
+    final account = _accountField(index, choices, readOnly, compact: true);
+    final description = TextField(
+      controller: line.description,
+      enabled: !readOnly && !_busy,
+      decoration: _journalCompact('Description'),
+    );
+    final debit = TextField(
+      key: Key('debit-$index'),
+      controller: line.debit,
+      enabled: !readOnly && !_busy,
+      textAlign: TextAlign.right,
+      decoration: _journalCompact('Debit'),
+      onChanged: (_) => setState(() {}),
+    );
+    final credit = TextField(
+      key: Key('credit-$index'),
+      controller: line.credit,
+      enabled: !readOnly && !_busy,
+      textAlign: TextAlign.right,
+      decoration: _journalCompact('Credit'),
+      onChanged: (_) => setState(() {}),
+    );
+    final remove = SizedBox(
+      width: 40,
+      child: !readOnly && _lines.length > 2
+          ? IconButton(
+              tooltip: 'Remove row',
+              onPressed: _busy
+                  ? null
+                  : () {
+                      final removed = _lines.removeAt(index);
+                      removed.dispose();
+                      setState(() {});
+                      _publishUnsaved();
+                    },
+              icon: const Icon(Icons.delete_outline),
+            )
+          : const SizedBox.shrink(),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: phone
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                account,
+                const SizedBox(height: 8),
+                description,
+                const SizedBox(height: 8),
+                debit,
+                const SizedBox(height: 8),
+                credit,
+                remove,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(flex: 3, child: account),
+                const SizedBox(width: 8),
+                Expanded(flex: 3, child: description),
+                const SizedBox(width: 8),
+                Expanded(flex: 2, child: debit),
+                const SizedBox(width: 8),
+                Expanded(flex: 2, child: credit),
+                remove,
+              ],
+            ),
+    );
+  }
+
+  Widget _accountField(
+    int index,
+    List<LedgerAccount> choices,
+    bool readOnly, {
+    bool compact = false,
+  }) {
+    final selected =
+        choices.any((account) => account.id == _lines[index].accountId)
+        ? _lines[index].accountId
+        : null;
+    return DropdownButtonFormField<String>(
+      key: ValueKey('journal-account-$index-$selected-${choices.length}'),
+      initialValue: selected,
+      isExpanded: true,
+      decoration: compact
+          ? _journalCompact('Account')
+          : _journalFieldDecoration('Account'),
+      hint: Text(
+        readOnly ? _postedAccountLabel(index) : 'Account',
+        overflow: TextOverflow.ellipsis,
+      ),
+      items: [
+        for (final account in choices)
+          DropdownMenuItem(
+            value: account.id,
+            child: Text(
+              '${account.code} ${account.name}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: readOnly || _busy
+          ? null
+          : (value) {
+              setState(() => _lines[index].accountId = value);
+              _publishUnsaved();
+            },
+    );
+  }
+
+  Widget _totalsBar(BhdColumnTotals totals) {
+    final balanced = totals.difference == '0.000' || totals.difference == '0';
+    final differenceStyle = ZoomType.body.copyWith(
+      color: balanced ? ZoomColors.success : ZoomColors.danger,
+      fontWeight: FontWeight.w700,
+    );
+    return Column(
+      children: [
+        ZoomAmountRow('Debit', totals.debit, key: const Key('debit-total')),
+        ZoomAmountRow('Credit', totals.credit, key: const Key('credit-total')),
+        Padding(
+          key: const Key('difference'),
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            children: [
+              Expanded(child: Text('Difference', style: differenceStyle)),
+              Text(totals.difference, textAlign: TextAlign.right, style: differenceStyle),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _shownDate() {
+    final parsed = dateFromApi(_date.text.trim());
+    if (parsed != null) {
+      return dateToDisplay(parsed);
+    }
+    final raw = _date.text.trim();
+    return raw.isEmpty ? '—' : raw;
+  }
+
+  List<Widget> _postedJournal(JournalEntry? journal, BhdColumnTotals totals) {
+    return [
+      ZoomFormCard(
+        title: journal?.postedNumber != null
+            ? 'Journal number ${journal!.postedNumber}'
+            : 'Journal',
+        note: journal == null ? null : zoomStateLabel(journal.state),
+        children: [
+          if (journal?.reversalOfJournalId != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _openJournal(journal!.reversalOfJournalId!),
+                child: const Text('Original journal'),
+              ),
+            ),
+          if (journal?.reversedByJournalId != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _openJournal(journal!.reversedByJournalId!),
+                child: const Text('Reversal journal'),
+              ),
+            ),
+          if (journal?.reversalReason != null)
+            Text(
+              'Reversal reason: ${journal!.reversalReason}',
+              style: ZoomType.body,
+            ),
+          ZoomFieldGroup(
+            fields: [
+              ZoomField.text('Accounting date', _shownDate()),
+              ZoomField.text('Description', _description.text.trim()),
+              ZoomField.text('Reference', _reference.text.trim()),
+            ],
+          ),
+        ],
+      ),
+      const SizedBox(height: ZoomSpace.section),
+      ZoomTable(
+        fitWidth: true,
+        headers: const ['Account', 'Line description', 'Debit', 'Credit'],
+        amountFrom: 2,
+        columnFlex: const [2.2, 3, 1.2, 1.2],
+        rows: [
+          for (var index = 0; index < _lines.length; index += 1)
+            [
+              _postedAccountLabel(index),
+              _lines[index].description.text,
+              _lines[index].debit.text,
+              _lines[index].credit.text,
+            ],
+        ],
+      ),
+      const SizedBox(height: ZoomSpace.section),
+      _totalsBar(totals),
+    ];
   }
 
   Widget _editor() {
@@ -825,151 +1314,104 @@ class _JournalsScreenState extends State<JournalsScreen> {
         title: journal?.state == 'posted' ? 'Posted journal' : 'Journal draft',
         embedded: widget.embedded,
         children: [
-          if (journal?.postedNumber != null)
-            Text('Journal number ${journal!.postedNumber}'),
-          if (journal?.reversalOfJournalId != null)
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : () => _openJournal(journal!.reversalOfJournalId!),
-              child: const Text('Original journal'),
-            ),
-          if (journal?.reversedByJournalId != null)
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : () => _openJournal(journal!.reversedByJournalId!),
-              child: const Text('Reversal journal'),
-            ),
-          if (journal?.reversalReason != null)
-            Text('Reversal reason: ${journal!.reversalReason}'),
-          AccountingDateField(
-            controller: _date,
-            label: 'Accounting date',
-            enabled: !readOnly && !_busy,
-          ),
-          TextField(
-            controller: _description,
-            enabled: !readOnly && !_busy,
-            decoration: const InputDecoration(labelText: 'Description'),
-          ),
-          TextField(
-            controller: _reference,
-            enabled: !readOnly && !_busy,
-            decoration: const InputDecoration(
-              labelText: 'Reference (optional)',
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (var index = 0; index < _lines.length; index += 1) ...[
-            DropdownButton<String>(
-              value:
-                  choices.any(
-                    (account) => account.id == _lines[index].accountId,
-                  )
-                  ? _lines[index].accountId
-                  : null,
-              hint: Text(readOnly ? _postedAccountLabel(index) : 'Account'),
-              items: [
-                for (final account in choices)
-                  DropdownMenuItem(
-                    value: account.id,
-                    child: Text('${account.code} ${account.name}'),
+          if (readOnly) ..._postedJournal(journal, totals),
+          if (!readOnly) ...[
+          ZoomFormCard(
+            title: journal?.postedNumber != null
+                ? 'Journal number ${journal!.postedNumber}'
+                : 'Journal draft',
+            note: journal == null ? null : zoomStateLabel(journal.state),
+            children: [
+              if (journal?.reversalOfJournalId != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _openJournal(journal!.reversalOfJournalId!),
+                    child: const Text('Original journal'),
                   ),
-              ],
-              onChanged: readOnly || _busy
-                  ? null
-                  : (value) {
-                      setState(() => _lines[index].accountId = value);
-                      _publishUnsaved();
-                    },
-            ),
-            TextField(
-              controller: _lines[index].description,
-              enabled: !readOnly && !_busy,
-              decoration: const InputDecoration(labelText: 'Line description'),
-            ),
-            TextField(
-              key: Key('debit-$index'),
-              controller: _lines[index].debit,
-              enabled: !readOnly && !_busy,
-              decoration: const InputDecoration(labelText: 'Debit'),
-              onChanged: (_) => setState(() {}),
-            ),
-            TextField(
-              key: Key('credit-$index'),
-              controller: _lines[index].credit,
-              enabled: !readOnly && !_busy,
-              decoration: const InputDecoration(labelText: 'Credit'),
-              onChanged: (_) => setState(() {}),
-            ),
-            if (!readOnly && _lines.length > 2)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: ZoomDangerButton(
-                  label: 'Remove line',
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          final removed = _lines.removeAt(index);
-                          removed.dispose();
-                          setState(() {});
-                          _publishUnsaved();
-                        },
                 ),
+              if (journal?.reversedByJournalId != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _openJournal(journal!.reversedByJournalId!),
+                    child: const Text('Reversal journal'),
+                  ),
+                ),
+              if (journal?.reversalReason != null)
+                Text(
+                  'Reversal reason: ${journal!.reversalReason}',
+                  style: ZoomType.body,
+                ),
+              AccountingDateField(
+                controller: _date,
+                label: 'Accounting date',
+                enabled: !readOnly && !_busy,
               ),
-            const Divider(),
+              TextField(
+                controller: _description,
+                enabled: !readOnly && !_busy,
+                decoration: _journalFieldDecoration('Description'),
+              ),
+              TextField(
+                controller: _reference,
+                enabled: !readOnly && !_busy,
+                decoration: _journalFieldDecoration('Reference (optional)'),
+              ),
+            ],
+          ),
+          const SizedBox(height: ZoomSpace.page),
+          _journalLines(choices, readOnly),
+          const SizedBox(height: ZoomSpace.page),
+          _totalsBar(totals),
           ],
-          Text('Debit total ${totals.debit}', key: const Key('debit-total')),
-          Text('Credit total ${totals.credit}', key: const Key('credit-total')),
-          Text('Difference ${totals.difference}', key: const Key('difference')),
           if (totals.error != null) LedgerErrorText(totals.error),
           LedgerErrorText(_error),
-          const SizedBox(height: 12),
+          const SizedBox(height: ZoomSpace.section),
           if (!readOnly && _canWrite) ...[
             Align(
-              alignment: Alignment.centerLeft,
-              child: ZoomOutlineButton(
-                label: 'Add line',
-                onPressed: _busy
-                    ? null
-                    : () {
-                        setState(() => _lines.add(_LineEditors(_onEdit)));
-                        _publishUnsaved();
-                      },
+              alignment: Alignment.centerRight,
+              child: ZoomButtonRow(
+                children: [
+                  if (journal != null)
+                    ZoomDangerButton(
+                      label: 'Delete',
+                      onPressed: _busy ? null : _cancelDraft,
+                    ),
+                  ZoomOutlineButton(
+                    label: 'Save draft',
+                    onPressed: _busy ? null : _save,
+                  ),
+                  ZoomPrimaryButton(
+                    label: 'Post',
+                    onPressed: _busy ? null : _post,
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: ZoomSpace.button),
-            ZoomButtonRow(
-              expand: true,
-              children: [
-                ZoomOutlineButton(
-                  label: 'Save draft',
-                  onPressed: _busy ? null : _save,
-                ),
-                ZoomPrimaryButton(label: 'Post', onPressed: _busy ? null : _post),
-              ],
-            ),
-            if (journal != null)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: ZoomQuietButton(
-                  label: 'Cancel draft',
-                  onPressed: _busy ? null : _cancelDraft,
-                ),
-              ),
           ],
           if (readOnly &&
               _canWrite &&
               journal?.state == 'posted' &&
-              journal?.reversedByJournalId == null)
+              journal?.reversedByJournalId == null) ...[
             Align(
               alignment: Alignment.centerLeft,
-              child: ZoomDangerButton(
-                label: 'Reverse',
-                onPressed: _busy ? null : _reverse,
-              ),
+              child: journal != null && _canOpenSettlement(journal)
+                  ? ZoomOutlineButton(
+                      label: _settlementLabel(journal),
+                      onPressed: _busy ? null : () => _openSettlement(journal),
+                    )
+                  : ZoomDangerButton(
+                      label: 'Delete',
+                      onPressed: _busy ? null : _reverse,
+                    ),
             ),
+            const SizedBox(height: ZoomSpace.chip),
+          ],
           Align(
             alignment: Alignment.centerLeft,
             child: ZoomQuietButton(

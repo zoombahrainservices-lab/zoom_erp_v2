@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'shell/zoom_nav.dart';
 import 'zoom_design.dart';
 
 class LedgerPage extends StatelessWidget {
@@ -7,28 +8,36 @@ class LedgerPage extends StatelessWidget {
     required this.title,
     required this.children,
     this.embedded = false,
+    this.maxWidth = 980,
     super.key,
   });
 
   final String title;
   final List<Widget> children;
   final bool embedded;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
+    // Inside the shell the breadcrumbs already name the page.
+    final inShell = embedded && ZoomNav.maybeOf(context) != null;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(title, style: ZoomType.pageTitle),
-        const SizedBox(height: ZoomSpace.section),
+        if (!inShell) ...[
+          Text(title, style: ZoomType.pageTitle),
+          const SizedBox(height: ZoomSpace.section),
+        ],
         ...children,
       ],
     );
     if (embedded) {
       return Align(
-        alignment: Alignment.topCenter,
+        alignment: inShell ? Alignment.topLeft : Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 980),
+          constraints: BoxConstraints(
+            maxWidth: inShell && maxWidth < 1200 ? 1200 : maxWidth,
+          ),
           child: content,
         ),
       );

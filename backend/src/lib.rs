@@ -1,28 +1,58 @@
 mod access;
 mod admin_http;
 mod api;
+mod api_error;
+mod assets;
+mod assets_rules;
 mod attachments;
 mod attachments_http;
 mod audit;
 mod banking;
 mod banking_http;
+mod business_results;
+mod commercial;
+mod commercial_http;
 mod company_setup;
 mod config;
+mod contacts;
 mod corrections;
 mod corrections_http;
+mod currencies;
 mod db;
 mod diagnostics;
+mod document_access;
+mod document_marks;
+mod document_marks_http;
+mod document_read;
+mod expense_import;
 mod extract;
+mod fx;
+mod import_analyze;
+mod import_filing;
+mod import_parse;
+mod imports;
+mod imports_http;
+mod iso4217;
+mod jobs;
 mod ledger;
 mod ledger_http;
 mod mfa;
 mod money;
 mod numbering;
+mod operations;
 mod party_reconciliation;
 mod password;
+mod project_allocation_import;
+mod project_finance;
+mod project_reports;
 mod provision;
 mod purchases;
 mod purchases_http;
+mod receivables;
+mod record_notes;
+mod recurring_bills;
+mod removal;
+mod removal_http;
 mod reports;
 mod routes;
 mod sales;
@@ -33,6 +63,8 @@ mod session;
 mod state;
 mod statements;
 mod token;
+mod transactions_report;
+mod vehicle_batch;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +74,7 @@ use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 
 pub use api::router as api_router;
+pub use assets_rules::CivilDate;
 pub use attachments::{ManifestEntry, verify_restored_files};
 pub use config::{Config, ConfigError, DatabaseConfig};
 pub use db::{DatabaseProbe, DatabaseStatus, PgProbe, lazy_pool};
@@ -52,6 +85,19 @@ pub use provision::{
     disable_user, grant_membership, link_company, migrate, revoke_membership,
 };
 pub use routes::router;
+
+/// Runs the reminder scheduler once. Safe to repeat after a restart.
+pub async fn run_due_reminders_on(pool: &sqlx::PgPool, today: CivilDate) -> Result<i64, String> {
+    assets::process_due_reminders_on(pool, today)
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+pub async fn run_due_obligations(pool: &sqlx::PgPool) -> Result<i64, String> {
+    operations::process_due_obligations(pool)
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
 pub use state::{ApiState, isolated_api_state};
 pub use token::hash_token;
 
@@ -86,12 +132,11 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         return Err(problem.into());
     }
     if schema.status != "current" {
-        tracing::warn!(
-            status = schema.status,
-            applied = ?schema.applied_version,
-            expected = ?schema.expected_version,
-            "the database schema differs from this build"
-        );
+        return Err(format!(
+            "the database schema status is {}. This build will not serve it",
+            schema.status
+        )
+        .into());
     }
     let probe = Arc::new(PgProbe::new(
         pool.clone(),
@@ -113,8 +158,21 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         )
     })?;
     state.demonstration = config.demonstration;
+    state.invoice_list_pilot = config.invoice_list_pilot;
     state.runtime.database_name = config.database.name.clone();
     state.runtime.bind = Some(config.bind);
+    let reminders = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = assets::process_due_reminders(&reminders).await {
+                tracing::warn!(?error, "asset reminder run failed");
+            }
+            if let Err(error) = operations::process_due_obligations(&reminders).await {
+                tracing::warn!(?error, "obligation reminder run failed");
+            }
+            tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        }
+    });
     let app = browser_cors(api::router(state), &config.cors_origins);
     if !config.cors_origins.is_empty() {
         tracing::info!(
@@ -139,6 +197,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         database = %config.database.name,
         build = BUILD_ID,
         built_at = BUILT_AT,
+        mfa_required = config.auth.mfa_required,
+        invoice_list_pilot = config.invoice_list_pilot,
         "backend listening"
     );
     axum::serve(listener, app)

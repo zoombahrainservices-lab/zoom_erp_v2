@@ -6,9 +6,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::{
-    AllocationInput, DocumentInput, DocumentLine, Invoice, InvoiceSummary, LineInput,
-    LinkedDocument, PreparedLine, Quotation, QuotationSummary, Receipt, ReceiptAllocation,
-    ReceiptSummary, TaxCode,
+    AllocationInput, DocumentInput, DocumentLine, Invoice, InvoicePaymentEvent, InvoiceRow,
+    InvoiceSummary, LineInput, LinkedDocument, PreparedLine, Quotation, QuotationSummary, Receipt,
+    ReceiptAllocation, ReceiptSummary, TaxCode,
 };
 
 #[path = "sales_reports.rs"]
@@ -73,6 +73,7 @@ pub(super) struct QuotationSummaryRow {
     customer_name: String,
     total: String,
     operation_reference: String,
+    reference: String,
     pub(super) created_at: String,
 }
 
@@ -86,6 +87,7 @@ impl QuotationSummaryRow {
             customer_name: self.customer_name,
             total: money_text(&self.total),
             operation_reference: self.operation_reference,
+            reference: self.reference,
         }
     }
 }
@@ -103,6 +105,7 @@ pub(super) struct InvoiceSummaryRow {
     outstanding: String,
     allocated_receipts: String,
     applied_credits: String,
+    delivery_note_count: i64,
     operation_reference: String,
     pub(super) created_at: String,
 }
@@ -136,8 +139,70 @@ impl InvoiceSummaryRow {
             outstanding,
             allocated_receipts: receipts,
             applied_credits: credits,
+            delivery_note_count: self.delivery_note_count,
             operation_reference: self.operation_reference,
         }
+    }
+}
+
+/// The totals for every matching invoice, joined to each row of the page.
+/// An empty page still returns one row, with only the totals set.
+#[derive(sqlx::FromRow)]
+pub(super) struct InvoiceListRow {
+    pub(super) total_count: i64,
+    pub(super) total_amount: String,
+    pub(super) total_outstanding: String,
+    pub(super) today: String,
+    id: Option<Uuid>,
+    invoice_date: Option<String>,
+    due_date: Option<String>,
+    document_number: Option<String>,
+    state: Option<String>,
+    customer_name: Option<String>,
+    total: Option<String>,
+    outstanding: Option<String>,
+    allocated_receipts: Option<String>,
+    applied_credits: Option<String>,
+    delivery_note_count: Option<i64>,
+    created_at: Option<String>,
+}
+
+impl InvoiceListRow {
+    /// The row and its page cursor time, or `None` for the totals-only row.
+    pub(super) fn into_row(self, today: &str) -> Option<(InvoiceRow, String)> {
+        let id = self.id?;
+        let state = self.state.unwrap_or_default();
+        let due_date = self.due_date.unwrap_or_default();
+        let total = money_text(self.total.as_deref().unwrap_or("0"));
+        let outstanding = money_text(self.outstanding.as_deref().unwrap_or("0"));
+        let receipts = money_text(self.allocated_receipts.as_deref().unwrap_or("0"));
+        let credits = money_text(self.applied_credits.as_deref().unwrap_or("0"));
+        let (settlement, overdue) = settlement(
+            &state,
+            &total,
+            &outstanding,
+            &receipts,
+            &credits,
+            &due_date,
+            today,
+        );
+        Some((
+            InvoiceRow {
+                id,
+                invoice_date: self.invoice_date.unwrap_or_default(),
+                due_date,
+                document_number: self.document_number,
+                state,
+                settlement,
+                overdue,
+                customer_name: self.customer_name.unwrap_or_default(),
+                total,
+                outstanding,
+                allocated_receipts: receipts,
+                delivery_note_count: self.delivery_note_count.unwrap_or(0),
+            },
+            self.created_at.unwrap_or_default(),
+        ))
     }
 }
 
@@ -152,6 +217,8 @@ pub(super) struct ReceiptSummaryRow {
     amount: String,
     unallocated_amount: String,
     reference: String,
+    description: String,
+    cash_account_name: String,
     pub(super) created_at: String,
 }
 
@@ -167,6 +234,8 @@ impl ReceiptSummaryRow {
             amount: money_text(&self.amount),
             unallocated_amount: money_text(&self.unallocated_amount),
             reference: self.reference,
+            description: self.description,
+            cash_account_name: self.cash_account_name,
         }
     }
 }
@@ -202,7 +271,15 @@ pub(super) async fn insert_quotation(
     input: &DocumentInput,
 ) -> Result<Uuid, LedgerError> {
     let header = commercial_header(tx, company_id, input, false).await?;
-    let (lines, totals) = prepare_lines(tx, company_id, &input.lines, false).await?;
+    let (lines, totals) = prepare_lines(
+        tx,
+        company_id,
+        &input.lines,
+        false,
+        &input.currency,
+        &input.document_date,
+    )
+    .await?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO sales_quotations (
             company_id, organization_id, contact_id, quotation_date, valid_until, reference,
@@ -232,7 +309,35 @@ pub(super) async fn insert_quotation(
     .await
     .map_err(ledger::database)?;
     replace_quotation_lines(tx, id, &lines).await?;
+    persist_currency(tx, company_id, "sales_quotation", id, input, &lines).await?;
     Ok(id)
+}
+
+pub(super) async fn require_company_bank(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    bank_account_id: Option<Uuid>,
+) -> Result<(), LedgerError> {
+    let Some(id) = bank_account_id else {
+        return Ok(());
+    };
+    let found = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM bank_accounts WHERE id = $1 AND company_id = $2
+         )",
+    )
+    .bind(id)
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ledger::database)?;
+    if found {
+        return Ok(());
+    }
+    Err(LedgerError::Validation(
+        "bank_account_id",
+        "Choose a bank account from Banking.",
+    ))
 }
 
 pub(super) async fn insert_invoice(
@@ -243,7 +348,15 @@ pub(super) async fn insert_invoice(
     input: &DocumentInput,
 ) -> Result<Uuid, LedgerError> {
     let header = commercial_header(tx, company_id, input, true).await?;
-    let (lines, totals) = prepare_lines(tx, company_id, &input.lines, true).await?;
+    let (lines, totals) = prepare_lines(
+        tx,
+        company_id,
+        &input.lines,
+        true,
+        &input.currency,
+        &input.document_date,
+    )
+    .await?;
     let due = header
         .secondary_date
         .clone()
@@ -251,14 +364,15 @@ pub(super) async fn insert_invoice(
             "due_before_invoice",
             "Enter a due date on or after the invoice date.",
         ))?;
+    require_company_bank(&mut *tx, company_id, input.bank_account_id).await?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO sales_invoices (
             company_id, organization_id, contact_id, source_quotation_id, invoice_date, due_date,
             reference, description, operation_reference, subtotal, discount_total, tax_total, total, created_by,
-            vertical_id, group_numbering
+            vertical_id, group_numbering, bank_account_id
          ) VALUES (
             $1, $2, $3, $4, $5::date, $6::date, $7, $8, $9, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14,
-            $15, $16
+            $15, $16, $17
          ) RETURNING id",
     )
     .bind(company_id)
@@ -277,10 +391,12 @@ pub(super) async fn insert_invoice(
     .bind(actor)
     .bind(input.vertical_id)
     .bind(input.group_numbering)
+    .bind(input.bank_account_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
     replace_invoice_lines(tx, id, &lines).await?;
+    persist_currency(tx, company_id, "sales_invoice", id, input, &lines).await?;
     Ok(id)
 }
 
@@ -330,6 +446,8 @@ pub(super) async fn prepare_lines(
     company_id: Uuid,
     lines: &[LineInput],
     require_revenue: bool,
+    currency: &crate::currencies::CurrencyInput,
+    document_date: &str,
 ) -> Result<(Vec<PreparedLine>, DocumentTotals), LedgerError> {
     if lines.is_empty() {
         return Err(LedgerError::Validation(
@@ -343,52 +461,110 @@ pub(super) async fn prepare_lines(
             "A document can contain at most 40 lines.",
         ));
     }
+    let locked = crate::fx::lock_input(currency, document_date)?;
     let mut prepared = Vec::with_capacity(lines.len());
     let mut amounts = Vec::with_capacity(lines.len());
     for line in lines {
         let quantity = sales_math::parse_quantity(&line.quantity).map_err(math_error)?;
-        let unit_price = money::parse_amount(&line.unit_price).map_err(|_| {
-            LedgerError::Validation(
-                "amount_invalid",
-                "Enter a non-negative decimal amount such as 100.000.",
-            )
-        })?;
-        let discount_value = if line.discount_kind == "percent" {
-            sales_math::parse_percent(&line.discount_value).map_err(math_error)?
-        } else {
-            money::parse_amount(&line.discount_value).map_err(|_| {
-                LedgerError::Validation(
-                    "discount_invalid",
-                    "The discount must be a percentage from 0 to 100 or an amount that does not exceed the line.",
-                )
-            })?
-        };
+        let unit = clean_unit(&line.unit)?;
         let tax_rate = tax_rate(tx, company_id, line.tax_code_id).await?;
         if require_revenue {
             require_income(tx, company_id, line.revenue_account_id).await?;
         }
-        let priced = sales_math::price_line(
-            quantity,
-            unit_price,
-            &line.discount_kind,
-            discount_value,
-            tax_rate,
-        )
-        .map_err(math_error)?;
+        let (unit_price, discount_value, priced, foreign) = if locked.code
+            == crate::currencies::ACCOUNTING_CURRENCY
+        {
+            let unit_price = money::parse_amount(&line.unit_price).map_err(|_| {
+                LedgerError::Validation(
+                    "amount_invalid",
+                    "Enter a non-negative decimal amount such as 100.000.",
+                )
+            })?;
+            let discount_value = if line.discount_kind == "percent" {
+                sales_math::parse_percent(&line.discount_value).map_err(math_error)?
+            } else {
+                money::parse_amount(&line.discount_value).map_err(|_| {
+                    LedgerError::Validation(
+                        "discount_invalid",
+                        "The discount must be a percentage from 0 to 100 or an amount that does not exceed the line.",
+                    )
+                })?
+            };
+            let priced = sales_math::price_line(
+                quantity,
+                unit_price,
+                &line.discount_kind,
+                discount_value,
+                tax_rate,
+            )
+            .map_err(math_error)?;
+            (unit_price, discount_value, priced, None)
+        } else {
+            let foreign_price =
+                crate::currencies::parse_foreign(&line.unit_price, locked.minor_units)
+                    .map_err(crate::fx::invalid)?;
+            let discount_value = if line.discount_kind == "percent" {
+                sales_math::parse_percent(&line.discount_value).map_err(math_error)?
+            } else {
+                crate::currencies::parse_foreign(&line.discount_value, locked.minor_units)
+                    .map_err(crate::fx::invalid)?
+            };
+            let converted = crate::currencies::convert_line(
+                quantity,
+                foreign_price,
+                &line.discount_kind,
+                discount_value,
+                tax_rate,
+                &locked,
+            )
+            .map_err(crate::fx::invalid)?;
+            let foreign = crate::fx::StoredForeignLine {
+                quantity,
+                unit_price: foreign_price,
+                discount_kind: line.discount_kind.clone(),
+                discount_value,
+                net: converted.foreign_net,
+                tax: converted.foreign_tax,
+            };
+            (
+                converted.bhd_unit_price,
+                converted.bhd_discount_value,
+                converted.amounts,
+                Some(foreign),
+            )
+        };
         amounts.push(priced.clone());
         prepared.push(PreparedLine {
             description: required_text(&line.description, 200, "description")?,
             quantity,
+            unit,
             unit_price,
             discount_kind: line.discount_kind.clone(),
             discount_value,
             tax_code_id: line.tax_code_id,
             revenue_account_id: line.revenue_account_id,
             amounts: priced,
+            foreign,
         });
     }
     let totals = sales_math::sum_lines(&amounts).map_err(math_error)?;
     Ok((prepared, totals))
+}
+
+pub(super) async fn persist_currency(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    kind: &str,
+    document_id: Uuid,
+    input: &DocumentInput,
+    lines: &[PreparedLine],
+) -> Result<(), LedgerError> {
+    let locked = crate::fx::lock_input(&input.currency, &input.document_date)?;
+    let stored: Vec<_> = lines
+        .iter()
+        .filter_map(|line| line.foreign.clone())
+        .collect();
+    crate::fx::store(tx, company_id, kind, document_id, &locked, &stored, None).await
 }
 
 pub(super) async fn replace_quotation_lines(
@@ -404,18 +580,19 @@ pub(super) async fn replace_quotation_lines(
     for (index, line) in lines.iter().enumerate() {
         sqlx::query(
             "INSERT INTO sales_quotation_lines (
-                quotation_id, line_number, description, quantity, unit_price, discount_kind,
+                quotation_id, line_number, description, quantity, unit, unit_price, discount_kind,
                 discount_value, tax_code_id, extended_amount, discount_amount, net_amount,
                 tax_amount, line_total
              ) VALUES (
-                $1, $2, $3, $4::numeric, $5::numeric, $6, $7::numeric, $8,
-                $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13::numeric
+                $1, $2, $3, $4::numeric, $5, $6::numeric, $7, $8::numeric, $9,
+                $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric
              )",
         )
         .bind(quotation_id)
         .bind((index + 1) as i32)
         .bind(&line.description)
         .bind(format_places(line.quantity, 4))
+        .bind(&line.unit)
         .bind(format_money(line.unit_price))
         .bind(&line.discount_kind)
         .bind(discount_text(line))
@@ -445,18 +622,19 @@ pub(super) async fn replace_invoice_lines(
     for (index, line) in lines.iter().enumerate() {
         sqlx::query(
             "INSERT INTO sales_invoice_lines (
-                invoice_id, line_number, description, quantity, unit_price, discount_kind,
+                invoice_id, line_number, description, quantity, unit, unit_price, discount_kind,
                 discount_value, tax_code_id, revenue_account_id, extended_amount, discount_amount,
                 net_amount, tax_amount, line_total
              ) VALUES (
-                $1, $2, $3, $4::numeric, $5::numeric, $6, $7::numeric, $8, $9,
-                $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric
+                $1, $2, $3, $4::numeric, $5, $6::numeric, $7, $8::numeric, $9, $10,
+                $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15::numeric
              )",
         )
         .bind(invoice_id)
         .bind((index + 1) as i32)
         .bind(&line.description)
         .bind(format_places(line.quantity, 4))
+        .bind(&line.unit)
         .bind(format_money(line.unit_price))
         .bind(&line.discount_kind)
         .bind(discount_text(line))
@@ -489,7 +667,7 @@ pub(super) async fn load_quotation(
     let lines = load_lines(
         conn,
         "SELECT l.line_number, l.description, trim(to_char(l.quantity, '999999999990.0000')) AS quantity,
-                trim(to_char(l.unit_price, '99999999999999990.000')) AS unit_price, l.discount_kind,
+                l.unit, trim(to_char(l.unit_price, '99999999999999990.000')) AS unit_price, l.discount_kind,
                 CASE WHEN l.discount_kind = 'percent' THEN trim(to_char(l.discount_value, '990.0000'))
                      ELSE trim(to_char(l.discount_value, '99999999999999990.000')) END AS discount_value,
                 l.tax_code_id, t.code AS tax_code, t.name AS tax_name,
@@ -505,7 +683,17 @@ pub(super) async fn load_quotation(
         quotation_id,
     )
     .await?;
-    Ok(header.into_quotation(lines))
+    let mut quotation = header.into_quotation(lines);
+    apply_currency(
+        conn,
+        "sales_quotation",
+        quotation_id,
+        &quotation.total,
+        &mut quotation.currency,
+        &mut quotation.lines,
+    )
+    .await?;
+    Ok(quotation)
 }
 
 pub(super) async fn load_invoice(
@@ -548,15 +736,27 @@ pub(super) async fn load_invoice(
         .map_err(ledger::database)?;
     let receipts = load_linked_receipts(conn, invoice_id).await?;
     let corrections = load_linked_corrections(conn, invoice_id).await?;
-    Ok(header.into_invoice(
+    let payments = load_payment_history(conn, company_id, invoice_id).await?;
+    let mut invoice = header.into_invoice(
         lines,
         money_text(&outstanding),
         money_text(&allocated_receipts),
         money_text(&applied_credits),
         receipts,
         corrections,
+        payments,
         today,
-    ))
+    );
+    apply_currency(
+        conn,
+        "sales_invoice",
+        invoice_id,
+        &invoice.total,
+        &mut invoice.currency,
+        &mut invoice.lines,
+    )
+    .await?;
+    Ok(invoice)
 }
 
 pub(super) async fn load_receipt(
@@ -583,7 +783,69 @@ pub(super) async fn load_receipt(
     .fetch_all(&mut *conn)
     .await
     .map_err(ledger::database)?;
-    Ok(header.into_receipt(allocations))
+    let mut receipt = header.into_receipt(allocations);
+    let paid = sqlx::query_as::<_, (Option<String>, Option<Uuid>)>(
+        "SELECT bhd_paid::text, fx_journal_id FROM customer_receipts WHERE id = $1 AND company_id = $2",
+    )
+    .bind(receipt_id)
+    .bind(company_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    if let Some((amount, journal)) = paid {
+        if let Some(amount) = amount {
+            receipt.bhd_paid = money_text(&amount);
+        }
+        receipt.fx_journal_id = journal;
+    }
+    let slices = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
+        "SELECT s.allocation_id, s.foreign_amount::text, s.cash_amount::text, s.settlement_rate::text,
+                c.currency_code
+         FROM settlement_slices s
+         INNER JOIN document_currencies c
+           ON c.document_kind = s.document_kind AND c.document_id = s.document_id
+         WHERE s.allocation_kind = 'customer_receipt' AND s.allocation_id = ANY($1::uuid[])",
+    )
+    .bind(receipt.allocations.iter().map(|row| row.id).collect::<Vec<_>>())
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    for allocation in &mut receipt.allocations {
+        if let Some((_, foreign, cash, rate, code)) =
+            slices.iter().find(|row| row.0 == allocation.id)
+        {
+            let foreign = Decimal::from_str(foreign).unwrap_or(Decimal::ZERO);
+            let rate = Decimal::from_str(rate).unwrap_or(Decimal::ONE);
+            let minor = crate::currencies::find(code)
+                .and_then(|entry| entry.minor_units)
+                .unwrap_or(2);
+            allocation.foreign_amount = Some(crate::currencies::format_foreign(foreign, minor));
+            allocation.cash_amount = Some(money_text(cash));
+            allocation.settlement_rate = Some(crate::currencies::format_rate(rate));
+            allocation.rate_direction = Some(crate::currencies::direction(code, rate));
+        }
+    }
+    Ok(receipt)
+}
+
+async fn apply_currency(
+    conn: &mut PgConnection,
+    kind: &str,
+    document_id: Uuid,
+    bhd_total: &str,
+    currency: &mut crate::currencies::CurrencyView,
+    lines: &mut [DocumentLine],
+) -> Result<(), LedgerError> {
+    *currency = crate::fx::view(conn, kind, document_id, bhd_total).await?;
+    let prices = crate::fx::foreign_prices(conn, kind, document_id).await?;
+    for line in lines.iter_mut() {
+        if let Some(found) = prices.iter().find(|row| row.0 == line.line_number) {
+            line.foreign_unit_price = Some(found.1.clone());
+            line.foreign_net = Some(found.2.clone());
+            line.foreign_tax = Some(found.3.clone());
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn current_date(pool: &PgPool) -> Result<String, LedgerError> {
@@ -621,6 +883,26 @@ pub(super) async fn draft_state(
     }
 }
 
+/// Why a draft save matched no row: someone saved it first, or it was issued
+/// or cancelled after the editor opened. Nothing was written.
+pub(super) async fn invoice_save_miss(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    invoice_id: Uuid,
+) -> LedgerError {
+    match invoice_miss(tx, company_id, invoice_id).await {
+        LedgerError::Conflict("stale_version", _) => LedgerError::Conflict(
+            "stale_version",
+            "Someone else saved this draft after you opened it. Your changes were not saved and are still on screen. Reload the draft to see the latest version, then apply your changes again.",
+        ),
+        LedgerError::Conflict("credit_note_required", _) => LedgerError::Conflict(
+            "credit_note_required",
+            "This invoice was issued or cancelled after you opened it, so the draft can no longer change. Your changes were not saved and are still on screen. Correct an issued invoice with a credit note.",
+        ),
+        other => other,
+    }
+}
+
 pub(super) async fn invoice_miss(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -642,7 +924,7 @@ pub(super) async fn invoice_miss(
         ),
         Some(_) => LedgerError::Conflict(
             "credit_note_required",
-            "A posted invoice cannot be edited, deleted, or reversed. Credit notes are not implemented.",
+            "This invoice was posted before it could be deleted. Credit it instead. The original invoice stays.",
         ),
         None => LedgerError::NotFound,
     }
@@ -813,6 +1095,31 @@ pub(super) fn clean_code(input: &str) -> Result<String, LedgerError> {
     }
 }
 
+pub(super) fn clean_unit(input: &str) -> Result<String, LedgerError> {
+    let mut value = input.trim().to_ascii_lowercase();
+    if matches!(
+        value.as_str(),
+        "nos" | "nos." | "no." | "number" | "numbers" | "pc" | "piece" | "pieces"
+    ) {
+        value = "pcs".to_owned();
+    }
+    if value.is_empty() || value == "none" {
+        return Ok(String::new());
+    }
+    const UNITS: &[&str] = &[
+        "pcs", "box", "ltr", "kg", "g", "m", "sqm", "cbm", "hr", "day", "month", "set", "ctn",
+        "pack", "roll", "pair", "trip", "ton",
+    ];
+    if UNITS.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(LedgerError::Validation(
+            "unit",
+            "Choose a unit, or leave it as none.",
+        ))
+    }
+}
+
 pub(super) fn canonical_rate(
     treatment: &str,
     rate: &str,
@@ -832,15 +1139,17 @@ pub(super) fn canonical_rate(
     })?;
     match treatment {
         "standard" => {
-            if format_places(parsed, 3) != sales_math::BAHRAIN_STANDARD_VAT_RATE
-                || output_account_id.is_none()
+            let formatted = format_places(parsed, 3);
+            if output_account_id.is_none()
+                || (formatted != sales_math::BAHRAIN_STANDARD_VAT_RATE
+                    && formatted != sales_math::BAHRAIN_REDUCED_VAT_RATE)
             {
                 return Err(LedgerError::Validation(
                     "tax_rate",
-                    "The current Bahrain standard VAT rate is 10 percent and needs an output VAT liability account.",
+                    "Standard VAT is 5 percent or 10 percent and needs an output VAT liability account.",
                 ));
             }
-            Ok(sales_math::BAHRAIN_STANDARD_VAT_RATE.to_owned())
+            Ok(formatted)
         }
         "zero_rated" | "exempt" | "out_of_scope" => {
             if !parsed.is_zero() || output_account_id.is_some() {
@@ -885,6 +1194,7 @@ pub(super) fn quotation_print_lines(document: &Quotation) -> Vec<String> {
         document.valid_until.as_deref(),
         document,
     );
+    lines.push(currency_line(&document.currency));
     push_commercial(
         &mut lines,
         &document.lines,
@@ -925,7 +1235,7 @@ pub(super) fn invoice_print_lines(document: &Invoice) -> Vec<String> {
         format!("Outstanding: {}", document.outstanding),
         format!("Allocated receipts: {}", document.allocated_receipts),
         format!("Applied credits: {}", document.applied_credits),
-        "Currency: BHD".to_owned(),
+        currency_line(&document.currency),
     ];
     if document.state == "draft" {
         lines.insert(0, "DRAFT".to_owned());
@@ -976,7 +1286,8 @@ pub(super) fn receipt_print_lines(document: &Receipt) -> Vec<String> {
         format!("Amount: {}", document.amount),
         format!("Allocated: {}", document.allocated_total),
         format!("Unallocated: {}", document.unallocated_amount),
-        "Currency: BHD".to_owned(),
+        format!("BHD paid: {}", document.bhd_paid),
+        format!("Carrying amount: {}", document.amount),
         document.policy.clone(),
     ];
     lines.extend(company_customer(
@@ -1095,14 +1406,18 @@ fn push_commercial(
     total: &str,
 ) {
     for line in document_lines {
+        let price = line
+            .foreign_unit_price
+            .as_deref()
+            .unwrap_or(&line.unit_price);
         lines.push(format!(
             "{} qty {} price {} discount {} {} net {} tax {} {} total {}",
             line.description,
             line.quantity,
-            line.unit_price,
+            price,
             line.discount_kind,
             line.discount_value,
-            line.net_amount,
+            line.foreign_net.as_deref().unwrap_or(&line.net_amount),
             line.tax_treatment,
             line.tax_amount,
             line.line_total
@@ -1118,6 +1433,21 @@ fn push_commercial(
     lines.push(format!("Discount: {discount_total}"));
     lines.push(format!("Tax: {tax_total}"));
     lines.push(format!("Total: {total}"));
+}
+
+fn currency_line(currency: &crate::currencies::CurrencyView) -> String {
+    if currency.code == "BHD" {
+        return "Currency: BHD".to_owned();
+    }
+    format!(
+        "Currency: {} · {} · VAT {} · tax point {} · foreign {} · BHD {}",
+        currency.code,
+        currency.rate_direction,
+        currency.vat_direction,
+        currency.tax_point_date,
+        currency.foreign_total.as_deref().unwrap_or(""),
+        currency.bhd_equivalent
+    )
 }
 
 async fn load_lines(
@@ -1140,7 +1470,7 @@ async fn require_customer(
     contact_id: Option<Uuid>,
 ) -> Result<(), LedgerError> {
     let customer = sqlx::query_scalar::<_, bool>(
-        "SELECT is_customer AND active FROM organizations WHERE id = $1 AND company_id = $2",
+        "SELECT is_customer AND active AND archived_at IS NULL FROM organizations WHERE id = $1 AND company_id = $2",
     )
     .bind(organization_id)
     .bind(company_id)
@@ -1307,6 +1637,18 @@ pub(super) fn settlement(
 }
 
 #[cfg(test)]
+mod unit_tests {
+    use super::clean_unit;
+
+    #[test]
+    fn nos_is_stored_as_pieces() {
+        assert_eq!(clean_unit("Nos").unwrap(), "pcs");
+        assert_eq!(clean_unit("Sqm").unwrap(), "sqm");
+        assert_eq!(clean_unit("").unwrap(), "");
+    }
+}
+
+#[cfg(test)]
 mod settlement_tests {
     use super::settlement;
 
@@ -1361,6 +1703,7 @@ struct LineRow {
     line_number: i32,
     description: String,
     quantity: String,
+    unit: String,
     unit_price: String,
     discount_kind: String,
     discount_value: String,
@@ -1385,6 +1728,7 @@ impl LineRow {
             line_number: self.line_number,
             description: self.description,
             quantity: self.quantity,
+            unit: self.unit,
             unit_price: money_text(&self.unit_price),
             discount_kind: self.discount_kind,
             discount_value: self.discount_value,
@@ -1401,6 +1745,9 @@ impl LineRow {
             net_amount: money_text(&self.net_amount),
             tax_amount: money_text(&self.tax_amount),
             line_total: money_text(&self.line_total),
+            foreign_unit_price: None,
+            foreign_net: None,
+            foreign_tax: None,
         }
     }
 }
@@ -1520,6 +1867,7 @@ impl QuotationHeader {
             details_frozen: frozen,
             converted_invoice_id: self.converted_invoice_id,
             lines,
+            currency: crate::currencies::CurrencyView::bhd(&money_text(&self.total)),
         }
     }
 }
@@ -1542,7 +1890,13 @@ SELECT i.id, i.vertical_id, v.code AS vertical_code, v.name AS vertical_name, i.
        COALESCE(s.address, '') AS live_company_address,
        COALESCE(s.tax_identifier, '') AS live_company_tax_identifier,
        COALESCE(s.phone, '') AS live_company_phone,
-       COALESCE(s.email, '') AS live_company_email
+       COALESCE(s.email, '') AS live_company_email,
+       i.bank_account_id,
+       COALESCE(bk.display_name, '') AS bank_display_name,
+       COALESCE(bk.bank_name, '') AS bank_name,
+       COALESCE(bk.account_number, '') AS bank_account_number,
+       COALESCE(bk.iban, '') AS bank_iban,
+       COALESCE(bk.account_holder, '') AS bank_holder
 FROM sales_invoices i
 INNER JOIN organizations o ON o.id = i.organization_id
 LEFT JOIN sales_quotations q ON q.id = i.source_quotation_id
@@ -1550,11 +1904,12 @@ LEFT JOIN organization_contacts c ON c.id = i.contact_id
 LEFT JOIN accounting_settings s ON s.company_id = i.company_id
 LEFT JOIN journals j ON j.id = i.journal_id
 LEFT JOIN business_verticals v ON v.id = i.vertical_id
+LEFT JOIN bank_accounts bk ON bk.id = i.bank_account_id
 WHERE i.id = $1 AND i.company_id = $2";
 
 const INVOICE_LINES: &str = "
 SELECT l.line_number, l.description, trim(to_char(l.quantity, '999999999990.0000')) AS quantity,
-       trim(to_char(l.unit_price, '99999999999999990.000')) AS unit_price, l.discount_kind,
+       l.unit, trim(to_char(l.unit_price, '99999999999999990.000')) AS unit_price, l.discount_kind,
        CASE WHEN l.discount_kind = 'percent' THEN trim(to_char(l.discount_value, '990.0000'))
             ELSE trim(to_char(l.discount_value, '99999999999999990.000')) END AS discount_value,
        l.tax_code_id, COALESCE(l.tax_code, t.code) AS tax_code, COALESCE(l.tax_name, t.name) AS tax_name,
@@ -1612,6 +1967,12 @@ struct InvoiceHeader {
     live_company_tax_identifier: String,
     live_company_phone: String,
     live_company_email: String,
+    bank_account_id: Option<Uuid>,
+    bank_display_name: String,
+    bank_name: String,
+    bank_account_number: String,
+    bank_iban: String,
+    bank_holder: String,
 }
 
 impl InvoiceHeader {
@@ -1624,6 +1985,7 @@ impl InvoiceHeader {
         applied_credits: String,
         linked_receipts: Vec<LinkedDocument>,
         linked_corrections: Vec<LinkedDocument>,
+        payment_history: Vec<InvoicePaymentEvent>,
         today: &str,
     ) -> Invoice {
         let frozen = self.state == "issued";
@@ -1659,7 +2021,7 @@ impl InvoiceHeader {
             subtotal: money_text(&self.subtotal),
             discount_total: money_text(&self.discount_total),
             tax_total: money_text(&self.tax_total),
-            total,
+            total: total.clone(),
             outstanding,
             allocated_receipts,
             applied_credits,
@@ -1692,10 +2054,229 @@ impl InvoiceHeader {
             journal_id: self.journal_id,
             journal_number: self.journal_number,
             journal_reference: self.journal_reference,
+            bank_account_id: self.bank_account_id,
+            bank_display_name: self.bank_display_name,
+            bank_name: self.bank_name,
+            bank_account_number: self.bank_account_number,
+            bank_iban: self.bank_iban,
+            bank_holder: self.bank_holder,
             lines,
             linked_receipts,
             linked_corrections,
+            payment_history,
+            currency: crate::currencies::CurrencyView::bhd(&total),
         }
+    }
+}
+
+async fn load_payment_history(
+    conn: &mut PgConnection,
+    company_id: Uuid,
+    invoice_id: Uuid,
+) -> Result<Vec<InvoicePaymentEvent>, LedgerError> {
+    let mut events = Vec::new();
+    let receipts = sqlx::query_as::<_, (Uuid, String, String, String, String, Option<String>)>(
+        "SELECT r.id, r.document_number, a.allocation_date::text, a.amount::text, r.state,
+                a.release_date::text
+         FROM receipt_allocations a
+         INNER JOIN customer_receipts r ON r.id = a.receipt_id AND r.company_id = a.company_id
+         WHERE a.company_id = $1 AND a.invoice_id = $2
+         ORDER BY a.allocation_date, r.document_number, a.id",
+    )
+    .bind(company_id)
+    .bind(invoice_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, amount, state, released) in receipts {
+        events.push(payment_event(
+            "receipt",
+            id,
+            number.clone(),
+            date,
+            &amount,
+            state.clone(),
+            "Allocated to this invoice",
+        ));
+        if let Some(released) = released {
+            events.push(payment_event(
+                "reversal",
+                id,
+                number,
+                released,
+                &amount,
+                "reversed".to_owned(),
+                "Receipt allocation released",
+            ));
+        }
+    }
+    let credits =
+        sqlx::query_as::<_, (Uuid, String, String, String, String, Option<String>, String)>(
+            "SELECT c.id, c.document_number, a.allocation_date::text, a.amount::text, c.state,
+                a.release_date::text, c.kind
+         FROM customer_credit_allocations a
+         INNER JOIN customer_corrections c ON c.id = a.correction_id AND c.company_id = a.company_id
+         WHERE a.company_id = $1 AND a.invoice_id = $2
+         ORDER BY a.allocation_date, c.document_number, a.id",
+        )
+        .bind(company_id)
+        .bind(invoice_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(ledger::database)?;
+    for (id, number, date, amount, state, released, kind) in credits {
+        let credit = kind == "credit";
+        events.push(payment_event(
+            if credit { "credit" } else { "charge" },
+            id,
+            number.clone(),
+            date,
+            &amount,
+            state.clone(),
+            if credit {
+                "Credit allocated to this invoice"
+            } else {
+                "Additional charge allocated to this invoice"
+            },
+        ));
+        if let Some(released) = released {
+            events.push(payment_event(
+                if credit {
+                    "credit_release"
+                } else {
+                    "charge_release"
+                },
+                id,
+                number,
+                released,
+                &amount,
+                "reversed".to_owned(),
+                if credit {
+                    "Credit allocation released"
+                } else {
+                    "Charge allocation released"
+                },
+            ));
+        }
+    }
+    let unallocated = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
+        "SELECT c.id, c.document_number, c.correction_date::text, c.total::text, c.state, c.kind
+         FROM customer_corrections c
+         WHERE c.company_id = $1 AND c.source_invoice_id = $2
+           AND NOT EXISTS (
+                SELECT 1 FROM customer_credit_allocations a WHERE a.correction_id = c.id
+           )
+         ORDER BY c.correction_date, c.document_number",
+    )
+    .bind(company_id)
+    .bind(invoice_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, amount, state, kind) in unallocated {
+        let credit = kind == "credit";
+        events.push(payment_event(
+            if credit { "credit" } else { "charge" },
+            id,
+            number,
+            date,
+            &amount,
+            state,
+            if credit {
+                "Credit note not yet allocated"
+            } else {
+                "Additional charge on this invoice"
+            },
+        ));
+    }
+    let refunds = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
+        "SELECT f.id, f.document_number, f.refund_date::text, app.amount::text, f.state,
+                f.reversal_date::text, app.release_date::text
+         FROM customer_refund_applications app
+         INNER JOIN customer_refunds f ON f.id = app.refund_id AND f.company_id = app.company_id
+         WHERE app.company_id = $1
+           AND (
+                app.receipt_id IN (
+                    SELECT receipt_id FROM receipt_allocations
+                    WHERE company_id = $1 AND invoice_id = $2
+                )
+                OR app.correction_id IN (
+                    SELECT id FROM customer_corrections
+                    WHERE company_id = $1 AND source_invoice_id = $2
+                )
+           )
+         ORDER BY f.refund_date, f.document_number, app.id",
+    )
+    .bind(company_id)
+    .bind(invoice_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ledger::database)?;
+    for (id, number, date, amount, state, reversed, released) in refunds {
+        events.push(payment_event(
+            "refund",
+            id,
+            number.clone(),
+            date,
+            &amount,
+            state.clone(),
+            "Refund of a receipt or credit on this invoice",
+        ));
+        if let Some(released) = released {
+            events.push(payment_event(
+                "refund_reversal",
+                id,
+                number.clone(),
+                released,
+                &amount,
+                "reversed".to_owned(),
+                "Refund application released",
+            ));
+        } else if state == "reversed" {
+            if let Some(reversed) = reversed {
+                events.push(payment_event(
+                    "refund_reversal",
+                    id,
+                    number,
+                    reversed,
+                    &amount,
+                    "reversed".to_owned(),
+                    "Refund reversed",
+                ));
+            }
+        }
+    }
+    Ok(events)
+}
+
+fn payment_event(
+    kind: &str,
+    id: Uuid,
+    number: String,
+    date: String,
+    amount: &str,
+    state: String,
+    note: &str,
+) -> InvoicePaymentEvent {
+    InvoicePaymentEvent {
+        kind: kind.to_owned(),
+        id,
+        document_number: number,
+        document_date: date,
+        amount: money_text(amount),
+        state,
+        note: note.to_owned(),
     }
 }
 
@@ -1831,6 +2412,10 @@ impl ReceiptHeader {
                     amount,
                     allocation_date: row.allocation_date,
                     release_date: row.release_date,
+                    foreign_amount: None,
+                    cash_amount: None,
+                    settlement_rate: None,
+                    rate_direction: None,
                 }
             })
             .collect();
@@ -1867,6 +2452,8 @@ impl ReceiptHeader {
             reversal_reason: self.reversal_reason,
             policy: super::ON_ACCOUNT_POLICY.to_owned(),
             allocations,
+            bhd_paid: amount.clone(),
+            fx_journal_id: None,
         }
     }
 }

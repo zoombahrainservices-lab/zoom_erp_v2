@@ -88,7 +88,7 @@ class BankingApi {
         : jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
       throw const LedgerException(
-        'The local service returned an unexpected response.',
+        'The accounting server returned an unexpected response.',
       );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -129,11 +129,11 @@ class BankingApi {
       throw LedgerException(
         write
             ? 'The result is uncertain. Retry the same action.'
-            : 'The local service did not respond in time.',
+            : 'The accounting server did not respond in time.',
         uncertain: write,
       );
     } on http.ClientException {
-      throw const LedgerException('The local service is not running.');
+      throw const LedgerException('The accounting server is not reachable.');
     }
   }
 }

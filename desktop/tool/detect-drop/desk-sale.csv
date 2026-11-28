@@ -1,0 +1,3 @@
+Invoice,Customer,Date,Item,Qty,Price,VAT code,Account,Discount,Issuer,Recipient
+SI-DESK-1214,NEX,2026-03-18,Desk sale,1,40.000,STD10,4000,0,Test Detect Zoom A,NEX
+

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'attachments_panel.dart';
+import 'file_drop.dart';
 import 'banking_api.dart';
 import 'date_fields.dart';
 import 'field_error.dart';
@@ -10,6 +11,7 @@ import 'ledger_api.dart';
 import 'local_files.dart';
 import 'operation_recovery.dart';
 import 'sales_api.dart';
+import 'shell/zoom_nav.dart';
 import 'zoom_design.dart';
 
 const bankingAreas = [
@@ -34,8 +36,12 @@ class BankingScreen extends StatefulWidget {
     this.canManage = false,
     this.username = '',
     this.serverIdentity = '',
+    this.initialArea = 'Accounts',
     super.key,
   });
+
+  /// One of [bankingAreas]. The shell opens each area from its own menu entry.
+  final String initialArea;
 
   final LedgerApi ledger;
   final String token;
@@ -147,8 +153,25 @@ class _BankingScreenState extends State<BankingScreen> {
     _date.text = today;
     _from.text = today;
     _to.text = today;
+    _area = widget.initialArea;
     _restoreKeys();
-    _load();
+    _load().then((_) => _loadArea(_area)).catchError((Object error) {
+      if (mounted) {
+        setState(() => _technical = error.toString());
+      }
+    });
+  }
+
+  Future<void> _loadArea(String area) async {
+    if (area == 'Transfers') {
+      await _refreshTransfers();
+    }
+    if (area == 'Cheques') {
+      await _loadCheques();
+    }
+    if (area == 'Statement import' || area == 'Reconciliation') {
+      await _loadStatement();
+    }
   }
 
   RecoveryScope get _scope {
@@ -272,7 +295,10 @@ class _BankingScreenState extends State<BankingScreen> {
         }
       }
       try {
-        final chart = await widget.ledger.accounts(widget.token, widget.companyId);
+        final chart = await widget.ledger.accounts(
+          widget.token,
+          widget.companyId,
+        );
         codes.addAll(chart.map((account) => account.code));
       } on LedgerException {
         // The bank form can still suggest a code from the accounts it already loaded.
@@ -351,13 +377,18 @@ class _BankingScreenState extends State<BankingScreen> {
     }
     if (_createLedger) {
       if (_ledgerCode.text.trim().isEmpty) {
-        errors['ledger_code'] = 'Enter a new account code. Each bank needs its own asset account.';
+        errors['ledger_code'] =
+            'Enter a new account code. Each bank needs its own asset account.';
       }
     } else if (_ledgerId == null) {
       errors['ledger_account_id'] = 'Choose the general-ledger account.';
     }
     if (errors.isNotEmpty) {
-      setState(() => _errors..clear()..addAll(errors));
+      setState(
+        () => _errors
+          ..clear()
+          ..addAll(errors),
+      );
       await revealField(_key(errors.keys.first), _node(errors.keys.first));
       return;
     }
@@ -471,7 +502,10 @@ class _BankingScreenState extends State<BankingScreen> {
     return null;
   }
 
-  Future<void> _saveTransfer({required bool draft, bool confirmNew = true}) async {
+  Future<void> _saveTransfer({
+    required bool draft,
+    bool confirmNew = true,
+  }) async {
     final source = _moneyByKey(_source);
     final destination = _moneyByKey(_destination);
     final errors = <String, String>{};
@@ -494,7 +528,11 @@ class _BankingScreenState extends State<BankingScreen> {
       errors['accounting_date'] = 'Choose the accounting date.';
     }
     if (errors.isNotEmpty) {
-      setState(() => _errors..clear()..addAll(errors));
+      setState(
+        () => _errors
+          ..clear()
+          ..addAll(errors),
+      );
       await revealField(_key(errors.keys.first), _node(errors.keys.first));
       return;
     }
@@ -613,7 +651,8 @@ class _BankingScreenState extends State<BankingScreen> {
       }
       setState(() {
         _busy = false;
-        _status = 'The transfer was reversed. The original posting is unchanged.';
+        _status =
+            'The transfer was reversed. The original posting is unchanged.';
       });
       await _refreshTransfers();
     } on LedgerException catch (error) {
@@ -639,9 +678,7 @@ class _BankingScreenState extends State<BankingScreen> {
         _book = _rows(page['lines']);
         _complete = page['scope'] is Map && page['scope']['complete'] != false;
         _busy = false;
-        _technical = _complete
-            ? null
-            : 'This is a filtered bank view, not a complete company reconciliation.';
+        _technical = _complete ? null : 'This is a filtered bank view, not a complete company reconciliation.';
       });
     } on LedgerException catch (error) {
       await _fail(error);
@@ -654,13 +691,22 @@ class _BankingScreenState extends State<BankingScreen> {
       if (file == null || !mounted) {
         return;
       }
+      _useCsv(file);
+    } on LocalFileException catch (error) {
+      if (mounted) {
+        setState(() => _technical = error.message);
+      }
+    }
+  }
+
+  void _useCsv(PickedLocalFile file) {
+    try {
       final text = utf8.decode(file.bytes);
       final header = text
           .split(RegExp(r'\r?\n'))
           .firstWhere((line) => line.trim().isNotEmpty, orElse: () => '');
       final headers = [
-        for (final cell in header.split(','))
-          cell.trim().replaceAll('"', ''),
+        for (final cell in header.split(',')) cell.trim().replaceAll('"', ''),
       ].where((cell) => cell.isNotEmpty).toList();
       setState(() {
         _csvName = file.name;
@@ -669,10 +715,11 @@ class _BankingScreenState extends State<BankingScreen> {
         _colDate = headers.isEmpty ? null : headers.first;
         _colDescription = headers.length > 1 ? headers[1] : null;
         _preview = const [];
-        _status = 'File selected. Map the columns, then preview. Nothing is posted.';
+        _status =
+            'File selected. Map the columns, then preview. Nothing is posted.';
       });
-    } on LocalFileException catch (error) {
-      setState(() => _technical = error.message);
+    } on FormatException {
+      setState(() => _technical = 'This file is not a CSV statement.');
     }
   }
 
@@ -698,9 +745,13 @@ class _BankingScreenState extends State<BankingScreen> {
   }
 
   Future<void> _previewImport() async {
-    if (_bankId == null || _csvText == null || _colDate == null || _colDescription == null) {
+    if (_bankId == null ||
+        _csvText == null ||
+        _colDate == null ||
+        _colDescription == null) {
       setState(() {
-        _errors['column_mapping'] = 'Choose the bank, booking date, and description columns.';
+        _errors['column_mapping'] =
+            'Choose the bank, booking date, and description columns.';
       });
       return;
     }
@@ -801,7 +852,8 @@ class _BankingScreenState extends State<BankingScreen> {
   Future<void> _saveSession() async {
     if (_bankId == null || _opening.text.isEmpty || _closing.text.isEmpty) {
       setState(() {
-        _errors['opening_balance'] = 'Enter the statement opening and closing balances.';
+        _errors['opening_balance'] =
+            'Enter the statement opening and closing balances.';
       });
       await revealField(_key('opening_balance'), _node('opening_balance'));
       return;
@@ -825,8 +877,7 @@ class _BankingScreenState extends State<BankingScreen> {
       setState(() {
         _session = page;
         _busy = false;
-        _status =
-            'Session prepared. The opening balance is a baseline and was not posted.';
+        _status = 'Session prepared. The opening balance is a baseline and was not posted.';
       });
       await _loadBook();
       await _loadStatement();
@@ -838,7 +889,10 @@ class _BankingScreenState extends State<BankingScreen> {
   Future<void> _match() async {
     final session = _session?['id'];
     if (session is! String || _statementId == null || _journalLineId == null) {
-      setState(() => _technical = 'Choose one statement line and one posted book line.');
+      setState(
+        () =>
+            _technical = 'Choose one statement line and one posted book line.',
+      );
       return;
     }
     setState(() => _busy = true);
@@ -937,7 +991,10 @@ class _BankingScreenState extends State<BankingScreen> {
   Future<void> _reopen() async {
     final session = _session?['id'];
     if (session is! String || _reason.text.trim().isEmpty) {
-      setState(() => _errors['reason'] = 'Enter why this finalized reconciliation is being reopened.');
+      setState(
+        () => _errors['reason'] =
+            'Enter why this finalized reconciliation is being reopened.',
+      );
       return;
     }
     setState(() => _busy = true);
@@ -966,22 +1023,28 @@ class _BankingScreenState extends State<BankingScreen> {
 
   Future<void> _saveCheque() async {
     if (_chequeNumber.text.trim().isEmpty || _amount.text.trim().isEmpty) {
-      setState(() => _errors['cheque_number'] = 'Enter the cheque number and amount.');
+      setState(
+        () => _errors['cheque_number'] = 'Enter the cheque number and amount.',
+      );
       await revealField(_key('cheque_number'), _node('cheque_number'));
       return;
     }
     setState(() => _busy = true);
     try {
-      await _api.postJson(widget.token, 'companies/${widget.companyId}/cheques', {
-        'idempotency_key': _command('cheque-${_chequeNumber.text.trim()}'),
-        'direction': _chequeDirection,
-        'cheque_number': _chequeNumber.text.trim(),
-        'bank_account_id': _bankId,
-        'amount': _amount.text.trim(),
-        'issue_date': _date.text.trim().isEmpty ? null : _date.text.trim(),
-        'due_date': _to.text.trim().isEmpty ? null : _to.text.trim(),
-        'notes': _notes.text.trim(),
-      });
+      await _api.postJson(
+        widget.token,
+        'companies/${widget.companyId}/cheques',
+        {
+          'idempotency_key': _command('cheque-${_chequeNumber.text.trim()}'),
+          'direction': _chequeDirection,
+          'cheque_number': _chequeNumber.text.trim(),
+          'bank_account_id': _bankId,
+          'amount': _amount.text.trim(),
+          'issue_date': _date.text.trim().isEmpty ? null : _date.text.trim(),
+          'due_date': _to.text.trim().isEmpty ? null : _to.text.trim(),
+          'notes': _notes.text.trim(),
+        },
+      );
       _done('cheque-${_chequeNumber.text.trim()}');
       if (!mounted) {
         return;
@@ -1059,52 +1122,41 @@ class _BankingScreenState extends State<BankingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final inShell = ZoomNav.maybeOf(context) != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(widget.setupOnly ? 'Bank setup' : 'Banking', style: ZoomType.pageTitle),
-        const SizedBox(height: ZoomSpace.chip),
+        if (!inShell) ...[
+          Text(
+            widget.setupOnly ? 'Bank setup' : 'Banking',
+            style: ZoomType.pageTitle,
+          ),
+          const SizedBox(height: ZoomSpace.chip),
+        ],
         Text(
           _complete
               ? 'Book balance comes from the ledger. Statement balance comes from a finalized reconciliation.'
               : 'This filtered view is not a complete company reconciliation.',
           style: ZoomType.muted,
         ),
-        if (!widget.setupOnly) ...[
-          const SizedBox(height: ZoomSpace.section),
-          ZoomChoiceBar(
-            options: bankingAreas,
-            selected: _area,
-            onSelected: _busy
-                ? null
-                : (value) {
-                    setState(() {
-                      _area = value;
-                      _errors.clear();
-                      _technical = null;
-                    });
-                    if (value == 'Transfers') {
-                      _refreshTransfers();
-                    }
-                    if (value == 'Cheques') {
-                      _loadCheques();
-                    }
-                    if (value == 'Statement import' || value == 'Reconciliation') {
-                      _loadStatement();
-                    }
-                  },
-          ),
-        ],
         const SizedBox(height: ZoomSpace.section),
         if (_technical != null)
           Padding(
             padding: const EdgeInsets.only(bottom: ZoomSpace.field),
-            child: Text(_technical!, key: const Key('banking-technical'), style: ZoomType.body),
+            child: Text(
+              _technical!,
+              key: const Key('banking-technical'),
+              style: ZoomType.body,
+            ),
           ),
         if (_status != null)
           Padding(
             padding: const EdgeInsets.only(bottom: ZoomSpace.field),
-            child: Text(_status!, key: const Key('banking-status'), style: ZoomType.muted),
+            child: Text(
+              _status!,
+              key: const Key('banking-status'),
+              style: ZoomType.muted,
+            ),
           ),
         if (!_loaded)
           const Text('Loading bank accounts…')
@@ -1122,7 +1174,9 @@ class _BankingScreenState extends State<BankingScreen> {
     return ZoomFormCard(
       title: 'No bank account yet',
       children: [
-        const Text('Add a bank account before importing a statement or posting a transfer.'),
+        const Text(
+          'Add a bank account before importing a statement or posting a transfer.',
+        ),
         const SizedBox(height: ZoomSpace.field),
         ZoomPrimaryButton(
           label: 'Add a bank account',
@@ -1147,7 +1201,9 @@ class _BankingScreenState extends State<BankingScreen> {
         for (final account in _accounts) _accountCard(account),
         const SizedBox(height: ZoomSpace.section),
         ZoomFormCard(
-          title: _editingId == null ? 'Map a bank account' : 'Update bank account',
+          title: _editingId == null
+              ? 'Map a bank account'
+              : 'Update bank account',
           note: 'Mapping does not create an opening journal.',
           children: [
             _text('display_name', 'Display name', _display),
@@ -1161,21 +1217,26 @@ class _BankingScreenState extends State<BankingScreen> {
             ),
             const SizedBox(height: ZoomSpace.field),
             if (_hasSpareLedger || _editingId != null)
-              _labeledChoice('Ledger account', _createLedger ? 'new' : 'existing', const [
-                ('existing', 'Use an existing asset account'),
-                ('new', 'Create an asset account for this bank'),
-              ], (value) {
-                _createLedger = value == 'new';
-                _errors.remove('ledger_account_id');
-                _errors.remove('ledger_code');
-                _errors.remove('ledger_name');
-                if (_createLedger && _ledgerCode.text.isEmpty) {
-                  _ledgerCode.text = _suggestBankCode();
-                }
-                if (_createLedger && _ledgerName.text.isEmpty) {
-                  _ledgerName.text = _display.text.trim();
-                }
-              }),
+              _labeledChoice(
+                'Ledger account',
+                _createLedger ? 'new' : 'existing',
+                const [
+                  ('existing', 'Use an existing asset account'),
+                  ('new', 'Create an asset account for this bank'),
+                ],
+                (value) {
+                  _createLedger = value == 'new';
+                  _errors.remove('ledger_account_id');
+                  _errors.remove('ledger_code');
+                  _errors.remove('ledger_name');
+                  if (_createLedger && _ledgerCode.text.isEmpty) {
+                    _ledgerCode.text = _suggestBankCode();
+                  }
+                  if (_createLedger && _ledgerName.text.isEmpty) {
+                    _ledgerName.text = _display.text.trim();
+                  }
+                },
+              ),
             if (_createLedger) ...[
               Text(
                 'Saving adds account ${_ledgerCode.text.isEmpty ? _suggestBankCode() : _ledgerCode.text} for this bank. No opening balance is posted.',
@@ -1202,7 +1263,10 @@ class _BankingScreenState extends State<BankingScreen> {
                           item.bankId == _editingId ||
                           item.ledgerId == _ledgerId,
                     ))
-                      DropdownMenuItem(value: item.ledgerId, child: Text(item.label)),
+                      DropdownMenuItem(
+                        value: item.ledgerId,
+                        child: Text(item.label),
+                      ),
                   ],
                   onChanged: _busy
                       ? null
@@ -1233,39 +1297,45 @@ class _BankingScreenState extends State<BankingScreen> {
         detail:
             '${account['bank_name']} · ${account['account_number_masked']} · ${account['active'] == true ? 'Active' : 'Inactive'}',
         children: [
-            Text('Book balance as of today: ${account['book_balance']}', style: ZoomType.body),
-            Text(
-              'Latest reconciled statement balance: ${account['latest_reconciled_statement_balance'] ?? 'No finalized statement'}',
-              style: ZoomType.body,
-            ),
-            Text(
-              'Unmatched statement lines: ${account['unmatched_statement_count']} totaling ${account['unmatched_statement_amount']}',
-              style: ZoomType.body,
-            ),
-            Text(
-              'Outstanding deposits ${account['outstanding_deposits']} · outstanding payments ${account['outstanding_payments']}',
-              style: ZoomType.body,
-            ),
-            const SizedBox(height: ZoomSpace.chip),
-            Text(account['labels'] as String? ?? '', style: ZoomType.muted),
-            const SizedBox(height: ZoomSpace.field),
-            ZoomButtonRow(
-              children: [
-                ZoomOutlineButton(
-                  label: 'Use in forms',
-                  onPressed: () => setState(() => _bankId = account['id'] as String),
+          Text(
+            'Book balance as of today: ${account['book_balance']}',
+            style: ZoomType.body,
+          ),
+          Text(
+            'Latest reconciled statement balance: ${account['latest_reconciled_statement_balance'] ?? 'No finalized statement'}',
+            style: ZoomType.body,
+          ),
+          Text(
+            'Unmatched statement lines: ${account['unmatched_statement_count']} totaling ${account['unmatched_statement_amount']}',
+            style: ZoomType.body,
+          ),
+          Text(
+            'Outstanding deposits ${account['outstanding_deposits']} · outstanding payments ${account['outstanding_payments']}',
+            style: ZoomType.body,
+          ),
+          const SizedBox(height: ZoomSpace.chip),
+          Text(account['labels'] as String? ?? '', style: ZoomType.muted),
+          const SizedBox(height: ZoomSpace.field),
+          ZoomButtonRow(
+            children: [
+              ZoomOutlineButton(
+                label: 'Use in forms',
+                onPressed: () =>
+                    setState(() => _bankId = account['id'] as String),
+              ),
+              ZoomOutlineButton(
+                label: 'Edit',
+                onPressed: _busy ? null : () => _edit(account['id'] as String),
+              ),
+              if (account['active'] == true)
+                ZoomDangerButton(
+                  label: 'Deactivate',
+                  onPressed: _busy
+                      ? null
+                      : () => _deactivate(account['id'] as String),
                 ),
-                ZoomOutlineButton(
-                  label: 'Edit',
-                  onPressed: _busy ? null : () => _edit(account['id'] as String),
-                ),
-                if (account['active'] == true)
-                  ZoomDangerButton(
-                    label: 'Deactivate',
-                    onPressed: _busy ? null : () => _deactivate(account['id'] as String),
-                  ),
-              ],
-            ),
+            ],
+          ),
         ],
       ),
     );
@@ -1313,7 +1383,9 @@ class _BankingScreenState extends State<BankingScreen> {
   Widget _bankPicker() {
     return DropdownButtonFormField<String>(
       key: ValueKey('bank-$_bankId'),
-      initialValue: _accounts.any((account) => account['id'] == _bankId) ? _bankId : null,
+      initialValue: _accounts.any((account) => account['id'] == _bankId)
+          ? _bankId
+          : null,
       isExpanded: true,
       decoration: labeledDecoration('Bank account'),
       items: [
@@ -1335,18 +1407,23 @@ class _BankingScreenState extends State<BankingScreen> {
       children: [
         const Text('Add transaction', style: ZoomType.sectionTitle),
         const SizedBox(height: ZoomSpace.field),
-        _labeledChoice('Transaction category', _entry, const [
-          ('internal_transfer', 'Internal transfer'),
-          ('customer_receipt', 'Customer receipt'),
-          ('supplier_payment', 'Supplier payment'),
-          ('customer_refund', 'Customer refund'),
-          ('supplier_refund', 'Supplier refund'),
-          ('bank_charge', 'Expense / bank charge'),
-        ], (value) {
-          _entry = value;
-          _errors.clear();
-          _confirmTransfer = false;
-        }),
+        _labeledChoice(
+          'Transaction category',
+          _entry,
+          const [
+            ('internal_transfer', 'Internal transfer'),
+            ('customer_receipt', 'Customer receipt'),
+            ('supplier_payment', 'Supplier payment'),
+            ('customer_refund', 'Customer refund'),
+            ('supplier_refund', 'Supplier refund'),
+            ('bank_charge', 'Expense / bank charge'),
+          ],
+          (value) {
+            _entry = value;
+            _errors.clear();
+            _confirmTransfer = false;
+          },
+        ),
         Text(_entryNote(_entry), style: ZoomType.muted),
         const SizedBox(height: ZoomSpace.field),
         if (_entry == 'internal_transfer')
@@ -1374,10 +1451,20 @@ class _BankingScreenState extends State<BankingScreen> {
         const SizedBox(height: ZoomSpace.field),
         AccountingDateField(controller: _to, label: 'To'),
         const SizedBox(height: ZoomSpace.field),
-        ZoomPrimaryButton(label: 'Show bank book', onPressed: _busy ? null : _loadBook),
+        ZoomPrimaryButton(
+          label: 'Show bank book',
+          onPressed: _busy ? null : _loadBook,
+        ),
         const SizedBox(height: ZoomSpace.section),
         ZoomTable(
-          headers: const ['Date', 'Classification', 'Description', 'Debit', 'Credit', 'Open'],
+          headers: const [
+            'Date',
+            'Classification',
+            'Description',
+            'Debit',
+            'Credit',
+            'Open',
+          ],
           amountFrom: 3,
           empty: 'No posted bank entries in these dates.',
           rows: [
@@ -1397,7 +1484,8 @@ class _BankingScreenState extends State<BankingScreen> {
             Align(
               alignment: Alignment.centerLeft,
               child: ZoomQuietButton(
-                label: 'Open ${line['movement_label'] ?? line['source_kind']} ${line['source_number'] ?? ''}',
+                label:
+                    'Open ${line['movement_label'] ?? line['source_kind']} ${line['source_number'] ?? ''}',
                 onPressed: () {
                   if (line['source_kind'] == 'bank_transfer') {
                     setState(() => _area = 'Transfers');
@@ -1414,30 +1502,23 @@ class _BankingScreenState extends State<BankingScreen> {
 
   String _entryNote(String entry) {
     return switch (entry) {
-      'internal_transfer' =>
-        'This moves company money between its own cash and bank accounts. It does not record a customer, a supplier, or an invoice allocation.',
-      'customer_receipt' =>
-        'A customer receipt is recorded on Sale. It is not an internal transfer.',
-      'supplier_payment' =>
-        'A supplier payment is recorded on Purchase. It is not an internal transfer.',
-      'customer_refund' =>
-        'A customer refund uses the existing refund workflow. It is not an internal transfer.',
-      'supplier_refund' =>
-        'A supplier refund uses the existing refund workflow. It is not an internal transfer.',
-      'bank_charge' =>
-        'A bank charge posts to the mapped bank-charge expense. It is separate from a transfer principal.',
+      'internal_transfer' => 'This moves company money between its own cash and bank accounts. It does not record a customer, a supplier, or an invoice allocation.',
+      'customer_receipt' => 'A customer receipt is recorded on Sale. It is not an internal transfer.',
+      'supplier_payment' => 'A supplier payment is recorded on Purchase. It is not an internal transfer.',
+      'customer_refund' => 'A customer refund uses the existing refund workflow. It is not an internal transfer.',
+      'supplier_refund' => 'A supplier refund uses the existing refund workflow. It is not an internal transfer.',
+      'bank_charge' => 'A bank charge posts to the mapped bank-charge expense. It is separate from a transfer principal.',
       _ => '',
     };
   }
 
   String _statementActionNote(String action) {
     return switch (action) {
-      'match_transfer' =>
-        'Match this statement line to an existing internal transfer. Matching does not post another journal. A withdrawal and the later deposit are two sides of one transfer.',
-      'create_transfer' =>
-        'Create one transfer only when it has not been recorded. The same amount on another date is not enough to merge two movements.',
+      'match_transfer' => 'Match this statement line to an existing internal transfer. Matching does not post another journal. A withdrawal and the later deposit are two sides of one transfer.',
+      'create_transfer' => 'Create one transfer only when it has not been recorded. The same amount on another date is not enough to merge two movements.',
       'bank_charge' => 'Use Post bank charge. The fee stays separate from any transfer principal.',
-      'bank_interest' => 'Use Post bank interest. Interest is income, not a transfer.',
+      'bank_interest' =>
+        'Use Post bank interest. Interest is income, not a transfer.',
       _ => 'Use the existing receipt or payment workflow. This statement line does not become an internal transfer by itself.',
     };
   }
@@ -1498,10 +1579,11 @@ class _BankingScreenState extends State<BankingScreen> {
   Widget _transferForm() {
     return ZoomFormCard(
       title: 'Internal transfer',
-      note:
-          'Same company only. The destination is debited and the source is credited. A fee is a separate bank charge and does not change this principal.',
+      note: 'Same company only. The destination is debited and the source is credited. A fee is a separate bank charge and does not change this principal.',
       children: [
-        _moneyMenu('source_bank_account_id', 'Source account', _source, (value) {
+        _moneyMenu('source_bank_account_id', 'Source account', _source, (
+          value,
+        ) {
           _source = value;
         }),
         const SizedBox(height: ZoomSpace.field),
@@ -1526,7 +1608,9 @@ class _BankingScreenState extends State<BankingScreen> {
               child: Text('Clears later — uses the transfer clearing account'),
             ),
           ],
-          onChanged: _busy ? null : (value) => setState(() => _mode = value ?? 'same_day'),
+          onChanged: _busy
+              ? null
+              : (value) => setState(() => _mode = value ?? 'same_day'),
         ),
         const SizedBox(height: ZoomSpace.field),
         LabeledField(
@@ -1555,7 +1639,9 @@ class _BankingScreenState extends State<BankingScreen> {
             if (_confirmTransfer)
               ZoomOutlineButton(
                 label: 'Post as a separate transfer',
-                onPressed: _busy ? null : () => _saveTransfer(draft: false, confirmNew: true),
+                onPressed: _busy
+                    ? null
+                    : () => _saveTransfer(draft: false, confirmNew: true),
               ),
             if (_lastTransferId != null)
               ZoomOutlineButton(
@@ -1620,7 +1706,10 @@ class _BankingScreenState extends State<BankingScreen> {
           ],
         ),
         for (final row in _transfers)
-          if (row['state'] == 'in_transit' || row['state'] == 'posted' || row['state'] == 'cleared' || row['state'] == 'draft')
+          if (row['state'] == 'in_transit' ||
+              row['state'] == 'posted' ||
+              row['state'] == 'cleared' ||
+              row['state'] == 'draft')
             Padding(
               padding: const EdgeInsets.only(top: ZoomSpace.field),
               child: ZoomButtonRow(
@@ -1642,12 +1731,16 @@ class _BankingScreenState extends State<BankingScreen> {
                     ),
                     ZoomPrimaryButton(
                       label: 'Clear destination',
-                      onPressed: _busy ? null : () => _clear(row['id'] as String),
+                      onPressed: _busy
+                          ? null
+                          : () => _clear(row['id'] as String),
                     ),
                   ],
                   ZoomDangerButton(
-                    label: row['state'] == 'draft' ? 'Discard draft' : 'Reverse',
-                    onPressed: _busy ? null : () => _reverse(row['id'] as String),
+                    label: 'Delete',
+                    onPressed: _busy
+                        ? null
+                        : () => _reverse(row['id'] as String),
                   ),
                 ],
               ),
@@ -1663,47 +1756,92 @@ class _BankingScreenState extends State<BankingScreen> {
       children: [
         _bankPicker(),
         const SizedBox(height: ZoomSpace.field),
-        ZoomOutlineButton(
-          label: _csvName == null ? 'Choose CSV statement' : 'Chosen $_csvName',
-          onPressed: _busy ? null : _pickCsv,
+        ZoomFileDrop(
+          enabled: !_busy,
+          detail: 'CSV statement',
+          extensions: const ['csv', 'txt'],
+          onRejected: (message) => setState(() => _technical = message),
+          onFiles: (files) => _useCsv(files.first),
+          child: ZoomOutlineButton(
+            label: _csvName == null
+                ? 'Choose CSV statement'
+                : 'Chosen $_csvName',
+            onPressed: _busy ? null : _pickCsv,
+          ),
         ),
         const SizedBox(height: ZoomSpace.field),
-        _choice('Date format', _dateFormat, const ['DMY', 'MDY', 'YMD'], (value) {
+        _choice('Date format', _dateFormat, const ['DMY', 'MDY', 'YMD'], (
+          value,
+        ) {
           _dateFormat = value;
         }),
-        _choice('Amount columns', _amountMode, const ['signed', 'debit_credit'], (value) {
-          _amountMode = value;
-        }),
-        _choice('A debit column means', _debitMeaning, const ['money_out', 'money_in'], (value) {
-          _debitMeaning = value;
-        }),
-        if (_errors['column_mapping'] != null) FieldErrorText(_errors['column_mapping']),
+        _choice(
+          'Amount columns',
+          _amountMode,
+          const ['signed', 'debit_credit'],
+          (value) {
+            _amountMode = value;
+          },
+        ),
+        _choice(
+          'A debit column means',
+          _debitMeaning,
+          const ['money_out', 'money_in'],
+          (value) {
+            _debitMeaning = value;
+          },
+        ),
+        if (_errors['column_mapping'] != null)
+          FieldErrorText(_errors['column_mapping']),
         if (_headers.isEmpty)
           const Text('Choose a CSV file to map its columns.')
         else ...[
-        _headerMenu('Booking date', _colDate, (value) => _colDate = value),
-        _headerMenu('Description', _colDescription, (value) => _colDescription = value),
-        _headerMenu('Value date', _colValue, (value) => _colValue = value),
-        _headerMenu('Bank reference', _colReference, (value) => _colReference = value),
-        if (_amountMode == 'signed')
-          _headerMenu('Signed amount', _colAmount, (value) => _colAmount = value)
-        else ...[
-          _headerMenu('Debit', _colDebit, (value) => _colDebit = value),
-          _headerMenu('Credit', _colCredit, (value) => _colCredit = value),
-        ],
-        _headerMenu('Running balance', _colBalance, (value) => _colBalance = value),
+          _headerMenu('Booking date', _colDate, (value) => _colDate = value),
+          _headerMenu(
+            'Description',
+            _colDescription,
+            (value) => _colDescription = value,
+          ),
+          _headerMenu('Value date', _colValue, (value) => _colValue = value),
+          _headerMenu(
+            'Bank reference',
+            _colReference,
+            (value) => _colReference = value,
+          ),
+          if (_amountMode == 'signed')
+            _headerMenu(
+              'Signed amount',
+              _colAmount,
+              (value) => _colAmount = value,
+            )
+          else ...[
+            _headerMenu('Debit', _colDebit, (value) => _colDebit = value),
+            _headerMenu('Credit', _colCredit, (value) => _colCredit = value),
+          ],
+          _headerMenu(
+            'Running balance',
+            _colBalance,
+            (value) => _colBalance = value,
+          ),
         ],
         ZoomButtonRow(
           children: [
-            ZoomOutlineButton(label: 'Preview', onPressed: _busy ? null : _previewImport),
-            ZoomPrimaryButton(label: 'Import statement rows', onPressed: _busy ? null : _import),
+            ZoomOutlineButton(
+              label: 'Preview',
+              onPressed: _busy ? null : _previewImport,
+            ),
+            ZoomPrimaryButton(
+              label: 'Import statement rows',
+              onPressed: _busy ? null : _import,
+            ),
           ],
         ),
         const SizedBox(height: ZoomSpace.section),
         ZoomTable(
           headers: const ['Row', 'Date', 'Description', 'Amount', 'Result'],
           amountFrom: 3,
-          empty: 'Preview a file to see accepted, rejected, and suspected rows.',
+          empty:
+              'Preview a file to see accepted, rejected, and suspected rows.',
           rows: [
             for (final row in _preview)
               [
@@ -1723,11 +1861,15 @@ class _BankingScreenState extends State<BankingScreen> {
                 Text('Suspected ${row['description']} ${row['signed_amount']}'),
                 ZoomOutlineButton(
                   label: 'Keep',
-                  onPressed: _busy ? null : () => _review(row['id'] as String, 'accept'),
+                  onPressed: _busy
+                      ? null
+                      : () => _review(row['id'] as String, 'accept'),
                 ),
                 ZoomDangerButton(
                   label: 'Reject duplicate',
-                  onPressed: _busy ? null : () => _review(row['id'] as String, 'reject'),
+                  onPressed: _busy
+                      ? null
+                      : () => _review(row['id'] as String, 'reject'),
                 ),
               ],
             ),
@@ -1743,7 +1885,10 @@ class _BankingScreenState extends State<BankingScreen> {
       children: [
         _bankPicker(),
         const SizedBox(height: ZoomSpace.field),
-        AccountingDateField(controller: _from, label: 'Statement period starts'),
+        AccountingDateField(
+          controller: _from,
+          label: 'Statement period starts',
+        ),
         const SizedBox(height: ZoomSpace.field),
         AccountingDateField(controller: _to, label: 'Statement period ends'),
         const SizedBox(height: ZoomSpace.field),
@@ -1776,75 +1921,81 @@ class _BankingScreenState extends State<BankingScreen> {
             'Outstanding deposits ${session['outstanding_deposits']} · outstanding payments ${session['outstanding_payments']}',
             style: ZoomType.body,
           ),
-          Text(
-            session['note'] as String? ?? '',
-            style: ZoomType.muted,
-          ),
+          Text(session['note'] as String? ?? '', style: ZoomType.muted),
           const SizedBox(height: ZoomSpace.field),
-          const Text('Suggestions need confirmation. Matching does not post another journal.'),
+          const Text(
+            'Suggestions need confirmation. Matching does not post another journal.',
+          ),
           for (final hint in suggestions)
-            ZoomQuietButton(
-              label: hint,
-              onPressed: null,
-            ),
+            ZoomQuietButton(label: hint, onPressed: null),
           if (_statement.where((line) => line['status'] == 'accepted').isEmpty)
             const Text('No accepted statement lines for this bank yet.')
           else
-          DropdownButtonFormField<String>(
-            key: ValueKey('statement-$_statementId'),
-            initialValue: _statement.any((line) => line['id'] == _statementId)
-                ? _statementId
-                : null,
-            isExpanded: true,
-            decoration: labeledDecoration('Statement line'),
-            items: [
-              for (final line in _statement.where((line) => line['status'] == 'accepted'))
-                DropdownMenuItem(
-                  value: line['id'] as String,
-                  child: Text(
-                    '${line['booking_date']} ${line['description']} ${line['signed_amount']}',
+            DropdownButtonFormField<String>(
+              key: ValueKey('statement-$_statementId'),
+              initialValue: _statement.any((line) => line['id'] == _statementId)
+                  ? _statementId
+                  : null,
+              isExpanded: true,
+              decoration: labeledDecoration('Statement line'),
+              items: [
+                for (final line in _statement.where(
+                  (line) => line['status'] == 'accepted',
+                ))
+                  DropdownMenuItem(
+                    value: line['id'] as String,
+                    child: Text(
+                      '${line['booking_date']} ${line['description']} ${line['signed_amount']}',
+                    ),
                   ),
-                ),
-            ],
-            onChanged: (value) => setState(() => _statementId = value),
-          ),
+              ],
+              onChanged: (value) => setState(() => _statementId = value),
+            ),
           const SizedBox(height: ZoomSpace.field),
           if (_book.isEmpty)
             const Text('Show the bank book to choose a posted line.')
           else
-          DropdownButtonFormField<String>(
-            key: ValueKey('book-$_journalLineId'),
-            initialValue: _book.any((line) => line['journal_line_id'] == _journalLineId)
-                ? _journalLineId
-                : null,
-            isExpanded: true,
-            decoration: labeledDecoration('Posted book line'),
-            items: [
-              for (final line in _book)
-                DropdownMenuItem(
-                  value: line['journal_line_id'] as String,
-                  child: Text(
-                    '${line['accounting_date']} ${line['description']} open ${line['open_amount']}',
+            DropdownButtonFormField<String>(
+              key: ValueKey('book-$_journalLineId'),
+              initialValue:
+                  _book.any((line) => line['journal_line_id'] == _journalLineId)
+                  ? _journalLineId
+                  : null,
+              isExpanded: true,
+              decoration: labeledDecoration('Posted book line'),
+              items: [
+                for (final line in _book)
+                  DropdownMenuItem(
+                    value: line['journal_line_id'] as String,
+                    child: Text(
+                      '${line['accounting_date']} ${line['description']} open ${line['open_amount']}',
+                    ),
                   ),
-                ),
-            ],
-            onChanged: (value) => setState(() => _journalLineId = value),
-          ),
+              ],
+              onChanged: (value) => setState(() => _journalLineId = value),
+            ),
           const SizedBox(height: ZoomSpace.field),
-          _labeledChoice('Statement line action', _statementAction, const [
-            ('match_transfer', 'Match existing internal transfer'),
-            ('create_transfer', 'Create internal transfer'),
-            ('customer_receipt', 'Record customer receipt'),
-            ('supplier_payment', 'Record supplier payment'),
-            ('bank_charge', 'Record bank charge'),
-            ('bank_interest', 'Record bank interest income'),
-          ], (value) {
-            _statementAction = value;
-          }),
+          _labeledChoice(
+            'Statement line action',
+            _statementAction,
+            const [
+              ('match_transfer', 'Match existing internal transfer'),
+              ('create_transfer', 'Create internal transfer'),
+              ('customer_receipt', 'Record customer receipt'),
+              ('supplier_payment', 'Record supplier payment'),
+              ('bank_charge', 'Record bank charge'),
+              ('bank_interest', 'Record bank interest income'),
+            ],
+            (value) {
+              _statementAction = value;
+            },
+          ),
           Text(_statementActionNote(_statementAction), style: ZoomType.muted),
           const SizedBox(height: ZoomSpace.field),
           if (_statementAction == 'create_transfer') ...[
-            _moneyMenu('source_bank_account_id', 'Source account', _source, (value) {
+            _moneyMenu('source_bank_account_id', 'Source account', _source, (
+              value,
+            ) {
               _source = value;
             }),
             const SizedBox(height: ZoomSpace.field),
@@ -1862,18 +2013,25 @@ class _BankingScreenState extends State<BankingScreen> {
             const SizedBox(height: ZoomSpace.field),
             ZoomPrimaryButton(
               label: 'Create transfer if none matches',
-              onPressed: _busy ? null : () => _saveTransfer(draft: false, confirmNew: false),
+              onPressed: _busy
+                  ? null
+                  : () => _saveTransfer(draft: false, confirmNew: false),
             ),
             if (_confirmTransfer)
               ZoomOutlineButton(
                 label: 'Post as a separate transfer',
-                onPressed: _busy ? null : () => _saveTransfer(draft: false, confirmNew: true),
+                onPressed: _busy
+                    ? null
+                    : () => _saveTransfer(draft: false, confirmNew: true),
               ),
           ],
-          if (_statementAction == 'customer_receipt' || _statementAction == 'supplier_payment')
+          if (_statementAction == 'customer_receipt' ||
+              _statementAction == 'supplier_payment')
             ZoomOutlineButton(
               label: _entryButton(_statementAction),
-              onPressed: _busy ? null : () => widget.onOpenSource?.call(_statementAction),
+              onPressed: _busy
+                  ? null
+                  : () => widget.onOpenSource?.call(_statementAction),
             ),
           const SizedBox(height: ZoomSpace.field),
           TextField(
@@ -1883,7 +2041,10 @@ class _BankingScreenState extends State<BankingScreen> {
           const SizedBox(height: ZoomSpace.field),
           ZoomButtonRow(
             children: [
-              ZoomPrimaryButton(label: 'Confirm match', onPressed: _busy ? null : _match),
+              ZoomPrimaryButton(
+                label: 'Confirm match',
+                onPressed: _busy ? null : _match,
+              ),
               ZoomOutlineButton(
                 label: 'Post bank charge',
                 onPressed: _busy ? null : () => _adjust('charge'),
@@ -1892,12 +2053,18 @@ class _BankingScreenState extends State<BankingScreen> {
                 label: 'Post bank interest',
                 onPressed: _busy ? null : () => _adjust('interest'),
               ),
-              ZoomPrimaryButton(label: 'Finalize', onPressed: _busy ? null : _finalize),
+              ZoomPrimaryButton(
+                label: 'Finalize',
+                onPressed: _busy ? null : _finalize,
+              ),
             ],
           ),
           _text('amount', 'Charge or interest amount', _amount),
           _text('reason', 'Reopen reason', _reason),
-          ZoomDangerButton(label: 'Reopen finalized session', onPressed: _busy ? null : _reopen),
+          ZoomDangerButton(
+            label: 'Reopen finalized session',
+            onPressed: _busy ? null : _reopen,
+          ),
         ],
       ],
     );
@@ -1905,11 +2072,14 @@ class _BankingScreenState extends State<BankingScreen> {
 
   List<String> _suggestions() {
     final hints = <String>[];
-    for (final line in _statement.where((line) => line['status'] == 'accepted')) {
+    for (final line in _statement.where(
+      (line) => line['status'] == 'accepted',
+    )) {
       for (final book in _book) {
         final amount = '${line['signed_amount']}';
         final open = '${book['open_amount']}';
-        if (amount.isNotEmpty && (open == amount || open == amount.replaceFirst('-', ''))) {
+        if (amount.isNotEmpty &&
+            (open == amount || open == amount.replaceFirst('-', ''))) {
           hints.add(
             'Possible match ${line['description']} $amount with ${book['description']} on ${book['accounting_date']}',
           );
@@ -1945,8 +2115,14 @@ class _BankingScreenState extends State<BankingScreen> {
           initialValue: _chequeDirection,
           decoration: labeledDecoration('Direction'),
           items: const [
-            DropdownMenuItem(value: 'incoming', child: Text('Incoming, from a customer')),
-            DropdownMenuItem(value: 'outgoing', child: Text('Outgoing, to a supplier')),
+            DropdownMenuItem(
+              value: 'incoming',
+              child: Text('Incoming, from a customer'),
+            ),
+            DropdownMenuItem(
+              value: 'outgoing',
+              child: Text('Outgoing, to a supplier'),
+            ),
           ],
           onChanged: (value) => setState(() => _chequeDirection = value),
         ),
@@ -1956,7 +2132,10 @@ class _BankingScreenState extends State<BankingScreen> {
         const SizedBox(height: ZoomSpace.field),
         AccountingDateField(controller: _to, label: 'Due date'),
         const SizedBox(height: ZoomSpace.field),
-        ZoomPrimaryButton(label: 'Save cheque', onPressed: _busy ? null : _saveCheque),
+        ZoomPrimaryButton(
+          label: 'Save cheque',
+          onPressed: _busy ? null : _saveCheque,
+        ),
         const SizedBox(height: ZoomSpace.section),
         ZoomTable(
           headers: const ['Number', 'Direction', 'Amount', 'Status'],
@@ -1975,7 +2154,13 @@ class _BankingScreenState extends State<BankingScreen> {
         for (final row in _cheques)
           ZoomButtonRow(
             children: [
-              for (final status in ['deposited', 'cleared', 'bounced', 'cancelled', 'stopped'])
+              for (final status in [
+                'deposited',
+                'cleared',
+                'bounced',
+                'cancelled',
+                'stopped',
+              ])
                 ZoomOutlineButton(
                   label: status,
                   onPressed: _busy
@@ -2054,7 +2239,10 @@ class _BankingScreenState extends State<BankingScreen> {
       error: _errors[field],
       child: DropdownButtonFormField<String>(
         key: ValueKey('$field-$value'),
-        initialValue: _money.any((item) => '${item.bankId ?? ''}|${item.ledgerId}' == value)
+        initialValue:
+            _money.any(
+              (item) => '${item.bankId ?? ''}|${item.ledgerId}' == value,
+            )
             ? value
             : null,
         isExpanded: true,
@@ -2066,7 +2254,9 @@ class _BankingScreenState extends State<BankingScreen> {
               child: Text(item.label),
             ),
         ],
-        onChanged: _busy ? null : (selected) => setState(() => assign(selected)),
+        onChanged: _busy
+            ? null
+            : (selected) => setState(() => assign(selected)),
       ),
     );
   }
@@ -2081,7 +2271,9 @@ class _BankingScreenState extends State<BankingScreen> {
       padding: const EdgeInsets.only(bottom: ZoomSpace.field),
       child: DropdownButtonFormField<String>(
         key: ValueKey('$label-$value'),
-        initialValue: options.any((option) => option.$1 == value) ? value : null,
+        initialValue: options.any((option) => option.$1 == value)
+            ? value
+            : null,
         isExpanded: true,
         decoration: labeledDecoration(label),
         items: [
@@ -2124,7 +2316,11 @@ class _BankingScreenState extends State<BankingScreen> {
     );
   }
 
-  Widget _headerMenu(String label, String? value, void Function(String? value) assign) {
+  Widget _headerMenu(
+    String label,
+    String? value,
+    void Function(String? value) assign,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: ZoomSpace.field),
       child: DropdownButtonFormField<String>(

@@ -1,5 +1,5 @@
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use serde::Deserialize;
@@ -21,6 +21,10 @@ pub fn routes() -> Router<ApiState> {
             get(list_bills).post(create_bill),
         )
         .route(
+            "/companies/{company_id}/bill-selection",
+            get(bill_selection),
+        )
+        .route(
             "/companies/{company_id}/bills/{bill_id}",
             get(get_bill).put(update_bill),
         )
@@ -32,7 +36,22 @@ pub fn routes() -> Router<ApiState> {
             "/companies/{company_id}/bills/{bill_id}/cancel",
             post(cancel_bill),
         )
-        .route("/companies/{company_id}/expenses", post(create_expense))
+        .route(
+            "/companies/{company_id}/expenses",
+            get(list_expenses).post(create_expense),
+        )
+        .route(
+            "/companies/{company_id}/expenses/{expense_id}",
+            get(get_expense).put(update_expense),
+        )
+        .route(
+            "/companies/{company_id}/expense-categories",
+            get(list_expense_categories).post(create_expense_category),
+        )
+        .route(
+            "/companies/{company_id}/expense-categories/{category_id}",
+            put(update_expense_category),
+        )
         .route(
             "/companies/{company_id}/operations/{action}/{key}",
             get(operation_status),
@@ -40,6 +59,10 @@ pub fn routes() -> Router<ApiState> {
         .route(
             "/companies/{company_id}/expenses/{expense_id}/post",
             post(post_expense),
+        )
+        .route(
+            "/companies/{company_id}/expenses/{expense_id}/cancel",
+            post(cancel_expense),
         )
         .route(
             "/companies/{company_id}/supplier-payments",
@@ -71,6 +94,63 @@ pub fn routes() -> Router<ApiState> {
             get(payables_control),
         )
         .route("/companies/{company_id}/attachments", post(save_attachment))
+}
+
+#[derive(Deserialize)]
+struct BillSelectionQuery {
+    vertical: Option<String>,
+    status: Option<String>,
+    q: Option<String>,
+}
+
+async fn bill_selection(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<BillSelectionQuery>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
+    Ok(Json(
+        purchases::bill_selection(
+            &state.pool,
+            company_id,
+            &filter,
+            query.status.as_deref(),
+            query.q.as_deref(),
+        )
+        .await?,
+    ))
+}
+
+async fn list_expenses(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ExpenseListQuery>,
+) -> Result<Json<purchases::ExpensePage>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let vertical = scope.list_filter(View::parse(query.vertical.as_deref())?)?;
+    Ok(Json(
+        purchases::list_expenses(
+            &state.pool,
+            company_id,
+            purchases::ExpenseListFilter {
+                state: query.state,
+                search: crate::api_error::like_pattern(query.search.as_deref()),
+                cursor: query.cursor,
+                limit: query.limit.unwrap_or(50),
+                vertical,
+                category_id: if query.uncategorised {
+                    None
+                } else {
+                    query.category_id
+                },
+                uncategorised: query.uncategorised,
+            },
+        )
+        .await?,
+    ))
 }
 
 async fn list_bills(
@@ -173,6 +253,30 @@ async fn post_bill(
     ))
 }
 
+async fn cancel_expense(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, expense_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<VersionBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<purchases::Expense>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let vertical =
+        purchases::document_vertical(&state.pool, company_id, "expense", expense_id).await?;
+    scope.require_visible(vertical)?;
+    scope.require_writable(&state.pool, vertical).await?;
+    Ok(Json(
+        purchases::cancel_expense(
+            &state.pool,
+            company_id,
+            account.id,
+            expense_id,
+            body.version,
+        )
+        .await?,
+    ))
+}
+
 async fn cancel_bill(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
@@ -202,6 +306,71 @@ async fn operation_status(
     Ok(Json(recovered))
 }
 
+async fn list_expense_categories(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, HttpError> {
+    authorize(&state, &account, company_id, "read_ledger").await?;
+    let categories = purchases::list_expense_categories(&state.pool, company_id).await?;
+    Ok(Json(json!(categories)))
+}
+
+#[derive(Deserialize)]
+struct ExpenseCategoryBody {
+    name: String,
+    #[serde(default)]
+    default_account_id: Option<Uuid>,
+}
+
+async fn create_expense_category(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<ExpenseCategoryBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<purchases::ExpenseCategory>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(
+        purchases::create_expense_category(
+            &state.pool,
+            company_id,
+            &body.name,
+            body.default_account_id,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct ExpenseCategoryUpdate {
+    name: String,
+    active: bool,
+    #[serde(default)]
+    default_account_id: Option<Uuid>,
+}
+
+async fn update_expense_category(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, category_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<ExpenseCategoryUpdate>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<purchases::ExpenseCategory>, HttpError> {
+    authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    Ok(Json(
+        purchases::update_expense_category(
+            &state.pool,
+            company_id,
+            category_id,
+            &body.name,
+            body.active,
+            body.default_account_id,
+        )
+        .await?,
+    ))
+}
+
 async fn create_expense(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
@@ -210,8 +379,11 @@ async fn create_expense(
 ) -> Result<Json<purchases::Expense>, HttpError> {
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let mut input = body.into_expense()?;
+    purchases::apply_expense_company(&state.pool, company_id, &account.token_hash, &mut input)
+        .await?;
     scope
-        .require_writable(&state.pool, body.vertical_id)
+        .require_writable(&state.pool, input.vertical_id)
         .await?;
     Ok(Json(
         purchases::create_expense(
@@ -219,7 +391,48 @@ async fn create_expense(
             company_id,
             account.id,
             &account.token_hash,
-            body.into_expense()?,
+            input,
+        )
+        .await?,
+    ))
+}
+
+async fn get_expense(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, expense_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<purchases::Expense>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let expense = purchases::expense(&state.pool, company_id, expense_id).await?;
+    scope.require_visible(expense.vertical_id)?;
+    Ok(Json(expense))
+}
+
+async fn update_expense(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, expense_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<ExpenseUpdate>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<purchases::Expense>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let vertical =
+        purchases::document_vertical(&state.pool, company_id, "expense", expense_id).await?;
+    scope.require_visible(vertical)?;
+    let mut input = body.expense.into_expense()?;
+    purchases::apply_expense_company(&state.pool, company_id, &account.token_hash, &mut input)
+        .await?;
+    scope
+        .require_writable(&state.pool, input.vertical_id.or(vertical))
+        .await?;
+    Ok(Json(
+        purchases::update_expense(
+            &state.pool,
+            company_id,
+            account.id,
+            expense_id,
+            body.version,
+            input,
         )
         .await?,
     ))
@@ -482,6 +695,18 @@ async fn authorize(
 }
 
 #[derive(Deserialize)]
+struct ExpenseListQuery {
+    state: Option<String>,
+    search: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+    vertical: Option<String>,
+    category_id: Option<Uuid>,
+    #[serde(default)]
+    uncategorised: bool,
+}
+
+#[derive(Deserialize)]
 struct VerticalQuery {
     vertical: Option<String>,
 }
@@ -518,6 +743,22 @@ struct BillBody {
     lines: Vec<LineBody>,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    currency_code: Option<String>,
+    #[serde(default)]
+    accounting_rate: Option<String>,
+    #[serde(default)]
+    vat_rate: Option<String>,
+    #[serde(default)]
+    rate_date: Option<String>,
+    #[serde(default)]
+    rate_source: Option<String>,
+    #[serde(default)]
+    rate_note: Option<String>,
+    #[serde(default)]
+    tax_point_date: Option<String>,
+    #[serde(default)]
+    category_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -529,6 +770,16 @@ struct BillUpdate {
 
 impl BillBody {
     fn into_bill(self) -> Result<BillInput, HttpError> {
+        let currency = currency_input(
+            self.currency_code.clone(),
+            self.accounting_rate.clone(),
+            self.vat_rate.clone(),
+            self.rate_date.clone(),
+            self.rate_source.clone(),
+            self.rate_note.clone(),
+            self.supply_date.clone(),
+            self.tax_point_date.clone(),
+        );
         Ok(BillInput {
             vertical_id: self.vertical_id,
             group_numbering: self.group_numbering,
@@ -543,6 +794,8 @@ impl BillBody {
             description: self.description.unwrap_or_default(),
             lines: self.lines.into_iter().map(LineBody::into_line).collect(),
             idempotency_key: self.idempotency_key,
+            category_id: self.category_id,
+            currency,
         })
     }
 }
@@ -579,6 +832,10 @@ impl LineBody {
 #[derive(Deserialize)]
 struct ExpenseBody {
     vertical_id: Option<Uuid>,
+    #[serde(default)]
+    vertical_code: Option<String>,
+    #[serde(default)]
+    group_numbering: bool,
     organization_id: Option<Uuid>,
     settlement: String,
     expense_date: String,
@@ -589,12 +846,49 @@ struct ExpenseBody {
     lines: Vec<LineBody>,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    category_id: Option<Uuid>,
+    #[serde(default)]
+    customer_organization_id: Option<Uuid>,
+    #[serde(default)]
+    currency_code: Option<String>,
+    #[serde(default)]
+    accounting_rate: Option<String>,
+    #[serde(default)]
+    vat_rate: Option<String>,
+    #[serde(default)]
+    rate_date: Option<String>,
+    #[serde(default)]
+    rate_source: Option<String>,
+    #[serde(default)]
+    rate_note: Option<String>,
+    #[serde(default)]
+    supply_date: Option<String>,
+    #[serde(default)]
+    tax_point_date: Option<String>,
+    #[serde(default)]
+    settlement_rate: Option<String>,
+    #[serde(default)]
+    settlement_rate_date: Option<String>,
+    #[serde(default)]
+    settlement_rate_source: Option<String>,
+    #[serde(default)]
+    settlement_rate_note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExpenseUpdate {
+    version: i64,
+    #[serde(flatten)]
+    expense: ExpenseBody,
 }
 
 impl ExpenseBody {
     fn into_expense(self) -> Result<ExpenseInput, HttpError> {
         Ok(ExpenseInput {
             vertical_id: self.vertical_id,
+            vertical_code: self.vertical_code,
+            group_numbering: self.group_numbering,
             organization_id: self.organization_id,
             settlement: self.settlement,
             expense_date: self.expense_date,
@@ -604,6 +898,25 @@ impl ExpenseBody {
             supplier_document_number: self.supplier_document_number.unwrap_or_default(),
             lines: self.lines.into_iter().map(LineBody::into_line).collect(),
             idempotency_key: self.idempotency_key,
+            category_id: self.category_id,
+            customer_organization_id: self.customer_organization_id,
+            currency: {
+                let mut currency = currency_input(
+                    self.currency_code,
+                    self.accounting_rate,
+                    self.vat_rate,
+                    self.rate_date,
+                    self.rate_source,
+                    self.rate_note,
+                    self.supply_date,
+                    self.tax_point_date,
+                );
+                currency.settlement_rate = self.settlement_rate;
+                currency.settlement_rate_date = self.settlement_rate_date;
+                currency.settlement_rate_source = self.settlement_rate_source;
+                currency.settlement_rate_note = self.settlement_rate_note;
+                currency
+            },
         })
     }
 }
@@ -620,6 +933,16 @@ struct PaymentBody {
     liability_role: String,
     idempotency_key: String,
     allocations: Vec<AllocationBody>,
+    #[serde(default)]
+    settlement_rate: Option<String>,
+    #[serde(default)]
+    settlement_rate_date: Option<String>,
+    #[serde(default)]
+    settlement_rate_source: Option<String>,
+    #[serde(default)]
+    settlement_rate_note: Option<String>,
+    #[serde(default)]
+    bank_fee: Option<String>,
 }
 
 impl PaymentBody {
@@ -638,7 +961,38 @@ impl PaymentBody {
                 .into_iter()
                 .map(AllocationBody::into_input)
                 .collect(),
+            settlement_rate: self.settlement_rate,
+            settlement_rate_date: self.settlement_rate_date,
+            settlement_rate_source: self.settlement_rate_source,
+            settlement_rate_note: self.settlement_rate_note,
+            bank_fee: self.bank_fee,
         })
+    }
+}
+
+fn currency_input(
+    code: Option<String>,
+    accounting_rate: Option<String>,
+    vat_rate: Option<String>,
+    rate_date: Option<String>,
+    rate_source: Option<String>,
+    rate_note: Option<String>,
+    supply_date: Option<String>,
+    tax_point_date: Option<String>,
+) -> crate::currencies::CurrencyInput {
+    crate::currencies::CurrencyInput {
+        code: code.unwrap_or_else(|| "BHD".to_owned()),
+        accounting_rate,
+        vat_rate,
+        rate_date,
+        rate_source,
+        rate_note,
+        supply_date,
+        tax_point_date,
+        settlement_rate: None,
+        settlement_rate_date: None,
+        settlement_rate_source: None,
+        settlement_rate_note: None,
     }
 }
 
@@ -646,6 +1000,10 @@ impl PaymentBody {
 struct AllocationBody {
     target_id: Uuid,
     amount: String,
+    #[serde(default)]
+    foreign_amount: Option<String>,
+    #[serde(default)]
+    target_kind: Option<String>,
 }
 
 impl AllocationBody {
@@ -653,6 +1011,8 @@ impl AllocationBody {
         AllocationInput {
             target_id: self.target_id,
             amount: self.amount,
+            foreign_amount: self.foreign_amount,
+            target_kind: self.target_kind,
         }
     }
 }

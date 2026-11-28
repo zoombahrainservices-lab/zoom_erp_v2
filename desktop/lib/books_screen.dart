@@ -4,6 +4,7 @@ import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'local_files.dart';
 import 'ledger_page.dart';
+import 'report_chart.dart';
 import 'report_excel.dart';
 import 'zoom_design.dart';
 
@@ -14,8 +15,12 @@ class BooksScreen extends StatefulWidget {
     required this.companyId,
     required this.companyName,
     this.onSignedOut,
+    this.initialReport = 'Day book',
     super.key,
   });
+
+  /// The shell opens one report per menu entry.
+  final String initialReport;
 
   final LedgerApi api;
   final String token;
@@ -30,6 +35,7 @@ class BooksScreen extends StatefulWidget {
 class _BooksScreenState extends State<BooksScreen> {
   final _from = TextEditingController();
   final _to = TextEditingController();
+  final _reportSearch = TextEditingController();
   var _report = 'Day book';
   Map<String, dynamic>? _result;
   var _busy = false;
@@ -37,9 +43,16 @@ class _BooksScreenState extends State<BooksScreen> {
   String? _notice;
 
   @override
+  void initState() {
+    super.initState();
+    _report = widget.initialReport;
+  }
+
+  @override
   void dispose() {
     _from.dispose();
     _to.dispose();
+    _reportSearch.dispose();
     super.dispose();
   }
 
@@ -50,6 +63,19 @@ class _BooksScreenState extends State<BooksScreen> {
 
   Future<void> _load() async {
     if (_busy) {
+      return;
+    }
+    final invalid = validateReportRange(
+      _from.text,
+      _to.text,
+      asOf: _asOfReport,
+    );
+    if (invalid != null) {
+      setState(() {
+        _error = invalid;
+        _result = null;
+        _notice = null;
+      });
       return;
     }
     setState(() {
@@ -109,6 +135,80 @@ class _BooksScreenState extends State<BooksScreen> {
     }
   }
 
+  static const _catalog = <(String, String)>[
+    ('Ledgers', 'Day book'),
+    ('Ledgers', 'General ledger'),
+    ('Ledgers', 'Trial balance'),
+    ('Statements', 'Profit and loss'),
+    ('Statements', 'Balance sheet'),
+    ('Statements', 'Cash flow'),
+    ('Statements', 'Changes in equity'),
+    ('Control', 'Receivables reconciliation'),
+    ('Control', 'Payables reconciliation'),
+  ];
+
+  Widget _reportPicker() {
+    final query = _reportSearch.text.trim().toLowerCase();
+    final choices = [
+      for (final entry in _catalog)
+        if (query.isEmpty ||
+            entry.$1.toLowerCase().contains(query) ||
+            entry.$2.toLowerCase().contains(query))
+          entry,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: TextField(
+              key: const Key('books-report-search'),
+              controller: _reportSearch,
+              decoration: const InputDecoration(labelText: 'Find a report'),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+        ),
+        const SizedBox(height: ZoomSpace.button),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: DropdownButtonFormField<String>(
+              key: const Key('books-report'),
+              initialValue: choices.any((entry) => entry.$2 == _report)
+                  ? _report
+                  : null,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Report'),
+              items: [
+                for (final entry in choices)
+                  DropdownMenuItem(
+                    value: entry.$2,
+                    child: Text('${entry.$1} · ${entry.$2}'),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) {
+                      if (value == null || value == _report) {
+                        return;
+                      }
+                      setState(() {
+                        _report = value;
+                        _result = null;
+                        _error = null;
+                      });
+                    },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final result = _result;
@@ -116,35 +216,6 @@ class _BooksScreenState extends State<BooksScreen> {
       title: 'Reports',
       embedded: true,
       children: [
-        const Text(
-          'Posted journals only. Profit, cash flow, and the balance sheet are management statements.',
-          style: ZoomType.body,
-        ),
-        const SizedBox(height: 12),
-        ZoomChoiceBar(
-          options: const [
-            'Day book',
-            'General ledger',
-            'Trial balance',
-            'Profit and loss',
-            'Balance sheet',
-            'Cash flow',
-            'Changes in equity',
-            'Receivables reconciliation',
-            'Payables reconciliation',
-          ],
-          selected: _report,
-          onSelected: _busy
-              ? null
-              : (value) {
-                  setState(() {
-                    _report = value;
-                    _result = null;
-                    _error = null;
-                  });
-                },
-        ),
-        const SizedBox(height: 16),
         if (_asOfReport)
           Align(
             alignment: Alignment.centerLeft,
@@ -152,7 +223,7 @@ class _BooksScreenState extends State<BooksScreen> {
               constraints: const BoxConstraints(maxWidth: 280),
               child: AccountingDateField(
                 controller: _to,
-                label: 'As of',
+                label: 'As of Date',
                 enabled: !_busy,
               ),
             ),
@@ -160,36 +231,40 @@ class _BooksScreenState extends State<BooksScreen> {
         else
           AccountingDateRange(from: _from, to: _to, enabled: !_busy),
         const SizedBox(height: ZoomSpace.button),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Row(
-            children: [
-              FilledButton(
-                key: const Key('books-run'),
-                onPressed: _busy ? null : _load,
-                style: zoomToolbarButtonStyle(),
-                child: const Text('Run report'),
-              ),
-              const SizedBox(width: ZoomSpace.button),
-              OutlinedButton(
-                key: const Key('books-excel'),
-                onPressed: _busy || result == null ? null : _downloadExcel,
-                style: zoomOutlineButtonStyle(),
-                child: const Text('Download Excel'),
-              ),
-            ],
-          ),
+        _reportPicker(),
+        const SizedBox(height: ZoomSpace.button),
+        ZoomButtonRow(
+          children: [
+            ZoomToolbarButton(
+              key: const Key('books-run'),
+              label: 'Apply',
+              onPressed: _busy ? null : _load,
+            ),
+            ZoomOutlineButton(
+              key: const Key('books-refresh'),
+              label: 'Refresh',
+              onPressed: _busy ? null : _load,
+            ),
+            ZoomOutlineButton(
+              key: const Key('books-excel'),
+              label: 'Download Excel',
+              onPressed: _busy || result == null ? null : _downloadExcel,
+            ),
+          ],
         ),
-        if (_notice != null) ...[const SizedBox(height: 8), Text(_notice!)],
-        if (_busy) const Text('Loading report...'),
+        if (_notice != null) ...[
+          const SizedBox(height: ZoomSpace.chip),
+          ZoomNotice(_notice!, tone: ZoomTone.success),
+        ],
+        if (_busy) const LinearProgressIndicator(minHeight: 2),
         if (_error != null) ...[
           LedgerErrorText(_error),
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton(
+            child: ZoomQuietButton(
               key: const Key('books-retry'),
+              label: 'Retry',
               onPressed: _busy ? null : _load,
-              child: const Text('Retry'),
             ),
           ),
         ],
@@ -205,6 +280,8 @@ class _BooksScreenState extends State<BooksScreen> {
               style: ZoomType.muted,
             ),
           ],
+          const SizedBox(height: 12),
+          _chart(result),
           const SizedBox(height: 12),
           _table(result),
         ],
@@ -257,6 +334,217 @@ class _BooksScreenState extends State<BooksScreen> {
   String _partySuffix(Object? value) {
     final name = value?.toString().trim() ?? '';
     return name.isEmpty ? '' : '  ·  $name';
+  }
+
+  Widget _chart(Map<String, dynamic> result) {
+    final chart = switch (_report) {
+      'Profit and loss' => ReportChart(
+        subtitle: 'Revenue down to net profit for the selected dates. Gross profit is revenue minus cost of sales.',
+        kpis: [
+          ReportKpi('Revenue', reportBhd(result['revenue'])),
+          ReportKpi(
+            'Gross profit',
+            reportBhd(result['gross_profit']),
+            color: reportTone(result['gross_profit']),
+          ),
+          ReportKpi(
+            'Net profit',
+            reportBhd(result['net_profit']),
+            color: reportTone(result['net_profit']),
+          ),
+        ],
+        measures: const [ReportMeasure('Amount', ZoomColors.action)],
+        groups: [
+          ReportBarGroup('Revenue', ['${result['revenue']}']),
+          ReportBarGroup('Cost of sales', [
+            '${result['cost_of_sales']}',
+          ], color: ZoomColors.warning),
+          ReportBarGroup('Gross profit', [
+            '${result['gross_profit']}',
+          ], color: reportTone(result['gross_profit'])),
+          ReportBarGroup('Operating expenses', [
+            '${result['operating_expenses']}',
+          ], color: ZoomColors.warning),
+          ReportBarGroup('Operating profit', [
+            '${result['operating_profit']}',
+          ], color: reportTone(result['operating_profit'])),
+          ReportBarGroup('Net profit', [
+            '${result['net_profit']}',
+          ], color: reportTone(result['net_profit'])),
+        ],
+      ),
+      'Balance sheet' => ReportChart(
+        subtitle: 'Assets, liabilities, and equity as of the selected date.',
+        kpis: [
+          ReportKpi('Assets', reportBhd(result['asset_total'])),
+          ReportKpi('Liabilities', reportBhd(result['liability_total'])),
+          ReportKpi('Equity', reportBhd(result['equity_total'])),
+        ],
+        measures: const [ReportMeasure('Amount', ZoomColors.action)],
+        groups: [
+          ReportBarGroup('Assets', ['${result['asset_total']}']),
+          ReportBarGroup('Liabilities', [
+            '${result['liability_total']}',
+          ], color: ZoomColors.warning),
+          ReportBarGroup('Equity', [
+            '${result['equity_total']}',
+          ], color: ZoomColors.success),
+        ],
+      ),
+      'Cash flow' => ReportChart(
+        subtitle: 'Operating, investing, and financing movement, then the net change in cash.',
+        kpis: [
+          ReportKpi('Opening cash', reportBhd(result['opening_cash'])),
+          ReportKpi(
+            'Net change',
+            reportBhd(result['net_change']),
+            color: reportTone(result['net_change']),
+          ),
+          ReportKpi('Closing cash', reportBhd(result['closing_cash'])),
+        ],
+        measures: const [ReportMeasure('Amount', ZoomColors.action)],
+        groups: [
+          ReportBarGroup('Operating', ['${result['operating']}']),
+          ReportBarGroup('Investing', [
+            '${result['investing']}',
+          ], color: ZoomColors.warning),
+          ReportBarGroup('Financing', ['${result['financing']}']),
+          ReportBarGroup('Net change', [
+            '${result['net_change']}',
+          ], color: reportTone(result['net_change'])),
+        ],
+      ),
+      'Changes in equity' => ReportChart(
+        subtitle:
+            'How equity moved from the opening balance to the closing balance.',
+        kpis: [
+          ReportKpi('Opening', reportBhd(result['opening'])),
+          ReportKpi(
+            'Profit',
+            reportBhd(result['profit']),
+            color: reportTone(result['profit']),
+          ),
+          ReportKpi('Closing', reportBhd(result['closing'])),
+        ],
+        measures: const [ReportMeasure('Amount', ZoomColors.action)],
+        groups: [
+          ReportBarGroup('Opening', ['${result['opening']}']),
+          ReportBarGroup('Profit', [
+            '${result['profit']}',
+          ], color: reportTone(result['profit'])),
+          ReportBarGroup('Other movements', ['${result['other_movements']}']),
+          ReportBarGroup('Closing', ['${result['closing']}']),
+        ],
+      ),
+      'Trial balance' => _accountChart(
+        result['accounts'],
+        'Debit and credit for the largest accounts. The table has every account.',
+        [
+          ReportKpi('Debit', reportBhd(result['debit_total'])),
+          ReportKpi('Credit', reportBhd(result['credit_total'])),
+        ],
+        const [
+          ReportMeasure('Debit', ZoomColors.action),
+          ReportMeasure('Credit', ZoomColors.warning),
+        ],
+        'debit',
+        'credit',
+      ),
+      'General ledger' => _accountChart(
+        result['accounts'],
+        'Closing balance of the largest accounts. The table has every account and its lines.',
+        [
+          ReportKpi('Opening', reportBhd(result['opening_total'])),
+          ReportKpi('Debit', reportBhd(result['movement_debit_total'])),
+          ReportKpi('Credit', reportBhd(result['movement_credit_total'])),
+          ReportKpi('Closing', reportBhd(result['closing_total'])),
+        ],
+        const [ReportMeasure('Closing', ZoomColors.action)],
+        'closing',
+        null,
+      ),
+      'Receivables reconciliation' || 'Payables reconciliation' => ReportChart(
+        subtitle: 'The control account against the party balances. A difference needs the items in the table.',
+        kpis: [
+          ReportKpi('Control account', reportBhd(result['control_balance'])),
+          ReportKpi('Party balances', reportBhd(result['subledger_balance'])),
+          ReportKpi(
+            'Difference',
+            reportBhd(result['difference']),
+            color: reportAmount(result['difference']) == BigInt.zero
+                ? ZoomColors.success
+                : ZoomColors.danger,
+          ),
+        ],
+        measures: const [ReportMeasure('Amount', ZoomColors.action)],
+        groups: [
+          ReportBarGroup('Control account', ['${result['control_balance']}']),
+          ReportBarGroup('Party balances', ['${result['subledger_balance']}']),
+          ReportBarGroup(
+            'Difference',
+            ['${result['difference']}'],
+            color: reportAmount(result['difference']) == BigInt.zero
+                ? ZoomColors.success
+                : ZoomColors.danger,
+          ),
+        ],
+      ),
+      _ => ReportChart(
+        subtitle: 'Debit and credit posted in the selected dates.',
+        kpis: [
+          ReportKpi('Debit', reportBhd(result['debit_total'])),
+          ReportKpi('Credit', reportBhd(result['credit_total'])),
+        ],
+        measures: const [ReportMeasure('Amount', ZoomColors.action)],
+        groups: [
+          ReportBarGroup('Debit', ['${result['debit_total']}']),
+          ReportBarGroup('Credit', [
+            '${result['credit_total']}',
+          ], color: ZoomColors.warning),
+        ],
+      ),
+    };
+    return chart;
+  }
+
+  Widget _accountChart(
+    Object? accounts,
+    String subtitle,
+    List<ReportKpi> kpis,
+    List<ReportMeasure> measures,
+    String first,
+    String? second,
+  ) {
+    final rows = [
+      for (final row in accounts is List ? accounts : const [])
+        if (row is Map) row,
+    ];
+    rows.sort((left, right) {
+      final leftSize = _accountSize(left, first, second);
+      final rightSize = _accountSize(right, first, second);
+      return rightSize.compareTo(leftSize);
+    });
+    return ReportChart(
+      subtitle: subtitle,
+      kpis: kpis,
+      measures: measures,
+      groups: [
+        for (final row in rows.take(8))
+          ReportBarGroup('${row['code']} ${row['name']}', [
+            '${row[first] ?? '0.000'}',
+            if (second != null) '${row[second] ?? '0.000'}',
+          ]),
+      ],
+    );
+  }
+
+  BigInt _accountSize(Map row, String first, String? second) {
+    final primary = reportAmount(row[first]).abs();
+    if (second == null) {
+      return primary;
+    }
+    final other = reportAmount(row[second]).abs();
+    return primary > other ? primary : other;
   }
 
   Widget _table(Map<String, dynamic> result) {
@@ -395,7 +683,7 @@ class _BooksScreenState extends State<BooksScreen> {
         ], bold: true),
         for (final party in parties)
           _ReportRow([
-            '${party['name']}',
+            '${'${party['party_id'] ?? ''}'.trim().isEmpty ? party['name'] : '${party['party_id']} — ${party['name']}'}',
             '${party['open_documents']}  ·  ${party['available_credits']}  ·  ${party['unapplied_payments']}  ·  ${party['ledger_balance']}',
             '${party['net_balance']}',
           ]),
@@ -764,7 +1052,11 @@ class _ReportTable extends StatelessWidget {
         if (empty != null)
           Padding(
             padding: const EdgeInsets.only(bottom: ZoomSpace.chip),
-            child: Text(empty!, key: const Key('books-empty'), style: ZoomType.body),
+            child: Text(
+              empty!,
+              key: const Key('books-empty'),
+              style: ZoomType.body,
+            ),
           ),
         Table(
           columnWidths: columnWidths,
@@ -821,7 +1113,9 @@ class _ReportTable extends StatelessWidget {
             textAlign: amount ? TextAlign.right : TextAlign.left,
             style: (header ? ZoomType.tableHeader : ZoomType.tableCell)
                 .copyWith(
-                  fontWeight: header || bold ? FontWeight.w700 : FontWeight.w400,
+                  fontWeight: header || bold
+                      ? FontWeight.w700
+                      : FontWeight.w400,
                   decoration: onTap != null && index == 0
                       ? TextDecoration.underline
                       : null,

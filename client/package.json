@@ -1,9 +1,13 @@
 {
   "name": "zoom-accounting-client",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "private": true,
   "description": "Zoom Accounting desktop client. It does not contain the company database or server secrets.",
-  "author": "Zoom Accounting",
+  "author": {
+    "name": "Zoom Accounting",
+    "email": "desktop@zoom-accounting.local"
+  },
+  "homepage": "https://zoom-accounting.local",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -23,11 +27,17 @@
       "main.js",
       "preload.js",
       "gateway.js",
+      "default-server.json",
       "web/**/*"
     ],
     "win": {
       "target": [
-        { "target": "nsis", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "signAndEditExecutable": false
     },
@@ -41,22 +51,41 @@
     },
     "mac": {
       "target": [
-        { "target": "dmg", "arch": ["x64", "arm64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ],
       "category": "public.app-category.finance",
       "hardenedRuntime": true,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "artifactName": "ZoomAccounting-Client-${version}-${arch}.${ext}"
     },
     "linux": {
       "target": [
-        { "target": "AppImage", "arch": ["x64"] },
-        { "target": "deb", "arch": ["x64"] }
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "category": "Office"
+      "category": "Office",
+      "maintainer": "Zoom Accounting <desktop@zoom-accounting.local>",
+      "artifactName": "ZoomAccounting-Client-${version}.${ext}"
     }
   },
   "devDependencies": {
-    "electron": "45.2.3",
+    "electron": "45.3.4",
     "electron-builder": "26.18.1"
   }
 }

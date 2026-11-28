@@ -4,7 +4,7 @@ import 'package:zoom_accounting/api_base.dart';
 void main() {
   test('Windows keeps the local API when no address is configured', () {
     expect(
-      resolveApiBase(configured: '', web: false),
+      resolveApiBase(configured: '', web: false, mobile: false),
       Uri.parse('http://127.0.0.1:8080'),
     );
   });
@@ -17,6 +17,18 @@ void main() {
         page: Uri.parse('http://127.0.0.1:7357/'),
       ),
       Uri.parse('http://127.0.0.1:8082'),
+    );
+  });
+
+  test('a phone does not assume its own localhost is the company server', () {
+    expect(resolveApiBase(configured: '', web: false, mobile: true), Uri());
+    expect(
+      resolveApiBase(
+        configured: 'https://zoomfarzi.tail66623b.ts.net',
+        web: false,
+        mobile: true,
+      ),
+      Uri.parse('https://zoomfarzi.tail66623b.ts.net'),
     );
   });
 

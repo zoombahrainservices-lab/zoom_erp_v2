@@ -8,27 +8,31 @@ publish = false
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
-rand = "0.10.3"
-rpassword = "7.5.4"
+rand = "0.10.4"
+rpassword = "7.5.5"
 rust_decimal = { version = "1.43.0", features = ["serde-with-str"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "tls-native-tls", "migrate", "uuid", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-native-tls", "migrate", "uuid", "macros"] }
+encoding_rs = "0.8.35"
+flate2 = "1.1.11"
+zip = { version = "2.3.0", default-features = false, features = ["deflate"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "fs", "io-util"] }
 tokio-util = { version = "0.7.18", features = ["io"] }
 tower-http = { version = "0.6.6", features = ["cors"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
-uuid = { version = "1.29.0", features = ["v4", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
 
 [dev-dependencies]
 axum = "0.8.9"
 http-body-util = "0.1.5"
 serde_json = "1.0.154"
-sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "tls-native-tls", "uuid"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-native-tls", "uuid"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync"] }
 tower = { version = "0.5.3", features = ["util"] }
-uuid = { version = "1.29.0", features = ["v4", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
+zip = { version = "2.3.0", default-features = false, features = ["deflate"] }

@@ -83,7 +83,9 @@ SalesLineAmounts priceSalesLine({
 }) {
   final extended = _roundDiv(quantity * unitPrice, _quantityScale);
   if (extended > maxBhdMillimes) {
-    throw const MoneyException('That line amount is outside the supported range.');
+    throw const MoneyException(
+      'That line amount is outside the supported range.',
+    );
   }
   final BigInt discount;
   if (discountKind == 'percent') {

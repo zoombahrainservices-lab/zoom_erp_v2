@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'admin_api.dart';
+import 'api_base.dart';
 import 'client_shell.dart';
 import 'demonstration_banner.dart';
 import 'admin_screen.dart';
@@ -10,7 +11,9 @@ import 'connection_api.dart';
 import 'connection_screen.dart';
 import 'local_files.dart';
 import 'mfa_screen.dart';
+import 'server_store.dart';
 import 'ledger_api.dart';
+import 'session_store.dart';
 import 'work_context.dart';
 import 'workspace.dart';
 import 'zoom_design.dart';
@@ -20,18 +23,22 @@ class HomeScreen extends StatefulWidget {
     required this.connectionApi,
     required this.authApi,
     this.preferences,
+    this.sessions,
+    this.onServerSaved,
     super.key,
   });
 
   final ConnectionApi connectionApi;
   final AuthApi authApi;
   final ContextPreferences? preferences;
+  final SessionStore? sessions;
+  final void Function(String address)? onServerSaved;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _username = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
@@ -42,7 +49,9 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _mfaChallenge;
   late final ContextPreferences _preferences =
       widget.preferences ?? MemoryContextPreferences();
+  late final SessionStore _sessions = widget.sessions ?? localSessionStore();
   String? _token;
+  bool _restoring = false;
   String _serverIdentity = '';
   String? _usernameValue;
   List<CompanyAccess> _companies = const [];
@@ -63,11 +72,14 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _restoring = _sessions.read() != null;
     _prepare();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _username.dispose();
     _password.dispose();
     _confirm.dispose();
@@ -75,7 +87,37 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _confirmSession();
+    }
+  }
+
+  Future<void> _confirmSession() async {
+    final token = _token;
+    if (token == null || _busy) {
+      return;
+    }
+    try {
+      await widget.authApi.companies(token);
+    } on AuthException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      if (error.failure == AuthFailure.unauthenticated) {
+        _clearSession('Sign in again. The session is no longer accepted.');
+      }
+    }
+  }
+
   Future<void> _prepare() async {
+    if (clientIsPhone() && widget.authApi.baseUri.host.isEmpty) {
+      if (mounted) {
+        setState(() => _needsServer = true);
+      }
+      return;
+    }
     if (kIsWeb) {
       final shell = await widget.connectionApi.shell();
       if (!mounted) {
@@ -88,10 +130,41 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
     }
+    await _restoreSession();
+    if (!mounted || _token != null) {
+      return;
+    }
     await _lookForSetup();
   }
 
   Future<void> _saveServer(String address) async {
+    final phone = clientIsPhone();
+    final rejected = validateServerAddress(address, allowLoopback: !phone);
+    if (rejected != null) {
+      setState(() => _error = rejected);
+      return;
+    }
+    if (phone) {
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      try {
+        final trimmed = address.trim();
+        await writeSavedServerAddress(trimmed);
+        _sessions.clear();
+        widget.onServerSaved?.call(trimmed);
+      } on ServerAddressException catch (error) {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _busy = false;
+          _error = error.message;
+        });
+      }
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -105,6 +178,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _needsServer = false;
         _busy = false;
       });
+      await _restoreSession();
+      if (!mounted || _token != null) {
+        return;
+      }
       await _lookForSetup();
     } on ServerAddressException catch (error) {
       if (!mounted) {
@@ -138,7 +215,10 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final shell = await widget.connectionApi.shell();
       final server = shell?.server;
-      if (shell != null && shell.configured && server != null && server.isNotEmpty) {
+      if (shell != null &&
+          shell.configured &&
+          server != null &&
+          server.isNotEmpty) {
         _serverIdentity = server;
         return;
       }
@@ -146,11 +226,76 @@ class _HomeScreenState extends State<HomeScreen> {
     _serverIdentity = widget.connectionApi.baseUri.origin;
   }
 
+  void _keepSession(String token, String username) {
+    if (_serverIdentity.isEmpty || token.isEmpty || username.isEmpty) {
+      return;
+    }
+    _sessions.write(
+      BrowserSession(server: _serverIdentity, username: username, token: token),
+    );
+  }
+
+  Future<void> _restoreSession() async {
+    final saved = _sessions.read();
+    if (saved == null) {
+      if (_restoring && mounted) {
+        setState(() => _restoring = false);
+      }
+      return;
+    }
+    await _rememberServer();
+    if (!mounted) {
+      return;
+    }
+    if (saved.server != _serverIdentity) {
+      _sessions.clear();
+      setState(() => _restoring = false);
+      return;
+    }
+    try {
+      final companies = await widget.authApi.companies(saved.token);
+      final remembered = await _preferences.read(saved.username);
+      final administers = await _canAdminister(saved.token);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _token = saved.token;
+        _usernameValue = saved.username;
+        _companies = companies;
+        _remembered = remembered;
+        _administers = administers;
+        _selected = null;
+        _restoring = false;
+        _busy = false;
+        _error = null;
+      });
+      if (companies.length == 1) {
+        await _openCompany(companies.single);
+      }
+    } on AuthException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      if (error.failure == AuthFailure.unauthenticated) {
+        _clearSession(null);
+        return;
+      }
+      setState(() {
+        _restoring = false;
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
   void _clearSession(String? message) {
     _password.clear();
     _unsaved.clear();
+    _sessions.clear();
     setState(() {
       _generation += 1;
+      _restoring = false;
       _mfaChallenge = null;
       _token = null;
       _serverIdentity = '';
@@ -252,6 +397,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _selected = null;
         _busy = false;
       });
+      _keepSession(user.token, user.username);
       if (companies.length == 1) {
         await _openCompany(companies.single);
       }
@@ -331,6 +477,26 @@ class _HomeScreenState extends State<HomeScreen> {
         _error = error.message;
       });
     }
+  }
+
+  /// Switches company from inside the workspace. The new company's access is
+  /// confirmed by the server before anything from it is shown.
+  Future<void> _switchCompany(CompanyAccess company) async {
+    if (company.id == _selected?.id) {
+      return;
+    }
+    if (!await confirmLeaveUnsaved(context, _unsaved) || !mounted) {
+      return;
+    }
+    final before = _selected;
+    await _openCompany(company);
+    if (!mounted || _selected?.id != before?.id || _error == null) {
+      return;
+    }
+    final message = _error!;
+    setState(() => _error = null);
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _changeScope(WorkScope scope) async {
@@ -466,6 +632,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _selected = null;
         _busy = false;
       });
+      _keepSession(user.token, user.username);
       if (companies.length == 1) {
         await _openCompany(companies.single);
       }
@@ -497,17 +664,29 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openConnection() async {
-    final changed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
+    final phone = clientIsPhone();
+    final changed = await Navigator.of(context).push<Object>(
+      MaterialPageRoute<Object>(
         builder: (_) => ConnectionScreen(
           api: widget.connectionApi,
           token: _token,
-          manageServer: kIsWeb,
+          manageServer: kIsWeb || phone,
           onServerChanged: () => Navigator.of(context).pop(true),
+          onSaveAddress: phone
+              ? (address) => writeSavedServerAddress(address)
+              : null,
         ),
       ),
     );
-    if (!mounted || changed != true) {
+    if (!mounted) {
+      return;
+    }
+    if (changed is String) {
+      _sessions.clear();
+      widget.onServerSaved?.call(changed);
+      return;
+    }
+    if (changed != true) {
       return;
     }
     _clearSession('The server address changed. Sign in again.');
@@ -536,6 +715,9 @@ class _HomeScreenState extends State<HomeScreen> {
           onConnection: _connectionStatus,
           onOverview: _companies.length > 1 ? _openOverview : null,
           onAdministration: _administers ? _openAdministration : null,
+          onAuthenticator: _openMfa,
+          companies: _companies,
+          onSwitchCompany: _switchCompany,
           serverIdentity: _serverIdentity,
         ),
       );
@@ -553,10 +735,13 @@ class _HomeScreenState extends State<HomeScreen> {
         onAdministration: _administers ? _openAdministration : null,
         onAuthenticator: _openMfa,
       );
+    } else if (_restoring) {
+      page = const Center(child: CircularProgressIndicator());
     } else if (_needsServer) {
       page = ServerAddressPage(
         busy: _busy,
         error: _error,
+        allowLoopback: !clientIsPhone(),
         onSave: _saveServer,
         onConnection: _connectionStatus,
       );
@@ -702,6 +887,7 @@ class _LoginPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _Page(
+      showDownloads: offerDesktop,
       children: [
         Text(
           mfaChallenge == null ? 'Sign in' : 'Authenticator code',
@@ -714,9 +900,7 @@ class _LoginPage extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          mfaChallenge == null
-              ? 'Use the account created for this computer.'
-              : 'Enter the code from the authenticator app, or a recovery code.',
+          mfaChallenge == null ? 'Use the account created for this computer.' : 'Enter the code from the authenticator app, or a recovery code.',
           textAlign: TextAlign.center,
         ),
         if (kIsWeb && mfaChallenge == null) ...[
@@ -785,14 +969,6 @@ class _LoginPage extends StatelessWidget {
           onPressed: busy ? null : onConnection,
           child: const Text('About and connection'),
         ),
-        if (offerDesktop && mfaChallenge == null) ...[
-          const SizedBox(height: 8),
-          TextButton(
-            key: const Key('desktop-download'),
-            onPressed: busy ? null : openDesktopInstaller,
-            child: const Text('Download the desktop app'),
-          ),
-        ],
       ],
     );
   }
@@ -923,36 +1099,123 @@ class _CompanyListPage extends StatelessWidget {
 }
 
 class _Page extends StatelessWidget {
-  const _Page({required this.children});
+  const _Page({required this.children, this.showDownloads = false});
 
   final List<Widget> children;
+  final bool showDownloads;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Zoom Accounting',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: zoomDarkBlue,
-                      fontSize: 32,
-                      fontWeight: FontWeight.w700,
-                    ),
+      body: Stack(
+        children: [
+          SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(32, 56, 32, 40),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Zoom Accounting',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: zoomDarkBlue,
+                          fontSize: 32,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+                      ...children,
+                    ],
                   ),
-                  const SizedBox(height: 28),
-                  ...children,
-                ],
+                ),
               ),
             ),
+          ),
+          if (showDownloads)
+            const Positioned(
+              top: 0,
+              right: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.only(top: 8, right: 12),
+                  child: _DownloadButton(),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DownloadButton extends StatefulWidget {
+  const _DownloadButton();
+
+  @override
+  State<_DownloadButton> createState() => _DownloadButtonState();
+}
+
+class _DownloadButtonState extends State<_DownloadButton> {
+  Set<String> _ready = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final ready = await readyDesktopDownloads();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _ready = ready);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      key: const Key('desktop-download'),
+      tooltip: 'Download',
+      position: PopupMenuPosition.under,
+      onSelected: openDesktopDownload,
+      itemBuilder: (context) => [
+        for (final item in desktopDownloads)
+          PopupMenuItem<String>(
+            value: item.readyFile(_ready),
+            enabled: item.readyFile(_ready) != null,
+            child: Text(
+              item.readyFile(_ready) == null
+                  ? '${item.label} — not built on this computer'
+                  : item.label,
+            ),
+          ),
+      ],
+      child: const DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.all(Radius.circular(8)),
+          border: Border.fromBorderSide(BorderSide(color: ZoomColors.line)),
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.download, size: 18, color: zoomDarkBlue),
+              SizedBox(width: 6),
+              Text(
+                'Download',
+                style: TextStyle(
+                  color: zoomDarkBlue,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
         ),
       ),

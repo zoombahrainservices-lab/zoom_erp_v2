@@ -258,6 +258,55 @@ void main() {
     await tester.pump();
     expect(work.any, isTrue);
   });
+
+  testWidgets('a date preset loads that range without Apply filters', (
+    tester,
+  ) async {
+    final queries = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('/journals')) {
+        queries.add(request.url.query);
+        return http.Response(jsonEncode({'journals': []}), 200);
+      }
+      return http.Response(jsonEncode({'periods': []}), 200);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JournalsScreen(
+          api: LedgerApi(
+            client: client,
+            baseUri: Uri.parse('http://127.0.0.1:8080'),
+          ),
+          token: 'memory-token',
+          companyId: 'company-a',
+          companyName: 'Test Company A',
+          role: 'accountant',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final loaded = queries.length;
+
+    await tester.tap(find.text('Yesterday'));
+    await tester.pumpAndSettle();
+
+    final today = DateTime.now();
+    final day = DateTime(today.year, today.month, today.day);
+    final yesterday = dateToApi(day.subtract(const Duration(days: 1)));
+    expect(queries.length, loaded + 1);
+    expect(queries.last, contains('from=$yesterday'));
+    expect(queries.last, contains('to=$yesterday'));
+
+    await tester.enterText(find.widgetWithText(TextField, 'End Date'), '01/11/2026');
+    await tester.pumpAndSettle();
+    expect(queries.length, loaded + 1);
+
+    await tester.tap(find.text('Apply filters'));
+    await tester.pumpAndSettle();
+    expect(queries.length, loaded + 2);
+    expect(queries.last, contains('from=$yesterday'));
+    expect(queries.last, contains('to=2026-11-01'));
+  });
 }
 
 Map<String, Object?> _draftJson(String description) {

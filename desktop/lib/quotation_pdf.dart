@@ -54,20 +54,11 @@ class QuotationPrint {
   }
 }
 
-const _quotationTerms = [
-  'Upon approval of this quotation, Zoom Group of Companies will issue the corresponding Tax Invoice for payment processing.',
-  'Applicable VAT will be added upon issuance of the Tax Invoice.',
-  'Full payment of the Tax Invoice and approval of the final artwork / mock-up are required to confirm the order and commence production.',
-  'Delivery will be made to the client\'s confirmed address in Bahrain within 10 to 15 working days following payment and artwork approval.',
-  'Changes requested after artwork approval or commencement of production may result in additional charges and revised delivery timelines.',
-  'Custom-branded goods cannot be cancelled, returned or refunded once production has commenced.',
-  'Minor variations in colour, print positioning and material finish may occur within normal manufacturing and printing tolerances.',
-  'Approval of this quotation confirms acceptance of the quoted scope, pricing and above terms and conditions.',
-];
-
 Future<Uint8List> buildQuotationPdf(
   QuotationPrint quotation, {
   Uint8List? logoPng,
+  Uint8List? stampPng,
+  Uint8List? signaturePng,
 }) async {
   final letterhead = (await rootBundle.load('assets/templates/letterhead.png'))
       .buffer
@@ -112,6 +103,7 @@ Future<Uint8List> buildQuotationPdf(
             ),
             pw.Spacer(),
             pw.Container(
+              width: 230,
               color: pale,
               padding: const pw.EdgeInsets.all(8),
               child: pw.Column(
@@ -128,6 +120,7 @@ Future<Uint8List> buildQuotationPdf(
         ),
         pw.SizedBox(height: 10),
         _labelTable(navy, line, [
+          ['Quotation no.', _dash(quotation.number)],
           ['Client / Company', _dash(quotation.clientName)],
           ['Address', _dash(quotation.address)],
           ['Contact', _dash(quotation.contact)],
@@ -136,15 +129,7 @@ Future<Uint8List> buildQuotationPdf(
         pw.SizedBox(height: 12),
         _heading(navy, '1. Quotation Scope'),
         pw.SizedBox(height: 4),
-        pw.Text(
-          _dash(quotation.scope),
-          style: const pw.TextStyle(fontSize: 9),
-        ),
-        pw.SizedBox(height: 4),
-        pw.Text(
-          '*Following payment confirmation, orders will be ready and delivered within 10 to 15 working days.',
-          style: pw.TextStyle(fontSize: 8, fontStyle: pw.FontStyle.italic),
-        ),
+        pw.Text(_dash(quotation.scope), style: const pw.TextStyle(fontSize: 9)),
         pw.SizedBox(height: 12),
         _heading(navy, '2. Commercial Items:'),
         pw.SizedBox(height: 6),
@@ -235,35 +220,38 @@ Future<Uint8List> buildQuotationPdf(
             style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
           ),
         ),
-        pw.SizedBox(height: 12),
-        _heading(navy, '3. Terms & Conditions:'),
-        pw.SizedBox(height: 4),
-        for (final term in _quotationTerms)
-          pw.Padding(
-            padding: const pw.EdgeInsets.only(bottom: 3),
-            child: pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Container(
-                  width: 3.5,
-                  height: 3.5,
-                  margin: const pw.EdgeInsets.only(top: 3, right: 6),
-                  decoration: pw.BoxDecoration(
-                    color: navy,
-                    shape: pw.BoxShape.circle,
-                  ),
-                ),
-                pw.Expanded(
-                  child: pw.Text(term, style: const pw.TextStyle(fontSize: 8)),
-                ),
-              ],
+        if (signaturePng != null || stampPng != null)
+          pw.Align(
+            alignment: pw.Alignment.centerRight,
+            child: pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 4),
+              child: pw.Row(
+                mainAxisSize: pw.MainAxisSize.min,
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                children: [
+                  if (signaturePng != null)
+                    pw.Image(
+                      pw.MemoryImage(signaturePng),
+                      height: 42,
+                      fit: pw.BoxFit.contain,
+                    ),
+                  if (signaturePng != null && stampPng != null)
+                    pw.SizedBox(width: 8),
+                  if (stampPng != null)
+                    pw.Image(
+                      pw.MemoryImage(stampPng),
+                      height: 88,
+                      fit: pw.BoxFit.contain,
+                    ),
+                ],
+              ),
             ),
           ),
-        pw.NewPage(),
-        _heading(navy, '4. Quotation Acceptance & Approval:'),
+        pw.SizedBox(height: 12),
+        _heading(navy, '3. Quotation Acceptance & Approval:'),
         pw.SizedBox(height: 6),
         pw.Text(
-          'By signing below, the client accepts this quotation and agrees to the terms and conditions outlined above.',
+          'By signing below, the client accepts the quoted scope and pricing on this quotation.',
           style: const pw.TextStyle(fontSize: 9),
         ),
         pw.SizedBox(height: 10),
@@ -272,41 +260,34 @@ Future<Uint8List> buildQuotationPdf(
           children: [
             pw.TableRow(
               children: [
-                for (final label in const [
-                  'Approved By (Client Signature)',
-                  'Company stamp / seal',
-                ])
-                  pw.Container(
-                    color: navy,
-                    padding: const pw.EdgeInsets.all(6),
-                    child: pw.Text(
-                      label,
-                      style: pw.TextStyle(
-                        color: PdfColors.white,
-                        fontSize: 9,
-                        fontWeight: pw.FontWeight.bold,
-                      ),
+                pw.Container(
+                  color: navy,
+                  padding: const pw.EdgeInsets.all(6),
+                  child: pw.Text(
+                    'Approved By (Client Signature)',
+                    style: pw.TextStyle(
+                      color: PdfColors.white,
+                      fontSize: 9,
+                      fontWeight: pw.FontWeight.bold,
                     ),
                   ),
+                ),
               ],
             ),
             pw.TableRow(
-              children: [
-                for (var cell = 0; cell < 2; cell += 1)
-                  pw.SizedBox(height: 78),
-              ],
+              children: [pw.SizedBox(height: 78)],
             ),
             pw.TableRow(
-              children: [
-                for (final label in const ['Name:', 'Date:'])
-                  _signLabel(label),
-              ],
+              children: [_signLabel('Name:')],
             ),
             pw.TableRow(
-              children: [
-                for (final label in const ['Title / Designation:', 'Signature:'])
-                  _signLabel(label),
-              ],
+              children: [_signLabel('Title / Designation:')],
+            ),
+            pw.TableRow(
+              children: [_signLabel('Date:')],
+            ),
+            pw.TableRow(
+              children: [_signLabel('Signature:')],
             ),
           ],
         ),
@@ -396,6 +377,7 @@ pw.Widget _meta(String label, String value) {
   return pw.Padding(
     padding: const pw.EdgeInsets.only(bottom: 2),
     child: pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
       children: [
         pw.SizedBox(
           width: 70,
@@ -404,7 +386,9 @@ pw.Widget _meta(String label, String value) {
             style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
           ),
         ),
-        pw.Text(_dash(value), style: const pw.TextStyle(fontSize: 8)),
+        pw.Expanded(
+          child: pw.Text(_dash(value), style: const pw.TextStyle(fontSize: 8)),
+        ),
       ],
     ),
   );

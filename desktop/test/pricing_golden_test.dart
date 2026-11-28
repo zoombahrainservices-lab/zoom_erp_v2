@@ -7,9 +7,9 @@ import 'package:zoom_accounting/sales_math.dart';
 
 // The same cases run against the Rust API and the PostgreSQL posting functions.
 // See docs/PRICING.md.
-final Map<String, dynamic> _cases =
-    jsonDecode(File('../docs/pricing_golden_cases.json').readAsStringSync())
-        as Map<String, dynamic>;
+final Map<String, dynamic> _cases = jsonDecode(
+  File('../docs/pricing_golden_cases.json').readAsStringSync(),
+) as Map<String, dynamic>;
 
 SalesLineAmounts _price(Map<String, dynamic> line) {
   final kind = line['discount_kind'] as String;

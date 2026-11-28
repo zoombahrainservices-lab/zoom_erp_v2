@@ -155,7 +155,7 @@ class AdminApi {
         uncertain: body != null,
       );
     } on http.ClientException {
-      throw const LedgerException('The local service is not running.');
+      throw const LedgerException('The accounting server is not reachable.');
     }
     if (response.statusCode == 401) {
       throw const LedgerException('Sign in again.', statusCode: 401);
@@ -185,4 +185,4 @@ class AdminApi {
 
 String writeOutcome(bool write) => write
     ? 'The result is uncertain. Check the change before retrying.'
-    : 'The local service did not respond in time.';
+    : 'The accounting server did not respond in time.';

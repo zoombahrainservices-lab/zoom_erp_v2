@@ -1,0 +1,3 @@
+Invoice,Supplier,Date,Item,Qty,Price,VAT code,Account,Discount,Issuer,Recipient
+BILL-DESK-1214,Gulf Press,2026-03-18,Desk print,1,25.000,STD10,5000,0,Gulf Press,Test Detect Zoom A
+

@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 import 'ledger_api.dart';
+import 'record_removal.dart';
 import 'ledger_page.dart';
+import 'shell/zoom_nav.dart';
+import 'ui/zoom_control_panel.dart';
+import 'ui/zoom_list_view.dart';
 import 'zoom_design.dart';
 
 String _typeLabel(String type) {
@@ -77,6 +81,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
   String _type = 'asset';
   String _category = 'asset';
   var _adding = false;
+  var _search = '';
+  var _status = '';
   bool _busy = false;
   String? _error;
 
@@ -209,46 +215,182 @@ class _AccountsScreenState extends State<AccountsScreen> {
     });
   }
 
+  List<LedgerAccount> get _shown {
+    final words = _search.trim().toLowerCase();
+    return [
+      for (final account in _accounts)
+        if ((_status == 'archived'
+                ? account.archived
+                : !account.archived &&
+                    (_status == '' || (_status == 'active') == account.active)) &&
+            (words.isEmpty ||
+                '${account.code} ${account.name} ${_typeLabel(account.accountType)} '
+                        '${_categoryLabel(account.reportingCategory)}'
+                    .toLowerCase()
+                    .contains(words)))
+          account,
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
+    final shown = _shown;
     return LedgerPage(
       title: 'Accounts',
       embedded: widget.embedded,
       children: [
+        ZoomControlPanel(
+          crumbs: ZoomNav.maybeOf(context)?.crumbs() ?? const [],
+          primaryLabel: _canManage && !_adding ? 'Add account' : null,
+          primaryKey: const Key('account-add'),
+          onPrimary: _busy ? null : () => setState(() => _adding = true),
+          onRefresh: _busy ? null : _load,
+          refreshing: _busy,
+          search: ZoomSearchBar(
+            key: const Key('account-search'),
+            text: _search,
+            hint: 'Search code, name, type...',
+            onSearch: (text) => setState(() => _search = text),
+            facets: [
+              if (_status.isNotEmpty)
+                ZoomFacet(
+                  label: 'Status',
+                  value: _status == 'active'
+                      ? 'Active'
+                      : _status == 'archived'
+                      ? 'Archived'
+                      : 'Inactive',
+                  onRemove: () => setState(() => _status = ''),
+                ),
+            ],
+            filters: [
+              ZoomMenuOption(
+                id: 'active',
+                label: 'Active',
+                selected: _status == 'active',
+                group: 'status',
+              ),
+              ZoomMenuOption(
+                id: 'inactive',
+                label: 'Inactive',
+                selected: _status == 'inactive',
+                group: 'status',
+              ),
+              ZoomMenuOption(
+                id: 'archived',
+                label: 'Archived',
+                selected: _status == 'archived',
+                group: 'status',
+              ),
+            ],
+            onFilter: (id) => setState(() => _status = _status == id ? '' : id),
+          ),
+        ),
+        const SizedBox(height: ZoomSpace.chip),
         const Text(
           'Cash, sales, and the other accounts behind your invoices.',
-          style: ZoomType.body,
+          style: ZoomType.muted,
         ),
         LedgerErrorText(_error),
-        const SizedBox(height: ZoomSpace.section),
-        ZoomTable(
-          headers: const ['Code', 'Name', 'Type', 'Category', 'Status'],
-          empty: 'No accounts yet.',
-          trailing: [
-            for (final account in _accounts)
-              if (!_canManage)
-                const SizedBox.shrink()
-              else if (account.active)
-                ZoomDangerButton(
-                  label: 'Deactivate',
-                  onPressed: _busy ? null : () => _setActive(account, false),
-                )
-              else
-                ZoomQuietButton(
-                  label: 'Activate',
-                  onPressed: _busy ? null : () => _setActive(account, true),
-                ),
+        const SizedBox(height: ZoomSpace.button),
+        ZoomListView<LedgerAccount>(
+          key: const Key('accounts-list'),
+          columns: [
+            ZoomColumn(
+              id: 'code',
+              label: 'Code',
+              text: (account) => account.code,
+              width: 90,
+            ),
+            ZoomColumn(
+              id: 'name',
+              label: 'Name',
+              text: (account) => account.name,
+              width: 200,
+              flex: 3,
+            ),
+            ZoomColumn(
+              id: 'type',
+              label: 'Type',
+              text: (account) => _typeLabel(account.accountType),
+              width: 120,
+            ),
+            ZoomColumn(
+              id: 'category',
+              label: 'Category',
+              text: (account) => _categoryLabel(account.reportingCategory),
+              width: 160,
+              flex: 2,
+            ),
+            ZoomColumn(
+              id: 'status',
+              label: 'Status',
+              text: (account) => account.archived
+                  ? 'Archived'
+                  : account.active
+                  ? 'Active'
+                  : 'Inactive',
+              build: (account) => ZoomStatusTag(
+                account.archived
+                    ? 'Archived'
+                    : account.active
+                    ? 'Active'
+                    : 'Inactive',
+                tone: account.archived
+                    ? ZoomTone.neutral
+                    : account.active
+                    ? ZoomTone.success
+                    : ZoomTone.neutral,
+              ),
+              width: 100,
+            ),
+            if (_canManage)
+              ZoomColumn(
+                id: 'action',
+                label: '',
+                text: (account) => '',
+                build: (account) => account.active
+                    ? ZoomDangerButton(
+                        key: Key('account-deactivate-${account.id}'),
+                        label: 'Deactivate',
+                        onPressed: _busy
+                            ? null
+                            : () => _setActive(account, false),
+                      )
+                    : ZoomQuietButton(
+                        key: Key('account-activate-${account.id}'),
+                        label: 'Activate',
+                        onPressed: _busy
+                            ? null
+                            : () => _setActive(account, true),
+                      ),
+                width: 130,
+              ),
           ],
-          rows: [
-            for (final account in _accounts)
-              [
-                account.code,
-                account.name,
-                _typeLabel(account.accountType),
-                _categoryLabel(account.reportingCategory),
-                account.active ? 'Active' : 'Inactive',
-              ],
-          ],
+          rows: shown,
+          rowKey: (account) => account.id,
+          rowActions: _canManage
+              ? (account) => [
+                  ZoomRowAction(
+                    label: account.archived ? 'Restore' : 'Archive or delete',
+                    onSelected: () => confirmRecordRemoval(
+                      context: context,
+                      post: (path, body) => widget.api.recordAction(
+                        widget.token,
+                        widget.companyId,
+                        path,
+                        body,
+                      ),
+                      kind: 'accounting_account',
+                      ids: [account.id],
+                      preferredAction: account.archived ? 'restore' : null,
+                      onFinished: _load,
+                    ),
+                  ),
+                ]
+              : null,
+          loading: _busy && _accounts.isEmpty,
+          empty: _accounts.isEmpty ? 'No accounts yet.' : 'No accounts match.',
         ),
         if (_canManage && _accounts.isEmpty) ...[
           const SizedBox(height: ZoomSpace.section),
@@ -265,87 +407,83 @@ class _AccountsScreenState extends State<AccountsScreen> {
             ),
           ),
         ],
-        if (_canManage) ...[
+        if (_canManage && _adding) ...[
           const SizedBox(height: ZoomSpace.section),
-          if (!_adding)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: ZoomPrimaryButton(
-                label: 'Add account',
-                onPressed: _busy ? null : () => setState(() => _adding = true),
+          ZoomFormCard(
+            title: 'New account',
+            children: [
+              TextField(
+                controller: _code,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Account code'),
               ),
-            )
-          else
-            ZoomFormCard(
-              title: 'New account',
-              children: [
-                TextField(
-                  controller: _code,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(labelText: 'Account code'),
+              TextField(
+                controller: _name,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Account name'),
+              ),
+              DropdownButtonFormField<String>(
+                key: ValueKey('account-type-$_type'),
+                initialValue: _type,
+                decoration: const InputDecoration(labelText: 'Account type'),
+                items: [
+                  for (final type in accountTypes.keys)
+                    DropdownMenuItem(
+                      value: type,
+                      child: Text(_typeLabel(type)),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (value == null) {
+                          return;
+                        }
+                        setState(() {
+                          _type = value;
+                          _category = accountTypes[value]!.first;
+                        });
+                      },
+              ),
+              DropdownButtonFormField<String>(
+                key: ValueKey('reporting-category-$_category'),
+                initialValue: _category,
+                decoration: const InputDecoration(
+                  labelText: 'Reporting category',
                 ),
-                TextField(
-                  controller: _name,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(labelText: 'Account name'),
-                ),
-                DropdownButtonFormField<String>(
-                  key: ValueKey('account-type-$_type'),
-                  initialValue: _type,
-                  decoration: const InputDecoration(labelText: 'Account type'),
-                  items: [
-                    for (final type in accountTypes.keys)
-                      DropdownMenuItem(value: type, child: Text(_typeLabel(type))),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (value) {
-                          if (value == null) {
-                            return;
-                          }
-                          setState(() {
-                            _type = value;
-                            _category = accountTypes[value]!.first;
-                          });
-                        },
-                ),
-                DropdownButtonFormField<String>(
-                  key: ValueKey('reporting-category-$_category'),
-                  initialValue: _category,
-                  decoration: const InputDecoration(
-                    labelText: 'Reporting category',
+                items: [
+                  for (final category in accountTypes[_type]!)
+                    DropdownMenuItem(
+                      value: category,
+                      child: Text(_categoryLabel(category)),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (value == null) {
+                          return;
+                        }
+                        setState(() => _category = value);
+                      },
+              ),
+              ZoomButtonRow(
+                expand: true,
+                children: [
+                  ZoomQuietButton(
+                    label: 'Close',
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() => _adding = false),
                   ),
-                  items: [
-                    for (final category in accountTypes[_type]!)
-                      DropdownMenuItem(
-                        value: category,
-                        child: Text(_categoryLabel(category)),
-                      ),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (value) {
-                          if (value == null) {
-                            return;
-                          }
-                          setState(() => _category = value);
-                        },
-                ),
-                ZoomButtonRow(
-                  expand: true,
-                  children: [
-                    ZoomQuietButton(
-                      label: 'Close',
-                      onPressed: _busy ? null : () => setState(() => _adding = false),
-                    ),
-                    ZoomPrimaryButton(
-                      label: 'Create account',
-                      onPressed: _busy ? null : _create,
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                  ZoomPrimaryButton(
+                    label: 'Create account',
+                    onPressed: _busy ? null : _create,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ],
         if (!widget.embedded)
           TextButton(

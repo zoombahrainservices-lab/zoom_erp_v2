@@ -41,16 +41,78 @@ class SalesApi {
     );
   }
 
-  Future<Map<String, dynamic>> get(String token, String path) {
-    return _json('GET', path, token);
+  /// Completing [abortTrigger] cancels the read, for a list that a newer
+  /// search or page has replaced.
+  Future<Map<String, dynamic>> get(
+    String token,
+    String path, {
+    Future<void>? abortTrigger,
+  }) {
+    return _json('GET', path, token, abortTrigger: abortTrigger);
+  }
+
+  Future<Map<String, dynamic>> saveRegistration(
+    String token,
+    String companyId,
+    Map<String, Object?> body, {
+    String? id,
+  }) {
+    if (id == null || id.isEmpty) {
+      return _json(
+        'POST',
+        'companies/$companyId/registrations',
+        token,
+        body: body,
+        write: true,
+      );
+    }
+    return _json(
+      'PUT',
+      'companies/$companyId/registrations/$id',
+      token,
+      body: body,
+      write: true,
+    );
   }
 
   Future<Map<String, dynamic>> listDocuments(
     String token,
     String companyId,
-    String collection,
-  ) {
-    return _json('GET', 'companies/$companyId/$collection', token);
+    String collection, {
+    String? organizationId,
+    String? state,
+    String? cursor,
+    int? limit,
+  }) {
+    final parameters = <String, String>{
+      if (organizationId != null && organizationId.isNotEmpty)
+        'organization_id': organizationId,
+      if (state != null && state.isNotEmpty) 'state': state,
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      if (limit != null) 'limit': '$limit',
+    };
+    final suffix = parameters.isEmpty
+        ? ''
+        : '?${Uri(queryParameters: parameters).query}';
+    return _json('GET', 'companies/$companyId/$collection$suffix', token);
+  }
+
+  Future<List<Map<String, dynamic>>> payableInvoices(
+    String token,
+    String companyId,
+    String search,
+  ) async {
+    final parameters = <String, String>{
+      if (search.trim().isNotEmpty) 'search': search.trim(),
+      'limit': '25',
+    };
+    final suffix = '?${Uri(queryParameters: parameters).query}';
+    final json = await _json(
+      'GET',
+      'companies/$companyId/payable-invoices$suffix',
+      token,
+    );
+    return _rows(json['invoices'], 'The invoice list was incomplete.');
   }
 
   Future<Map<String, dynamic>> document(
@@ -258,11 +320,25 @@ class SalesApi {
     String companyId,
     String organizationId,
     String from,
-    String to,
-  ) {
+    String to, {
+    String? cursor,
+    int limit = 100,
+  }) {
+    final query = <String, String>{
+      'from': from,
+      'to': to,
+      'limit': '$limit',
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+    };
+    final suffix = query.entries
+        .map(
+          (entry) =>
+              '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(entry.value)}',
+        )
+        .join('&');
     return _json(
       'GET',
-      'companies/$companyId/customers/$organizationId/statement?from=$from&to=$to',
+      'companies/$companyId/customers/$organizationId/statement?$suffix',
       token,
     );
   }
@@ -291,6 +367,95 @@ class SalesApi {
       return response.bodyBytes;
     }
     _reject(response, write: false);
+  }
+
+  Future<List<int>> postBytes(
+    String token,
+    String path,
+    Map<String, Object?> body,
+  ) async {
+    final response = await _send('POST', path, token, body: body);
+    if (response.statusCode == 200) {
+      return response.bodyBytes;
+    }
+    _reject(response, write: true);
+  }
+
+  Future<Map<String, dynamic>> suggestFile(
+    String token,
+    String companyId, {
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    String expectedKind = '',
+  }) async {
+    final request = http.MultipartRequest(
+      'POST',
+      scopedUri(
+        baseUri,
+        'POST',
+        'companies/$companyId/asset-documents/suggest-file',
+        scope,
+      ),
+    );
+    request.headers['authorization'] = 'Bearer $token';
+    if (expectedKind.trim().isNotEmpty) {
+      request.fields['expected_kind'] = expectedKind.trim();
+    }
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: fileName,
+        contentType: MediaType.parse(contentType),
+      ),
+    );
+    final response = await client
+        .send(request)
+        .timeout(const Duration(minutes: 2))
+        .then(http.Response.fromStream);
+    return _okMap(response, write: false);
+  }
+
+  Future<Map<String, dynamic>> suggestVehicleFiles(
+    String token,
+    String companyId,
+    List<({String name, List<int> bytes, String contentType})> files,
+  ) async {
+    final request = http.MultipartRequest(
+      'POST',
+      scopedUri(
+        baseUri,
+        'POST',
+        'companies/$companyId/asset-documents/suggest-vehicle-files',
+        scope,
+      ),
+    );
+    request.headers['authorization'] = 'Bearer $token';
+    for (final file in files) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          file.bytes,
+          filename: file.name,
+          contentType: MediaType.parse(file.contentType),
+        ),
+      );
+    }
+    final response = await client
+        .send(request)
+        .timeout(const Duration(minutes: 3))
+        .then(http.Response.fromStream);
+    return _okMap(response, write: false);
+  }
+
+  Future<Map<String, dynamic>> localModel(String token, String companyId) {
+    return _json(
+      'GET',
+      'companies/$companyId/asset-documents/local-model',
+      token,
+      timeout: const Duration(seconds: 90),
+    );
   }
 
   Future<Map<String, dynamic>> aging(
@@ -328,8 +493,17 @@ class SalesApi {
     String token, {
     Map<String, Object?>? body,
     bool write = false,
+    Duration? timeout,
+    Future<void>? abortTrigger,
   }) async {
-    final response = await _send(method, path, token, body: body);
+    final response = await _send(
+      method,
+      path,
+      token,
+      body: body,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+    );
     return _okMap(response, write: write);
   }
 
@@ -338,11 +512,13 @@ class SalesApi {
     String path,
     String token, {
     Map<String, Object?>? body,
+    Duration? timeout,
+    Future<void>? abortTrigger,
   }) async {
-    final request = http.Request(
-      method,
-      scopedUri(baseUri, method, path, scope),
-    );
+    final uri = scopedUri(baseUri, method, path, scope);
+    final request = abortTrigger == null
+        ? http.Request(method, uri)
+        : http.AbortableRequest(method, uri, abortTrigger: abortTrigger);
     request.headers['authorization'] = 'Bearer $token';
     if (body != null) {
       request.headers['content-type'] = 'application/json';
@@ -350,13 +526,15 @@ class SalesApi {
     }
     final write = body != null;
     try {
-      final streamed = await client.send(request).timeout(timeout);
+      final streamed = await client
+          .send(request)
+          .timeout(timeout ?? this.timeout);
       return await http.Response.fromStream(streamed);
     } on TimeoutException {
       throw LedgerException(
         write
             ? 'The result is uncertain. Retry this action.'
-            : 'The local service did not respond in time.',
+            : 'The accounting server did not respond in time.',
         statusCode: 503,
         uncertain: write,
       );
@@ -391,7 +569,7 @@ class SalesApi {
     final decoded = jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
       throw const LedgerException(
-        'The local service returned an unexpected response.',
+        'The accounting server returned an unexpected response.',
       );
     }
     return decoded;

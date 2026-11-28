@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
+import 'file_drop.dart';
 import 'local_files.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
@@ -33,6 +34,7 @@ class AttachmentsPanel extends StatefulWidget {
     this.onPaymentRecorded,
     this.pickFile,
     this.previewBuilder,
+    this.showUploader = true,
     super.key,
   });
 
@@ -49,6 +51,7 @@ class AttachmentsPanel extends StatefulWidget {
   final Future<void> Function()? onPaymentRecorded;
   final Future<PickedProof?> Function()? pickFile;
   final Widget Function(Uint8List bytes, String contentType)? previewBuilder;
+  final bool showUploader;
 
   @override
   State<AttachmentsPanel> createState() => _AttachmentsPanelState();
@@ -75,12 +78,19 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
 
   bool get _invoice => widget.sourceKind == 'customer-invoices';
 
+  bool get _assetRecord =>
+      widget.sourceKind == 'assets' ||
+      widget.sourceKind == 'asset-documents' ||
+      widget.sourceKind == 'asset-maintenance';
+
   @override
   void initState() {
     super.initState();
     _paymentDate.text = dateToApi(DateTime.now());
     if (_invoice) {
       _category = 'payment_proof';
+    } else if (_assetRecord) {
+      _category = 'supporting';
     } else if (widget.sourceKind != 'customer-receipts') {
       _category = 'supplier_receipt';
     }
@@ -164,6 +174,8 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
         _pending = null;
         _notice = saved['duplicate'] == true
             ? 'This file is already attached to this document.'
+            : _assetRecord
+            ? 'File saved on this record. No accounting entry was posted.'
             : 'Attachment saved. The invoice and the ledger were not changed.';
       });
       await _load();
@@ -211,8 +223,12 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
         builder: (context) => AlertDialog(
           title: Text(row['file_name'] as String? ?? 'Attachment'),
           content: SizedBox(
-            width: (MediaQuery.sizeOf(context).width - 48).clamp(160, 640).toDouble(),
-            height: (MediaQuery.sizeOf(context).height * 0.55).clamp(160, 420).toDouble(),
+            width: (MediaQuery.sizeOf(context).width - 48)
+                .clamp(160, 640)
+                .toDouble(),
+            height: (MediaQuery.sizeOf(context).height * 0.55)
+                .clamp(160, 420)
+                .toDouble(),
             child:
                 widget.previewBuilder?.call(data, type) ??
                 (type == 'application/pdf'
@@ -294,6 +310,12 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.showUploader &&
+        _rows.isEmpty &&
+        _error == null &&
+        _notice == null) {
+      return const SizedBox.shrink();
+    }
     return Column(
       key: const Key('attachments-panel'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -307,6 +329,10 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
             fontWeight: FontWeight.w700,
           ),
         ),
+        if (widget.showUploader)
+          const Text(
+            'Upload attachment stores this file on the open record. It does not import rows or create a transaction.',
+          ),
         if (_invoice)
           const Text(
             'Payment proof is evidence only. It does not mark the invoice paid, create a receipt, or post a journal.',
@@ -324,7 +350,7 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
             onPressed: _busy ? null : () => _upload(replacement: _pending),
             child: const Text('Retry upload'),
           ),
-        if (widget.canWrite) ...[
+        if (widget.canWrite && widget.showUploader) ...[
           DropdownButtonFormField<String>(
             key: const Key('attachment-category'),
             initialValue: _category,
@@ -335,7 +361,9 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
                   value: 'payment_proof',
                   child: Text('Payment proof'),
                 ),
-              if (!_invoice && widget.sourceKind != 'customer-receipts')
+              if (!_invoice &&
+                  !_assetRecord &&
+                  widget.sourceKind != 'customer-receipts')
                 const DropdownMenuItem(
                   value: 'supplier_receipt',
                   child: Text('Supplier receipt'),
@@ -345,6 +373,8 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
                 child: Text('Supporting document'),
               ),
               const DropdownMenuItem(value: 'other', child: Text('Other')),
+              if (_assetRecord)
+                const DropdownMenuItem(value: 'photo', child: Text('Photo')),
             ],
             onChanged: _busy
                 ? null
@@ -354,11 +384,22 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
             controller: _description,
             decoration: const InputDecoration(labelText: 'Description'),
           ),
-          FilledButton(
-            key: const Key('attach-document'),
-            onPressed: _busy ? null : () => _upload(),
-            style: ledgerButtonStyle(),
-            child: const Text('Attach document'),
+          ZoomFileDrop(
+            enabled: !_busy,
+            detail: 'Any document. A program is not stored.',
+            onRejected: (message) => setState(() => _error = message),
+            onFiles: (files) {
+              final file = files.first;
+              _upload(
+                replacement: PickedProof(name: file.name, bytes: file.bytes),
+              );
+            },
+            child: FilledButton(
+              key: const Key('attach-document'),
+              onPressed: _busy ? null : () => _upload(),
+              style: ledgerButtonStyle(),
+              child: const Text('Attach document'),
+            ),
           ),
           TextButton(
             onPressed: _busy ? null : () => setState(() => _cancel = true),
@@ -424,9 +465,21 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
                       ),
                 child: const Text('Archive'),
               ),
-              TextButton(
-                onPressed: _busy ? null : () => _upload(replacementId: id),
-                child: const Text('Replace'),
+              ZoomFileDrop(
+                enabled: !_busy,
+                compact: true,
+                onRejected: (message) => setState(() => _error = message),
+                onFiles: (files) {
+                  final file = files.first;
+                  _upload(
+                    replacementId: id,
+                    replacement: PickedProof(name: file.name, bytes: file.bytes),
+                  );
+                },
+                child: TextButton(
+                  onPressed: _busy ? null : () => _upload(replacementId: id),
+                  child: const Text('Replace'),
+                ),
               ),
             ],
           ],
@@ -612,21 +665,13 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
   }
 }
 
-String _contentType(String name) {
-  final lower = name.toLowerCase();
-  if (lower.endsWith('.pdf')) {
-    return 'application/pdf';
-  }
-  if (lower.endsWith('.png')) {
-    return 'image/png';
-  }
-  return 'image/jpeg';
-}
+String _contentType(String name) => uploadContentType(name);
 
 String _label(String? category) {
   return switch (category) {
     'payment_proof' => 'Payment proof',
     'supplier_receipt' => 'Supplier receipt',
+    'photo' => 'Photo',
     'other' => 'Other',
     _ => 'Supporting document',
   };

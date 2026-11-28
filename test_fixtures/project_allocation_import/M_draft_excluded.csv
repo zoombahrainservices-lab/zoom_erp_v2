@@ -1,0 +1,2 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,document_total,project_allocation_amount,project_code,expected_document_id,notes
+supplier_bill,LS-DRAFT-PROOF,,2026-11-19,BHD,Lens Studio,MIT,50.000,50.000,MIT-001,14828e97-f3cf-4067-aa11-2ba08b66f9e7,Draft bill. Header job is already MIT-001. No document number and no posted journal. It must stay out of actual profit.

@@ -18,6 +18,8 @@ pub struct Config {
     pub attachments: AttachmentSettings,
     pub cors_origins: Vec<String>,
     pub demonstration: bool,
+    /// Tells clients to open Sales invoices from the bounded invoice-rows list.
+    pub invoice_list_pilot: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -35,6 +37,9 @@ pub struct AuthSettings {
     pub session_absolute: Duration,
     pub hash_concurrency: usize,
     pub session_mac_key: [u8; 32],
+    /// When false, username and password are enough on local and remote
+    /// connections. Stored authenticator secrets stay in the database.
+    pub mfa_required: bool,
 }
 
 impl std::fmt::Debug for AuthSettings {
@@ -47,6 +52,7 @@ impl std::fmt::Debug for AuthSettings {
             .field("session_absolute", &self.session_absolute)
             .field("hash_concurrency", &self.hash_concurrency)
             .field("session_mac_key", &"[redacted]")
+            .field("mfa_required", &self.mfa_required)
             .finish()
     }
 }
@@ -78,6 +84,7 @@ impl std::fmt::Debug for Config {
             .field("attachments", &self.attachments.directory)
             .field("cors_origins", &self.cors_origins)
             .field("demonstration", &self.demonstration)
+            .field("invoice_list_pilot", &self.invoice_list_pilot)
             .finish()
     }
 }
@@ -159,6 +166,7 @@ impl Config {
             attachments: AttachmentSettings::from_map(vars)?,
             cors_origins: cors_origins(vars)?,
             demonstration: demonstration_environment(vars)?,
+            invoice_list_pilot: invoice_list_pilot(vars)?,
         })
     }
 
@@ -271,7 +279,22 @@ impl AuthSettings {
             session_absolute,
             hash_concurrency: bounded_u32(vars, "PASSWORD_HASH_CONCURRENCY", 2, 1, 8)? as usize,
             session_mac_key: session_mac_key(vars)?,
+            mfa_required: mfa_required(vars)?,
         })
+    }
+}
+
+/// Unset means authenticators stay required. This deployment sets the
+/// variable to false. There is no second switch.
+fn mfa_required(vars: &HashMap<String, String>) -> Result<bool, ConfigError> {
+    match optional(vars, "MFA_REQUIRED") {
+        None => Ok(true),
+        Some(value) if value == "true" => Ok(true),
+        Some(value) if value == "false" => Ok(false),
+        Some(_) => Err(ConfigError::Invalid {
+            name: "MFA_REQUIRED",
+            reason: "must be true or false",
+        }),
     }
 }
 
@@ -388,6 +411,17 @@ fn demonstration_environment(vars: &HashMap<String, String>) -> Result<bool, Con
         Some(_) => Err(ConfigError::Invalid {
             name: "DEMO_ENVIRONMENT",
             reason: "must be demonstration when it is set",
+        }),
+    }
+}
+
+fn invoice_list_pilot(vars: &HashMap<String, String>) -> Result<bool, ConfigError> {
+    match optional(vars, "ZOOM_INVOICE_LIST_PILOT").as_deref() {
+        None | Some("off") => Ok(false),
+        Some("on") => Ok(true),
+        Some(_) => Err(ConfigError::Invalid {
+            name: "ZOOM_INVOICE_LIST_PILOT",
+            reason: "must be on or off",
         }),
     }
 }
@@ -537,6 +571,22 @@ mod tests {
         assert!(!rendered.contains("00112233"));
         assert!(config.cors_origins.is_empty());
         assert!(!config.demonstration);
+        assert!(!config.invoice_list_pilot);
+    }
+
+    #[test]
+    fn the_invoice_list_pilot_is_on_or_off() {
+        for (value, expected) in [("on", Some(true)), ("off", Some(false)), ("true", None)] {
+            let mut vars = valid_vars();
+            vars.insert("ZOOM_INVOICE_LIST_PILOT".to_owned(), value.to_owned());
+            assert_eq!(
+                Config::from_map(&vars)
+                    .ok()
+                    .map(|config| config.invoice_list_pilot),
+                expected,
+                "{value}"
+            );
+        }
     }
 
     #[test]

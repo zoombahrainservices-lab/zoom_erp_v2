@@ -201,6 +201,7 @@ async fn company_and_vertical_scope_is_enforced_on_the_server() {
     .await;
     let revenue = account(&app, &owner, alpha, "4000", "Sales", "income", "revenue").await;
     map_control(&app, &owner, alpha, "accounts_receivable", &receivable).await;
+    map_control(&app, &owner, alpha, "default_cash", &cash).await;
     map_control(&app, &owner, alpha, "opening_balance_equity", &equity).await;
 
     // Writes need an explicit vertical the member holds.

@@ -89,8 +89,42 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Companies'), findsOneWidget);
-    expect(find.text('Zoom Real Estate'), findsOneWidget);
     expect(find.text('Zoom Group of Companies'), findsOneWidget);
-    expect(find.text('REA'), findsOneWidget);
+    expect(find.text('C.R. 68542-01'), findsOneWidget);
+    expect(find.text('ZOOM REAL ESTATE & ADVERTISING CO. WLL'), findsOneWidget);
+    expect(find.text('Zoom Real Estate'), findsOneWidget);
+    expect(find.text('Zoom Advertising'), findsOneWidget);
+    expect(find.text('C.R. 68542-02'), findsOneWidget);
+    expect(find.text('ZOOM CONSULTANCY W.L.L.'), findsOneWidget);
+    expect(find.text('Zoom Business Consultancy'), findsOneWidget);
+    expect(find.text('Zoom Professional Services'), findsOneWidget);
+    expect(find.text('C.R. 68542-05'), findsOneWidget);
+    expect(find.text('ZOOM SOLUTIONS W.L.L.'), findsOneWidget);
+    expect(find.text('Zoom Logistics'), findsOneWidget);
+    expect(find.text('Zoom Warehousing'), findsOneWidget);
+    expect(
+      find.text(
+        'Office 12, Building 656, Road 3625, Adliya 336, Manama, Kingdom of Bahrain',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('info@zoombahrain.co'), findsOneWidget);
   });
+
+  test(
+    'every catalog vertical sits under one registration or in group history',
+    () {
+      final placed = [
+        for (final registration in licensedRegistrations)
+          ...registration.verticalCodes,
+        ...historicalVerticalCodes,
+      ];
+      final catalog = [
+        for (final vertical in tradingVerticals)
+          if (vertical.code != 'ZGC') vertical.code,
+      ];
+      expect(placed.toSet(), catalog.toSet());
+      expect(placed.length, placed.toSet().length);
+    },
+  );
 }

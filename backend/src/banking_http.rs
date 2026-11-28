@@ -132,6 +132,8 @@ async fn authorize(
 #[derive(Deserialize)]
 struct AsOfQuery {
     as_of: Option<String>,
+    #[serde(default)]
+    reveal: bool,
 }
 
 async fn list_accounts(
@@ -142,7 +144,13 @@ async fn list_accounts(
 ) -> Result<Json<Value>, HttpError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
     let as_of = as_of(&state, &query.as_of).await?;
-    let rows = banking::list_accounts(&state.pool, company_id, &as_of, false).await?;
+    let rows = banking::list_accounts(
+        &state.pool,
+        company_id,
+        &as_of,
+        query.reveal && scope.all_verticals,
+    )
+    .await?;
     Ok(Json(json!({
         "accounts": rows,
         "complete": scope.all_verticals,

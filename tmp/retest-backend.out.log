@@ -1,0 +1,1 @@
+2026-11-22T09:51:01.178939Z  INFO zoom_accounting_backend: backend listening config.bind=127.0.0.1:8083 database=zoom_accounting_test build="0.1.0+2baaeb1058-modified-c1996d3aa9e3" built_at="2026-11-22T09:40:35Z" mfa_required=false

@@ -1,12 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path_provider/path_provider.dart';
+
 import 'work_context.dart';
 
 ContextPreferences createContextPreferences() {
+  if (Platform.isAndroid || Platform.isIOS) {
+    return FileContextPreferences();
+  }
   final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
   return FileContextPreferences(
-    File(
+    file: File(
       '$base${Platform.pathSeparator}ZoomAccounting'
       '${Platform.pathSeparator}last-context.json',
     ),
@@ -14,13 +19,26 @@ ContextPreferences createContextPreferences() {
 }
 
 class FileContextPreferences implements ContextPreferences {
-  FileContextPreferences(this.file);
+  // ignore: prefer_initializing_formals
+  FileContextPreferences({File? file}) : _file = file;
 
-  final File file;
+  final File? _file;
+
+  Future<File> _resolve() async {
+    final given = _file;
+    if (given != null) {
+      return given;
+    }
+    final base = await getApplicationSupportDirectory();
+    return File(
+      '${base.path}${Platform.pathSeparator}ZoomAccounting'
+      '${Platform.pathSeparator}last-context.json',
+    );
+  }
 
   @override
   Future<ContextChoice?> read(String username) async {
-    final entry = (await _all())[username];
+    final entry = (await _all(await _resolve()))[username];
     if (entry is Map<String, dynamic> &&
         entry['company_id'] is String &&
         entry['scope'] is String) {
@@ -35,7 +53,8 @@ class FileContextPreferences implements ContextPreferences {
   @override
   Future<void> write(String username, ContextChoice choice) async {
     try {
-      final all = await _all();
+      final file = await _resolve();
+      final all = await _all(file);
       all[username] = {
         'company_id': choice.companyId,
         'scope': choice.scopeKey,
@@ -47,7 +66,7 @@ class FileContextPreferences implements ContextPreferences {
     }
   }
 
-  Future<Map<String, dynamic>> _all() async {
+  Future<Map<String, dynamic>> _all(File file) async {
     try {
       final decoded = jsonDecode(await file.readAsString());
       return decoded is Map<String, dynamic> ? decoded : {};

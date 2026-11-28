@@ -12,6 +12,7 @@ pub fn totp_sha256(secret: &[u8], unix_time: u64) -> u32 {
     hotp_sha256(secret, unix_time / TOTP_STEP_SECS)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn totp_matches(secret: &[u8], code: &str, unix_time: u64) -> bool {
     let Some(entered) = totp_code(code) else {
         return false;
@@ -32,6 +33,7 @@ pub fn totp_matches(secret: &[u8], code: &str, unix_time: u64) -> bool {
     false
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn totp_code(code: &str) -> Option<u32> {
     if code.len() != usize::try_from(TOTP_DIGITS).unwrap_or(6)
         || !code.bytes().all(|byte| byte.is_ascii_digit())
@@ -171,6 +173,7 @@ fn encode_component(value: &str) -> String {
     encoded
 }
 
+#[allow(dead_code)]
 pub fn unix_time() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

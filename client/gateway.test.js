@@ -43,6 +43,37 @@ test('an unconfigured client does not call localhost', async () => {
   }
 });
 
+test('a packaged server is used when nothing has been saved', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zoom-client-'));
+  fs.writeFileSync(path.join(root, 'index.html'), '<!doctype html><title>Zoom</title>');
+  const settings = path.join(root, 'missing', 'server.json');
+  const upstream = await new Promise((resolve) => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'ok', url: request.url }));
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+  const shell = await listen({
+    webRoot: root,
+    settingsPath: settings,
+    defaultServer: `http://127.0.0.1:${upstream.address().port}`,
+  });
+  try {
+    const status = await getJson(shell.origin, '/client/settings');
+    assert.equal(status.body.configured, true);
+    assert.equal(status.body.mode, 'local');
+    assert.equal(fs.existsSync(settings), false);
+    const health = await getJson(shell.origin, '/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.body.status, 'ok');
+  } finally {
+    await shell.close();
+    await new Promise((resolve) => upstream.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a saved server is explicit and reconnect reports a lost connection', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zoom-client-'));
   fs.writeFileSync(path.join(root, 'index.html'), '<!doctype html><title>Zoom</title>');

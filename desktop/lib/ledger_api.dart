@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 class LedgerException implements Exception {
   const LedgerException(
@@ -10,6 +11,7 @@ class LedgerException implements Exception {
     this.uncertain = false,
     this.code,
     this.field,
+    this.matches = const [],
   });
 
   final String message;
@@ -17,6 +19,7 @@ class LedgerException implements Exception {
   final bool uncertain;
   final String? code;
   final String? field;
+  final List<Map<String, dynamic>> matches;
 }
 
 class AccountingSettings {
@@ -56,6 +59,7 @@ class LedgerAccount {
     required this.reportingCategory,
     required this.active,
     this.cashEquivalent = false,
+    this.archived = false,
   });
 
   final String id;
@@ -65,6 +69,7 @@ class LedgerAccount {
   final String reportingCategory;
   final bool active;
   final bool cashEquivalent;
+  final bool archived;
 }
 
 class JournalLine {
@@ -102,6 +107,8 @@ class JournalEntry {
     required this.debitTotal,
     required this.creditTotal,
     required this.lines,
+    this.settlementDocumentKind,
+    this.settlementDocumentId,
   });
 
   final String id;
@@ -117,6 +124,8 @@ class JournalEntry {
   final String debitTotal;
   final String creditTotal;
   final List<JournalLine> lines;
+  final String? settlementDocumentKind;
+  final String? settlementDocumentId;
 }
 
 class JournalSummary {
@@ -511,16 +520,386 @@ class LedgerApi {
     String token,
     String companyId,
   ) async {
+    final page = await organizationPage(token, companyId);
+    return page.organizations;
+  }
+
+  Future<
+    ({List<Map<String, dynamic>> organizations, String? nextCursor, int total})
+  >
+  organizationPage(
+    String token,
+    String companyId, {
+    String? query,
+    String? role,
+    String? cursor,
+    int? limit,
+    bool archived = false,
+  }) async {
+    final parameters = <String, String>{
+      if (query != null && query.isNotEmpty) 'q': query,
+      if (role != null && role.isNotEmpty) 'role': role,
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      if (limit != null) 'limit': '$limit',
+      if (archived) 'archived': 'true',
+    };
+    final suffix = parameters.isEmpty
+        ? ''
+        : '?${Uri(queryParameters: parameters).query}';
     final response = await _send(
       'GET',
-      'companies/$companyId/organizations',
+      'companies/$companyId/organizations$suffix',
       token,
     );
-    final rows = _okMap(response)['organizations'];
+    final body = _okMap(response);
+    final rows = body['organizations'];
     if (rows is! List<dynamic>) {
       throw const LedgerException('The party list was incomplete.');
     }
-    return rows.cast<Map<String, dynamic>>();
+    final next = body['next_cursor'];
+    final total = body['total'];
+    return (
+      organizations: rows.cast<Map<String, dynamic>>(),
+      nextCursor: next is String && next.isNotEmpty ? next : null,
+      total: total is num ? total.toInt() : rows.length,
+    );
+  }
+
+  Future<Map<String, dynamic>> organization(
+    String token,
+    String companyId,
+    String organizationId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/organizations/$organizationId',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<List<Map<String, dynamic>>> documentMarks(
+    String token,
+    String companyId, {
+    bool includeArchived = false,
+  }) async {
+    final suffix = includeArchived ? '?include_archived=true' : '';
+    final response = await _send(
+      'GET',
+      'companies/$companyId/document-marks$suffix',
+      token,
+    );
+    final rows = _okMap(response)['marks'];
+    if (rows is! List) {
+      return const [];
+    }
+    return [
+      for (final row in rows)
+        if (row is Map<String, dynamic>)
+          row
+        else if (row is Map)
+          row.cast<String, dynamic>(),
+    ];
+  }
+
+  Future<Map<String, dynamic>> documentAppearance(
+    String token,
+    String companyId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/document-appearance',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> saveDocumentAppearance(
+    String token,
+    String companyId, {
+    required String logoKey,
+    String? defaultStampMarkId,
+    String? defaultSignatureMarkId,
+  }) async {
+    final response = await _send(
+      'PUT',
+      'companies/$companyId/document-appearance',
+      token,
+      body: jsonEncode({
+        'logo_key': logoKey,
+        'default_stamp_mark_id': defaultStampMarkId,
+        'default_signature_mark_id': defaultSignatureMarkId,
+      }),
+      write: true,
+    );
+    return _okMap(response, write: true);
+  }
+
+  Future<Map<String, dynamic>> createDocumentMark(
+    String token,
+    String companyId, {
+    required String kind,
+    required String name,
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+  }) async {
+    final body = await _markUpload(
+      token,
+      'companies/$companyId/document-marks',
+      fileName: fileName,
+      bytes: bytes,
+      contentType: contentType,
+      fields: {'kind': kind, 'name': name},
+    );
+    return _markBody(body);
+  }
+
+  Future<Map<String, dynamic>> replaceDocumentMark(
+    String token,
+    String companyId,
+    String markId, {
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+  }) async {
+    final body = await _markUpload(
+      token,
+      'companies/$companyId/document-marks/$markId/replacement',
+      fileName: fileName,
+      bytes: bytes,
+      contentType: contentType,
+    );
+    return _markBody(body);
+  }
+
+  Future<Map<String, dynamic>> renameDocumentMark(
+    String token,
+    String companyId,
+    String markId,
+    String name,
+  ) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/document-marks/$markId/rename',
+      token,
+      body: jsonEncode({'name': name}),
+      write: true,
+    );
+    return _okMap(response, write: true);
+  }
+
+  Future<Map<String, dynamic>> archiveDocumentMark(
+    String token,
+    String companyId,
+    String markId,
+  ) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/document-marks/$markId/archive',
+      token,
+      body: '{}',
+      write: true,
+    );
+    return _okMap(response, write: true);
+  }
+
+  Future<List<int>> documentMarkBytes(
+    String token,
+    String companyId,
+    String versionId,
+  ) async {
+    final request = http.Request(
+      'GET',
+      scopedUri(
+        baseUri,
+        'GET',
+        'companies/$companyId/document-mark-versions/$versionId/content',
+        scope,
+      ),
+    );
+    request.headers['authorization'] = 'Bearer $token';
+    final streamed = await client.send(request).timeout(timeout);
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw const LedgerException(
+        'The stamp or signature image could not be loaded.',
+      );
+    }
+    return response.bodyBytes;
+  }
+
+  Future<Map<String, dynamic>> documentMarkUse(
+    String token,
+    String companyId,
+    String sourceKind,
+    String sourceId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/document-mark-uses/$sourceKind/$sourceId',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> saveDocumentMarkUse(
+    String token,
+    String companyId, {
+    required String sourceKind,
+    required String sourceId,
+    String? stampVersionId,
+    String? signatureVersionId,
+  }) async {
+    final response = await _send(
+      'PUT',
+      'companies/$companyId/document-mark-uses/$sourceKind/$sourceId',
+      token,
+      body: jsonEncode({
+        'stamp_version_id': stampVersionId,
+        'signature_version_id': signatureVersionId,
+      }),
+      write: true,
+    );
+    return _okMap(response, write: true);
+  }
+
+  Map<String, dynamic> _markBody(Map<String, dynamic> body) {
+    final mark = body['mark'];
+    if (mark is Map<String, dynamic>) {
+      return mark;
+    }
+    if (mark is Map) {
+      return mark.cast<String, dynamic>();
+    }
+    throw const LedgerException('The stamp or signature was not saved.');
+  }
+
+  Future<Map<String, dynamic>> _markUpload(
+    String token,
+    String path, {
+    required String fileName,
+    required List<int> bytes,
+    required String contentType,
+    Map<String, String> fields = const {},
+  }) async {
+    final request = http.MultipartRequest(
+      'POST',
+      scopedUri(baseUri, 'POST', path, scope),
+    );
+    request.headers['authorization'] = 'Bearer $token';
+    request.fields.addAll(fields);
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: fileName,
+        contentType: MediaType.parse(contentType),
+      ),
+    );
+    final streamed = await client.send(request).timeout(timeout);
+    final response = await http.Response.fromStream(streamed);
+    return _okMap(response, write: true);
+  }
+
+  Future<Map<String, dynamic>> organizationBalances(
+    String token,
+    String companyId, {
+    required String asOf,
+    required List<String> ids,
+  }) async {
+    final query = Uri(queryParameters: {'as_of': asOf, 'ids': ids.join(',')})
+        .query;
+    final response = await _send(
+      'GET',
+      'companies/$companyId/organization-balances?$query',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> contacts(
+    String token,
+    String companyId, {
+    String? query,
+    String? registrationId,
+    String? verticalId,
+    bool archived = false,
+  }) async {
+    final parameters = <String, String>{
+      if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+      if (registrationId != null && registrationId.isNotEmpty)
+        'registration_id': registrationId,
+      if (verticalId != null && verticalId.isNotEmpty) 'vertical_id': verticalId,
+      if (archived) 'archived': 'true',
+    };
+    final suffix = parameters.isEmpty
+        ? ''
+        : '?${Uri(queryParameters: parameters).query}';
+    final response = await _send(
+      'GET',
+      'companies/$companyId/contacts$suffix',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> contact(
+    String token,
+    String companyId,
+    String organizationId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/contacts/$organizationId',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> createEnquiry(
+    String token,
+    String companyId,
+    String organizationId,
+    Map<String, Object?> body,
+  ) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/contacts/$organizationId/enquiries',
+      token,
+      body: jsonEncode(body),
+      write: true,
+    );
+    return _okMap(response, write: true);
+  }
+
+  Future<Map<String, dynamic>> enquiry(
+    String token,
+    String companyId,
+    String enquiryId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/enquiries/$enquiryId',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> convertEnquiry(
+    String token,
+    String companyId,
+    String enquiryId,
+    Map<String, Object?> body,
+  ) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/enquiries/$enquiryId/invoice',
+      token,
+      body: jsonEncode(body),
+      write: true,
+    );
+    return _okMap(response, write: true);
   }
 
   Future<Map<String, dynamic>> createOrganization(
@@ -533,8 +912,66 @@ class LedgerApi {
       'companies/$companyId/organizations',
       token,
       body: jsonEncode(party),
+      write: true,
     );
     return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> organizationDuplicates(
+    String token,
+    String companyId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/organization-duplicates',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> deactivateOrganization(
+    String token,
+    String companyId,
+    String organizationId,
+  ) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/organizations/$organizationId/deactivate',
+      token,
+    );
+    return _okMap(response);
+  }
+
+  Future<Map<String, dynamic>> updateOrganization(
+    String token,
+    String companyId,
+    String organizationId,
+    Map<String, Object> party,
+  ) async {
+    final response = await _send(
+      'PATCH',
+      'companies/$companyId/organizations/$organizationId',
+      token,
+      body: jsonEncode(party),
+    );
+    return _okMap(response);
+  }
+
+  Future<List<Map<String, dynamic>>> organizationContacts(
+    String token,
+    String companyId,
+    String organizationId,
+  ) async {
+    final response = await _send(
+      'GET',
+      'companies/$companyId/organizations/$organizationId/contacts',
+      token,
+    );
+    final rows = _okMap(response)['contacts'];
+    if (rows is! List<dynamic>) {
+      throw const LedgerException('The contact list was incomplete.');
+    }
+    return rows.cast<Map<String, dynamic>>();
   }
 
   Future<void> createContact(
@@ -627,6 +1064,22 @@ class LedgerApi {
     return _journal(_okMap(response, write: true));
   }
 
+  Future<Map<String, dynamic>> recordAction(
+    String token,
+    String companyId,
+    String path,
+    Map<String, Object?> body,
+  ) async {
+    final response = await _send(
+      'POST',
+      'companies/$companyId/$path',
+      token,
+      body: jsonEncode(body),
+      write: true,
+    );
+    return _okMap(response, write: true);
+  }
+
   Future<JournalEntry> reverseJournal(
     String token,
     String companyId,
@@ -658,6 +1111,7 @@ class LedgerApi {
       reportingCategory: json['reporting_category'] as String,
       active: json['active'] == true,
       cashEquivalent: json['is_cash_equivalent'] == true,
+      archived: json['archived'] == true,
     );
   }
 
@@ -679,6 +1133,8 @@ class LedgerApi {
       reversalReason: json['reversal_reason'] as String?,
       debitTotal: json['debit_total'] as String? ?? '0.000',
       creditTotal: json['credit_total'] as String? ?? '0.000',
+      settlementDocumentKind: json['settlement_document_kind'] as String?,
+      settlementDocumentId: json['settlement_document_id'] as String?,
       lines: rows.map((row) {
         final line = row as Map<String, dynamic>;
         return JournalLine(
@@ -701,9 +1157,7 @@ class LedgerApi {
     Map<String, String> filter, {
     String? cursor,
   }) async {
-    final query = Uri(
-      queryParameters: {...filter, 'cursor': ?cursor},
-    ).query;
+    final query = Uri(queryParameters: {...filter, 'cursor': ?cursor}).query;
     final response = await _send(
       'GET',
       'companies/$companyId/audit-events?$query',
@@ -747,13 +1201,14 @@ class LedgerApi {
         : jsonDecode(response.body);
     if (decoded is! Map<String, dynamic>) {
       throw const LedgerException(
-        'The local service returned an unexpected response.',
+        'The accounting server returned an unexpected response.',
       );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final message = decoded['message'];
       final code = decoded['error'];
       final field = decoded['field'];
+      final matches = decoded['matches'];
       throw LedgerException(
         message is String && message.isNotEmpty
             ? message
@@ -761,6 +1216,15 @@ class LedgerApi {
         statusCode: response.statusCode,
         code: code is String ? code : null,
         field: field is String ? field : null,
+        matches: matches is List
+            ? [
+                for (final match in matches)
+                  if (match is Map<String, dynamic>)
+                    match
+                  else if (match is Map)
+                    match.cast<String, dynamic>(),
+              ]
+            : const [],
       );
     }
     return decoded;
@@ -789,11 +1253,11 @@ class LedgerApi {
       throw LedgerException(
         write
             ? 'The result is uncertain. Retry the same action.'
-            : 'The local service did not respond in time.',
+            : 'The accounting server did not respond in time.',
         uncertain: write,
       );
     } on http.ClientException {
-      throw const LedgerException('The local service is not running.');
+      throw const LedgerException('The accounting server is not reachable.');
     }
   }
 }

@@ -1539,7 +1539,8 @@ fn party(name: &str, customer: bool, supplier: bool) -> String {
         "billing_address": "Manama",
         "tax_identifier": "200000001",
         "phone": "",
-        "email": ""
+        "email": "",
+        "duplicate_confirmed": true
     })
     .to_string()
 }

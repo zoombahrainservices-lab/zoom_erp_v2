@@ -19,6 +19,7 @@ pub struct ApiState {
     pub previews: Arc<Semaphore>,
     pub max_attachment_bytes: usize,
     pub demonstration: bool,
+    pub invoice_list_pilot: bool,
     pub runtime: RuntimeInfo,
 }
 
@@ -54,6 +55,7 @@ impl ApiState {
             previews: Arc::new(Semaphore::new(4)),
             max_attachment_bytes,
             demonstration: false,
+            invoice_list_pilot: false,
             runtime: RuntimeInfo {
                 database_name: String::new(),
                 bind: None,

@@ -27,6 +27,7 @@ List<(String, String)> aboutRows({
   ClientShell? shell,
   String build = clientBuild,
   String builtAt = clientBuiltAt,
+  bool mobile = false,
 }) {
   final data = report?.data;
   final api = data?['api'];
@@ -59,7 +60,16 @@ List<(String, String)> aboutRows({
           ? build
           : '$build, built ${instantToDisplay(builtAt)}',
     ),
-    ('Application', shell != null ? 'Desktop client' : (web ? 'Browser' : 'Windows')),
+    (
+      'Application',
+      shell != null
+          ? 'Desktop client'
+          : web
+          ? 'Browser'
+          : mobile
+          ? 'Phone'
+          : 'Windows',
+    ),
     ('Access', reach),
     if (data == null)
       (
@@ -141,6 +151,7 @@ class ConnectionScreen extends StatefulWidget {
     this.page,
     this.manageServer = false,
     this.onServerChanged,
+    this.onSaveAddress,
     super.key,
   });
 
@@ -155,6 +166,9 @@ class ConnectionScreen extends StatefulWidget {
   /// this off.
   final bool manageServer;
   final VoidCallback? onServerChanged;
+
+  /// Saves a phone server address. The Electron client uses [ConnectionApi.saveServer].
+  final Future<void> Function(String address)? onSaveAddress;
 
   @override
   State<ConnectionScreen> createState() => _ConnectionScreenState();
@@ -179,6 +193,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.onSaveAddress != null && widget.api.baseUri.host.isNotEmpty) {
+      _server.text = widget.api.baseUri.origin;
+    }
     if (widget.manageServer) {
       _loadShell();
     }
@@ -204,12 +221,29 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   }
 
   Future<void> _saveServer() async {
-    final error = validateServerAddress(_server.text);
+    final phone = widget.onSaveAddress != null;
+    final error = validateServerAddress(_server.text, allowLoopback: !phone);
     if (error != null) {
       setState(() => _serverError = error);
       return;
     }
     setState(() => _serverError = null);
+    if (phone) {
+      try {
+        final address = _server.text.trim();
+        await widget.onSaveAddress!(address);
+        if (!mounted) {
+          return;
+        }
+        Navigator.of(context).pop(address);
+      } on ServerAddressException catch (error) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _serverError = error.message);
+      }
+      return;
+    }
     try {
       final shell = await widget.api.saveServer(_server.text);
       if (!mounted) {
@@ -288,6 +322,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       page: widget.page ?? Uri.base,
       report: _diagnostics,
       shell: _shell,
+      mobile: widget.onSaveAddress != null,
     );
     return Scaffold(
       body: SafeArea(
@@ -312,8 +347,15 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   _StatusCard(label: 'Backend', status: _backend),
                   const SizedBox(height: 16),
                   _StatusCard(label: 'Database', status: _database),
-                  if (_shell != null) ...[
+                  if (_shell != null || widget.onSaveAddress != null) ...[
                     const SizedBox(height: 16),
+                    if (_serverError != null) ...[
+                      Text(
+                        _serverError!,
+                        style: const TextStyle(color: Color(0xFF8A2B2B)),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     TextField(
                       key: const Key('connection-server'),
                       controller: _server,
@@ -321,14 +363,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         labelText: 'Accounting server',
                       ),
                     ),
-                    if (_serverError != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _serverError!,
-                        style: const TextStyle(color: Color(0xFF8A2B2B)),
-                      ),
-                    ],
-                    if (_shell!.message != null) ...[
+                    if (_shell?.message != null) ...[
                       const SizedBox(height: 8),
                       Text(_shell!.message!),
                     ],
@@ -339,12 +374,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       style: zoomPrimaryButtonStyle(),
                       child: const Text('Use this server'),
                     ),
-                    const SizedBox(height: 8),
-                    OutlinedButton(
-                      key: const Key('reconnect-server'),
-                      onPressed: _checking ? null : _reconnect,
-                      child: const Text('Reconnect'),
-                    ),
+                    if (_shell != null) ...[
+                      const SizedBox(height: 8),
+                      OutlinedButton(
+                        key: const Key('reconnect-server'),
+                        onPressed: _checking ? null : _reconnect,
+                        child: const Text('Reconnect'),
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 32),
                   FilledButton(

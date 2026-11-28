@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
+import 'document_files.dart';
+import 'document_marks_panel.dart';
 import 'local_files.dart';
+import 'party_search_field.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'shell/zoom_nav.dart';
 import 'operation_recovery.dart';
 import 'sales_api.dart';
+import 'ui/zoom_list_view.dart';
 import 'zoom_design.dart';
 
 class CorrectionsScreen extends StatefulWidget {
@@ -18,6 +23,8 @@ class CorrectionsScreen extends StatefulWidget {
     required this.customer,
     required this.canWrite,
     this.initialSourceId,
+    this.prefillReturn = false,
+    this.cancelInvoice = false,
     this.username = '',
     this.serverIdentity = '',
     super.key,
@@ -30,6 +37,13 @@ class CorrectionsScreen extends StatefulWidget {
   final bool customer;
   final bool canWrite;
   final String? initialSourceId;
+
+  /// Fills each open line with the invoice quantity so a return can be reviewed
+  /// before it is posted.
+  final bool prefillReturn;
+
+  /// Opens this screen from Cancel Invoice and explains credits and payments.
+  final bool cancelInvoice;
   final String username;
   final String serverIdentity;
 
@@ -41,6 +55,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
   final _date = TextEditingController();
   final _refundAmount = TextEditingController();
   final _quantities = <int, TextEditingController>{};
+  final _physical = <int, TextEditingController>{};
   var _loading = true;
   var _busy = false;
   String? _error;
@@ -57,6 +72,8 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
   final _operations = OperationStore();
   OperationAttempt? _postAttempt;
   OperationAttempt? _refundAttempt;
+  String? _partyId;
+  var _marks = const DocumentMarkSelection(recorded: false, usingLegacy: true);
 
   String get _collection => widget.customer ? 'invoices' : 'bills';
   String get _correctionPath =>
@@ -91,7 +108,41 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
     for (final controller in _quantities.values) {
       controller.dispose();
     }
+    for (final controller in _physical.values) {
+      controller.dispose();
+    }
     super.dispose();
+  }
+
+  /// Posted documents for the chosen party, and the open one even when it is
+  /// older than the loaded page.
+  List<Map<String, dynamic>> get _choices {
+    final party = _partyId;
+    final rows = [
+      for (final row in _documents)
+        if (party == null || row['organization_id'] == party) row,
+    ];
+    final source = _source;
+    if (source != null &&
+        _sourceId != null &&
+        !rows.any((row) => row['id'] == _sourceId)) {
+      rows.insert(0, {...source, 'id': _sourceId});
+    }
+    return rows;
+  }
+
+  Future<void> _choosePartyDocuments(String? partyId) async {
+    setState(() {
+      _partyId = partyId;
+      if (_source != null && _source!['organization_id'] != partyId) {
+        _sourceId = null;
+        _source = null;
+        _posted = null;
+      }
+    });
+    if (widget.customer) {
+      await _load();
+    }
   }
 
   Future<void> _load() async {
@@ -104,6 +155,8 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         widget.token,
         widget.companyId,
         _collection,
+        organizationId: widget.customer ? _partyId : null,
+        limit: widget.customer && _partyId != null ? 1000 : null,
       );
       final accounts = await widget.ledger.accounts(
         widget.token,
@@ -128,9 +181,12 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         _loading = false;
       });
       final initial = widget.initialSourceId;
-      if (initial != null &&
-          _documents.any((row) => row['id'] == initial)) {
+      if (initial != null && _sourceId == null && _source == null) {
         await _open(initial);
+        final party = _source?['organization_id'];
+        if (mounted && party is String) {
+          setState(() => _partyId = party);
+        }
       }
     } on LedgerException catch (error) {
       if (!mounted) {
@@ -163,20 +219,62 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       for (final controller in _quantities.values) {
         controller.dispose();
       }
+      for (final controller in _physical.values) {
+        controller.dispose();
+      }
       _quantities.clear();
+      _physical.clear();
       final lines = document['lines'] as List<dynamic>? ?? const [];
+      var filled = 0;
       for (final line in lines) {
         if (line is Map<String, dynamic>) {
           final number = line['line_number'];
           if (number is int) {
-            _quantities[number] = TextEditingController();
+            final controller = TextEditingController();
+            if (widget.prefillReturn) {
+              final quantity = '${line['quantity'] ?? ''}'.trim();
+              final parsed = double.tryParse(quantity);
+              if (quantity.isNotEmpty && (parsed == null || parsed > 0)) {
+                controller.text = quantity;
+                filled += 1;
+              }
+            }
+            _quantities[number] = controller;
+            _physical[number] = TextEditingController();
           }
         }
       }
       if (!mounted) {
         return;
       }
-      setState(() => _source = document);
+      setState(() {
+        _source = document;
+        if (widget.prefillReturn) {
+          _kind = 'credit';
+          _basis = 'quantity';
+        }
+        if (widget.cancelInvoice) {
+          _kind = 'credit';
+          final credited = '${document['applied_credits'] ?? '0.000'}';
+          final received = '${document['allocated_receipts'] ?? '0.000'}';
+          final outstanding = '${document['outstanding'] ?? '0.000'}';
+          final paid = double.tryParse(received) ?? 0;
+          final review = widget.prefillReturn
+              ? filled == 0
+                    ? ' No open quantity was found on this invoice. Enter a quantity before posting.'
+                    : ' Quantities are filled from the invoice. Review them and the amounts shown on each line before posting.'
+              : '';
+          final step = paid > 0
+              ? ' Payment received is still on this invoice. Crediting only the outstanding balance does not cancel it. Refund that payment or leave it as a customer credit, then credit the full amount, before the invoice is cancelled.'
+              : ' A credit for the full invoice cancels it. It leaves the default list and stays under Cancelled, with a link to this credit note.';
+          _notice =
+              'Already credited: BHD $credited. Payment received: BHD $received. Outstanding: BHD $outstanding.$step$review';
+        } else if (widget.prefillReturn) {
+          _notice = filled == 0
+              ? 'No open quantity was found on this invoice. Enter a quantity before posting.'
+              : 'Quantities are filled from the invoice. Review them and the amounts shown on each line before posting.';
+        }
+      });
     } on LedgerException catch (error) {
       if (!mounted) {
         return;
@@ -218,14 +316,16 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       action: action,
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = operationFingerprint([
-      id,
-      _kind,
-      _basis,
-      _date.text.trim(),
-      for (final line in lines)
-        '${line['line_number']}:${line['quantity']}:${line['net_amount']}',
-    ].join('\u0001'));
+    final fingerprint = operationFingerprint(
+      [
+        id,
+        _kind,
+        _basis,
+        _date.text.trim(),
+        for (final line in lines)
+          '${line['line_number']}:${line['quantity']}:${line['net_amount']}',
+      ].join('\u0001'),
+    );
     if (!_postAttempt!.prepare(fingerprint)) {
       setState(() {
         _uncertain = true;
@@ -270,6 +370,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         _refundAmount.text = '${posted['unapplied'] ?? ''}';
         _notice = '${posted['document_number']} posted.';
       });
+      await _savePhysical(posted);
     } on LedgerException catch (error) {
       _postAttempt?.uncertain = error.uncertain;
       if (_postAttempt != null) {
@@ -301,6 +402,49 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
     }
   }
 
+  Future<void> _savePhysical(Map<String, dynamic> posted) async {
+    if (!widget.customer || _kind != 'credit' || _basis != 'quantity') {
+      return;
+    }
+    final lines = <Map<String, Object?>>[];
+    for (final entry in _physical.entries) {
+      final value = entry.value.text.trim();
+      if (value.isEmpty) {
+        continue;
+      }
+      lines.add({'line_number': entry.key, 'quantity': value});
+    }
+    if (lines.isEmpty || posted['id'] is! String || _sourceId == null) {
+      return;
+    }
+    try {
+      final saved = await widget.sales.command(
+        widget.token,
+        widget.companyId,
+        'physical-returns',
+        {
+          'correction_id': posted['id'],
+          'invoice_id': _sourceId,
+          'lines': lines,
+        },
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(
+        () => _notice = '${_notice ?? ''} ${saved['note'] ?? ''}'.trim(),
+      );
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(
+        () => _error =
+            'The credit note posted. The physical return was not saved. ${error.message}',
+      );
+    }
+  }
+
   Future<void> _refund() async {
     final posted = _posted;
     final cash = _cashAccountId;
@@ -319,13 +463,15 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       action: action,
       verticalId: widget.sales.scope.verticalId,
     );
-    final fingerprint = operationFingerprint([
-      posted['id'],
-      party,
-      cash,
-      _date.text.trim(),
-      _refundAmount.text.trim(),
-    ].join('\u0001'));
+    final fingerprint = operationFingerprint(
+      [
+        posted['id'],
+        party,
+        cash,
+        _date.text.trim(),
+        _refundAmount.text.trim(),
+      ].join('\u0001'),
+    );
     if (!_refundAttempt!.prepare(fingerprint)) {
       setState(() {
         _uncertain = true;
@@ -403,7 +549,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
     }
   }
 
-  Future<void> _pdf() async {
+  Future<void> _pdf({bool print = false, bool share = false}) async {
     final posted = _posted;
     if (posted == null) {
       return;
@@ -418,13 +564,25 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       _error = null;
     });
     try {
-      final bytes = await widget.sales.pdf(
-        widget.token,
-        widget.companyId,
-        _correctionPath,
-        id,
+      final bytes = await markedDocumentPdf(
+        kind: _correctionPath,
+        document: posted,
+        companyName: '',
+        ledger: widget.ledger,
+        token: widget.token,
+        companyId: widget.companyId,
+        stampPng: _marks.stampBytes,
+        signaturePng: _marks.signatureBytes,
       );
-      final saved = await saveToDownloads('$number.pdf', bytes);
+      final saved = share
+          ? await sharePreparedPdf(
+              filename: '$number.pdf',
+              bytes: bytes,
+              message: 'Please find $number attached.',
+            )
+          : print
+          ? await openForPrint('$number.pdf', bytes)
+          : await saveToDownloads('$number.pdf', bytes);
       if (!mounted) {
         return;
       }
@@ -440,17 +598,47 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         _busy = false;
         _error = error.message;
       });
+    } on LocalFileException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const LinearProgressIndicator();
+      return const LinearProgressIndicator(minHeight: 2);
     }
     final source = _source;
     final lines = source?['lines'] as List<dynamic>? ?? const [];
     final posted = _posted;
+    final lineFields = <Widget>[
+      for (final line in lines)
+        if (line is Map<String, dynamic> && line['line_number'] is int) ...[
+          _gap(
+            TextField(
+              controller: _quantities[line['line_number'] as int],
+              decoration: _field(
+                'Credit ${_basis == 'quantity' ? 'quantity' : 'net'} for line ${line['line_number']}: ${line['description']}',
+              ),
+            ),
+          ),
+          if (widget.customer && _kind == 'credit' && _basis == 'quantity')
+            _gap(
+              TextField(
+                controller: _physical[line['line_number'] as int],
+                decoration: _field(
+                  'Physical return quantity for line ${line['line_number']} (not the credit)',
+                ),
+              ),
+            ),
+        ],
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -459,18 +647,41 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
             widget.customer
                 ? 'A credit note reduces the customer balance, sales, and output VAT. An additional charge increases them. A refund pays cash and does not change sales again.'
                 : 'A supplier credit reduces the supplier balance, cost, and recoverable input VAT. An additional charge increases them. A supplier refund receives cash and does not change cost again.',
-            style: const TextStyle(color: Color(0xFF5C6B73), fontSize: 13),
+            style: ZoomType.muted,
+          ),
+        ),
+        _gap(
+          PartySearchField(
+            key: ValueKey('correction-party-$_partyId'),
+            ledger: widget.ledger,
+            token: widget.token,
+            companyId: widget.companyId,
+            role: widget.customer ? 'customer' : 'supplier',
+            label: widget.customer ? 'Customer' : 'Supplier',
+            selectedId: _partyId,
+            allowEmpty: true,
+            emptySelectionLabel: widget.customer
+                ? 'All customers'
+                : 'All suppliers',
+            enabled: !_busy,
+            onSelected: (party) =>
+                _choosePartyDocuments(party?['id'] as String?),
           ),
         ),
         _gap(
           DropdownButtonFormField<String>(
-            initialValue: _sourceId,
+            key: ValueKey(
+              'correction-source-$_partyId-${_documents.length}-${_source != null}',
+            ),
+            initialValue: _choices.any((row) => row['id'] == _sourceId)
+                ? _sourceId
+                : null,
             isExpanded: true,
             decoration: _field(
               widget.customer ? 'Posted invoice' : 'Posted bill',
             ),
             items: [
-              for (final document in _documents)
+              for (final document in _choices)
                 DropdownMenuItem(
                   value: document['id'] as String?,
                   child: Text(
@@ -527,33 +738,70 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
           _gap(
             AccountingDateField(controller: _date, label: 'Accounting date'),
           ),
-          for (final line in lines)
-            if (line is Map<String, dynamic> && line['line_number'] is int)
-              _gap(
-                TextField(
-                  controller: _quantities[line['line_number'] as int],
-                  decoration: _field(
-                    'Line ${line['line_number']}: ${line['description']} (${_basis == 'quantity' ? 'quantity ${line['quantity']}' : 'net ${line['net_amount']}'})',
-                  ),
-                ),
-              ),
+          ...lineFields,
           if (widget.canWrite)
             _gap(
-              FilledButton(
-                onPressed: _busy ? null : _post,
-                style: ledgerButtonStyle(),
-                child: const Text('Post correction'),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomPrimaryButton(
+                  label: 'Post correction',
+                  onPressed: _busy ? null : _post,
+                ),
               ),
             ),
         ],
         if (posted != null) ...[
           _gap(Text('${posted['document_number']}  ${posted['total']}')),
+          if (widget.customer && _sourceId != null)
+            _gap(
+              TextButton(
+                onPressed: () =>
+                    ZoomNav.maybeOf(context)
+                        ?.open('invoices', ZoomOpenArgs(recordId: _sourceId)),
+                child: Text(
+                  'Open original invoice ${_source?['document_number'] ?? ''}',
+                ),
+              ),
+            ),
           _gap(Text('${posted['meaning'] ?? ''}')),
           _gap(Text('Unapplied ${posted['unapplied'] ?? ''}')),
           _gap(
-            OutlinedButton(
-              onPressed: _busy ? null : _pdf,
-              child: const Text('Save PDF'),
+            DocumentMarkSelectors(
+              key: ValueKey('correction-marks-${posted['id']}'),
+              ledger: widget.ledger,
+              token: widget.token,
+              companyId: widget.companyId,
+              sourceKind: _correctionPath,
+              applyDefaults: true,
+              enabled: !_busy,
+              onChanged: (selection) => _marks = selection,
+            ),
+          ),
+          _gap(
+            const Text(
+              'The stamp and signature are used for this PDF or print only. Credit and debit notes do not store this choice.',
+              style: ZoomType.muted,
+            ),
+          ),
+          _gap(
+            ZoomButtonRow(
+              children: [
+                ZoomOutlineButton(
+                  key: const Key('correction-pdf'),
+                  label: 'Save PDF',
+                  onPressed: _busy ? null : () => _pdf(),
+                ),
+                ZoomOutlineButton(
+                  key: const Key('correction-print'),
+                  label: 'Print',
+                  onPressed: _busy ? null : () => _pdf(print: true),
+                ),
+                ZoomOutlineButton(
+                  key: const Key('correction-share'),
+                  label: 'WhatsApp / Share',
+                  onPressed: _busy ? null : () => _pdf(share: true),
+                ),
+              ],
             ),
           ),
           if (widget.canWrite && posted['kind'] == 'credit') ...[
@@ -581,13 +829,13 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
               ),
             ),
             _gap(
-              FilledButton(
-                onPressed: _busy ? null : _refund,
-                style: ledgerButtonStyle(),
-                child: Text(
-                  widget.customer
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomPrimaryButton(
+                  label: widget.customer
                       ? 'Pay customer refund'
                       : 'Receive supplier refund',
+                  onPressed: _busy ? null : _refund,
                 ),
               ),
             ),
@@ -787,5 +1035,100 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
       _uncertain = false;
       _notice = 'Starting a new transaction.';
     });
+  }
+}
+
+class CreditNoteList extends StatefulWidget {
+  const CreditNoteList({
+    required this.sales,
+    required this.token,
+    required this.companyId,
+    super.key,
+  });
+
+  final SalesApi sales;
+  final String token;
+  final String companyId;
+
+  @override
+  State<CreditNoteList> createState() => _CreditNoteListState();
+}
+
+class _CreditNoteListState extends State<CreditNoteList> {
+  List<Map<String, dynamic>> _rows = const [];
+  String? _error;
+  var _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final payload = await widget.sales.get(
+        widget.token,
+        'companies/${widget.companyId}/customer-corrections',
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _rows = [
+          for (final row
+              in payload['corrections'] as List<dynamic>? ?? const [])
+            if (row is Map<String, dynamic>) row,
+        ];
+        _loading = false;
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ZoomListView<Map<String, dynamic>>(
+      key: const Key('credit-notes'),
+      columns: [
+        ZoomColumn(
+          id: 'number',
+          label: 'Number',
+          text: (row) => '${row['document_number'] ?? ''}',
+          width: 140,
+        ),
+        ZoomColumn(
+          id: 'party',
+          label: 'Party',
+          text: (row) => '${row['party_name'] ?? ''}',
+          width: 220,
+          flex: 2,
+        ),
+        ZoomColumn(
+          id: 'date',
+          label: 'Date',
+          text: (row) => '${row['correction_date'] ?? ''}',
+          width: 120,
+        ),
+        ZoomColumn(
+          id: 'total',
+          label: 'Total',
+          text: (row) => '${row['total'] ?? ''}',
+          numeric: true,
+          width: 120,
+        ),
+      ],
+      rows: _rows,
+      loading: _loading,
+      error: _error,
+      empty: 'No credit notes yet.',
+    );
   }
 }

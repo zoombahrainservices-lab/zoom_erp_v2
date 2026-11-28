@@ -71,6 +71,7 @@ class CompanyAccess {
     this.allVerticals = false,
     this.verticalCount = 0,
     this.businessGroupName,
+    this.invoiceListPilot = false,
   });
 
   final String id;
@@ -79,6 +80,9 @@ class CompanyAccess {
   final bool allVerticals;
   final int verticalCount;
   final String? businessGroupName;
+
+  /// The server's switch for the lighter Sales invoice list.
+  final bool invoiceListPilot;
 
   String get accessLabel {
     if (allVerticals) {
@@ -452,12 +456,12 @@ class AuthApi {
     } on TimeoutException {
       throw const AuthException(
         AuthFailure.timedOut,
-        'The local service did not respond in time.',
+        'The accounting server did not respond in time.',
       );
     } on http.ClientException {
       throw const AuthException(
         AuthFailure.unavailable,
-        'The local service is not running.',
+        'The accounting server is not reachable.',
       );
     }
   }
@@ -475,7 +479,7 @@ class AuthApi {
     if (decoded is! Map<String, dynamic>) {
       throw const AuthException(
         AuthFailure.invalid,
-        'The local service returned an unexpected response.',
+        'The accounting server returned an unexpected response.',
       );
     }
     return decoded;
@@ -498,6 +502,10 @@ class AuthApi {
       allVerticals: json['all_verticals'] == true,
       verticalCount: (json['vertical_count'] as num?)?.toInt() ?? 0,
       businessGroupName: json['business_group_name'] as String?,
+      invoiceListPilot: switch (json['features']) {
+        {'invoice_list_pilot': true} => true,
+        _ => false,
+      },
     );
   }
 
@@ -513,7 +521,7 @@ class AuthApi {
     }
     return const AuthException(
       AuthFailure.invalid,
-      'The local service returned an unexpected response.',
+      'The accounting server returned an unexpected response.',
     );
   }
 }

@@ -6,6 +6,15 @@ const path = require('path');
 
 const { listen } = require('./gateway');
 
+function packagedServer() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(__dirname, 'default-server.json'), 'utf8'));
+    return typeof parsed.server === 'string' ? parsed.server : '';
+  } catch {
+    return '';
+  }
+}
+
 const BLOCKED_DOWNLOAD = new Set([
   '.exe', '.bat', '.cmd', '.com', '.scr', '.msi', '.ps1', '.vbs', '.js',
   '.jse', '.hta', '.dll', '.lnk', '.reg',
@@ -25,6 +34,7 @@ app.whenReady().then(async () => {
   const shell = await listen({
     webRoot: path.join(__dirname, 'web'),
     settingsPath: path.join(userData, 'server.json'),
+    defaultServer: packagedServer(),
     recoveryPath: path.join(userData, 'recovery.json'),
     instancePath: path.join(userData, 'instance.json'),
     preferredPort: 8091,

@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
@@ -23,6 +25,15 @@ pub fn routes() -> Router<ApiState> {
         .route(
             "/companies/{company_id}/tax-codes/{tax_code_id}",
             axum::routing::patch(update_tax_code),
+        )
+        .route("/companies/{company_id}/currencies", get(list_currencies))
+        .route(
+            "/companies/{company_id}/exchange-rates",
+            get(suggest_exchange_rate).post(save_exchange_rate),
+        )
+        .route(
+            "/companies/{company_id}/fx-accounts",
+            axum::routing::put(save_fx_accounts),
         )
         .route(
             "/companies/{company_id}/quotations",
@@ -59,6 +70,14 @@ pub fn routes() -> Router<ApiState> {
         .route(
             "/companies/{company_id}/invoices",
             get(list_invoices).post(create_invoice),
+        )
+        .route(
+            "/companies/{company_id}/invoice-rows",
+            get(list_invoice_rows),
+        )
+        .route(
+            "/companies/{company_id}/payable-invoices",
+            get(list_payable_invoices),
         )
         .route(
             "/companies/{company_id}/invoices/{invoice_id}",
@@ -329,6 +348,24 @@ async fn convert_quotation(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     writable(&state, &scope, DocumentKind::Quotation, quotation_id).await?;
+    let ordered: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM sales_orders
+            WHERE company_id = $1 AND quotation_id = $2 AND state <> 'cancelled'
+         )",
+    )
+    .bind(company_id)
+    .bind(quotation_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(crate::ledger::database)?;
+    if ordered {
+        return Err(LedgerError::Validation(
+            "quotation_has_order",
+            "This quotation already has a sales order. Create the invoice from that order so the quantities stay linked.",
+        )
+        .into());
+    }
     Ok(Json(
         sales::convert_quotation(
             &state.pool,
@@ -385,6 +422,25 @@ async fn list_invoices(
     Ok(Json(
         sales::list_invoices(&state.pool, company_id, filter).await?,
     ))
+}
+
+async fn list_invoice_rows(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ListQuery>,
+) -> Result<axum::response::Response, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = query.into_filter(&scope)?;
+    let page = sales::list_invoice_rows(&state.pool, company_id, filter).await?;
+    Ok((
+        [(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        )],
+        Json(page),
+    )
+        .into_response())
 }
 
 async fn create_invoice(
@@ -517,6 +573,11 @@ async fn record_invoice_payment(
                 .into_iter()
                 .map(AllocationBody::into_input)
                 .collect(),
+            body.settlement_rate,
+            body.settlement_rate_date,
+            body.settlement_rate_source,
+            body.settlement_rate_note,
+            body.bank_fee,
         )
         .await?,
     ))
@@ -549,6 +610,19 @@ async fn invoices_csv(
     Ok(csv_response(sales::invoices_csv(&page), "invoices.csv"))
 }
 
+async fn list_payable_invoices(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<sales::PayableInvoicePage>, HttpError> {
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let filter = query.into_filter(&scope)?;
+    Ok(Json(
+        sales::list_payable_invoices(&state.pool, company_id, filter).await?,
+    ))
+}
+
 async fn list_receipts(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
@@ -570,19 +644,22 @@ async fn post_receipt(
 ) -> Result<Json<sales::Receipt>, HttpError> {
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
-    scope
-        .require_writable(&state.pool, body.vertical_id)
-        .await?;
     let key = body.idempotency_key.clone();
+    let mut input = body.into_input();
+    if input.vertical_id.is_none() && !input.group_numbering && !input.allocations.is_empty() {
+        let invoice_ids: Vec<Uuid> = input
+            .allocations
+            .iter()
+            .map(|allocation| allocation.invoice_id)
+            .collect();
+        input.vertical_id =
+            sales::vertical_shared_by_invoices(&state.pool, company_id, &invoice_ids).await?;
+    }
+    scope
+        .require_writable(&state.pool, input.vertical_id)
+        .await?;
     Ok(Json(
-        sales::post_receipt(
-            &state.pool,
-            company_id,
-            &account.token_hash,
-            &key,
-            body.into_input(),
-        )
-        .await?,
+        sales::post_receipt(&state.pool, company_id, &account.token_hash, &key, input).await?,
     ))
 }
 
@@ -885,6 +962,172 @@ fn private_json<T: serde::Serialize>(body: Json<T>) -> axum::response::Response 
         .into_response()
 }
 
+#[derive(Deserialize)]
+struct RateQuery {
+    code: String,
+    date: String,
+}
+
+#[derive(Deserialize)]
+struct RateBody {
+    currency_code: String,
+    rate_date: String,
+    source_name: String,
+    bhd_per_unit: String,
+    source_note: String,
+    coverage_note: String,
+}
+
+#[derive(Deserialize)]
+struct FxAccountsBody {
+    gain_account_id: Uuid,
+    loss_account_id: Uuid,
+}
+
+async fn list_currencies(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let _scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let currencies = crate::currencies::catalogue()
+        .into_iter()
+        .map(|item| {
+            serde_json::json!({
+                "code": item.code,
+                "numeric": item.numeric,
+                "name": item.name,
+                "minor_units": item.minor_units,
+                "kind": item.kind,
+                "selectable": item.selectable,
+                "detail": item.detail
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({
+        "accounting_currency": "BHD",
+        "list_one_published": crate::iso4217::LIST_ONE_PUBLISHED,
+        "list_three_published": crate::iso4217::LIST_THREE_PUBLISHED,
+        "bhd": crate::currencies::describe("BHD"),
+        "currencies": currencies
+    })))
+}
+
+async fn suggest_exchange_rate(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<RateQuery>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let _scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let code = query.code.trim().to_ascii_uppercase();
+    let row = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT bhd_per_unit::text, source_name, source_note, coverage_note
+         FROM exchange_rate_quotes
+         WHERE company_id = $1 AND currency_code = $2 AND rate_date = $3::date
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(&code)
+    .bind(&query.date)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(crate::ledger::database)?;
+    let Some((rate, source, note, coverage)) = row else {
+        return Ok(Json(serde_json::json!({
+            "currency_code": code,
+            "rate_date": query.date,
+            "rate": null,
+            "origin": "unavailable",
+            "automatic_source": null,
+            "distinction": "A saved quote is a rate stored for this company and date. A rate typed on a document is a manual entry. No automatic rate source is connected.",
+            "coverage": crate::fx::quote_coverage()
+        })));
+    };
+    let parsed =
+        rust_decimal::Decimal::from_str(&rate).map_err(|_| crate::fx::invalid("exchange_rate"))?;
+    Ok(Json(serde_json::json!({
+        "currency_code": code,
+        "rate_date": query.date,
+        "rate": crate::currencies::format_rate(parsed),
+        "direction": crate::currencies::direction(&code, parsed),
+        "source_name": source,
+        "source_note": note,
+        "origin": "saved_quote",
+        "automatic_source": null,
+        "distinction": "A saved quote is a rate stored for this company and date. A rate typed on a document is a manual entry. No automatic rate source is connected.",
+        "coverage": coverage
+    })))
+}
+
+async fn save_exchange_rate(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<RateBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let _scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    let code = body.currency_code.trim().to_ascii_uppercase();
+    let entry =
+        crate::currencies::find(&code).ok_or_else(|| crate::fx::invalid("unknown_currency"))?;
+    if entry.kind != crate::iso4217::Kind::Ordinary || code == "BHD" {
+        return Err(crate::fx::invalid("not_a_currency").into());
+    }
+    let rate = crate::currencies::parse_rate(&body.bhd_per_unit).map_err(crate::fx::invalid)?;
+    sqlx::query(
+        "INSERT INTO exchange_rate_quotes (
+            company_id, currency_code, rate_date, source_name, bhd_per_unit, source_note, coverage_note
+         ) VALUES ($1, $2, $3::date, $4, $5::numeric, $6, $7)
+         ON CONFLICT (company_id, currency_code, rate_date, source_name)
+         DO UPDATE SET bhd_per_unit = EXCLUDED.bhd_per_unit,
+                       source_note = EXCLUDED.source_note,
+                       coverage_note = EXCLUDED.coverage_note",
+    )
+    .bind(company_id)
+    .bind(&code)
+    .bind(body.rate_date.trim())
+    .bind(body.source_name.trim())
+    .bind(crate::currencies::format_rate(rate))
+    .bind(body.source_note.trim())
+    .bind(body.coverage_note.trim())
+    .execute(&state.pool)
+    .await
+    .map_err(crate::ledger::database)?;
+    Ok(Json(serde_json::json!({
+        "currency_code": code,
+        "rate": crate::currencies::format_rate(rate),
+        "direction": crate::currencies::direction(&code, rate),
+        "origin": "manual_quote",
+        "automatic_source": null,
+        "saved": true
+    })))
+}
+
+async fn save_fx_accounts(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<FxAccountsBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let _scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    sqlx::query(
+        "INSERT INTO company_fx_accounts (company_id, gain_account_id, loss_account_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (company_id) DO UPDATE
+         SET gain_account_id = EXCLUDED.gain_account_id,
+             loss_account_id = EXCLUDED.loss_account_id",
+    )
+    .bind(company_id)
+    .bind(body.gain_account_id)
+    .bind(body.loss_account_id)
+    .execute(&state.pool)
+    .await
+    .map_err(crate::ledger::database)?;
+    Ok(Json(serde_json::json!({ "saved": true })))
+}
+
 async fn authorize(
     state: &ApiState,
     account: &crate::session::Account,
@@ -982,6 +1225,7 @@ struct ListQuery {
     cursor: Option<String>,
     limit: Option<i64>,
     vertical: Option<String>,
+    search: Option<String>,
 }
 
 impl ListQuery {
@@ -995,6 +1239,7 @@ impl ListQuery {
             cursor: self.cursor.map(|value| value.leak() as &str),
             limit: self.limit.unwrap_or(25),
             vertical,
+            search: crate::api_error::like_pattern(self.search.as_deref()),
         })
     }
 }
@@ -1015,6 +1260,29 @@ struct DocumentBody {
     operation_reference: Option<String>,
     lines: Vec<LineBody>,
     idempotency_key: Option<String>,
+    #[serde(default)]
+    bank_account_id: Option<Uuid>,
+    #[serde(default)]
+    currency_code: Option<String>,
+    #[serde(default)]
+    accounting_rate: Option<String>,
+    #[serde(default)]
+    vat_rate: Option<String>,
+    #[serde(default)]
+    rate_date: Option<String>,
+    #[serde(default)]
+    rate_source: Option<String>,
+    #[serde(default)]
+    rate_note: Option<String>,
+    #[serde(default)]
+    supply_date: Option<String>,
+    #[serde(default)]
+    tax_point_date: Option<String>,
+    /// Saves the invoice project in the same request. Absent leaves the stored project.
+    #[serde(default)]
+    link_job: bool,
+    #[serde(default)]
+    job_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -1028,6 +1296,8 @@ struct DocumentUpdate {
 struct LineBody {
     description: String,
     quantity: String,
+    #[serde(default)]
+    unit: String,
     unit_price: String,
     discount_kind: String,
     discount_value: String,
@@ -1049,12 +1319,30 @@ impl DocumentBody {
             description: self.description.unwrap_or_default(),
             operation_reference: self.operation_reference.unwrap_or_default(),
             idempotency_key: self.idempotency_key,
+            bank_account_id: self.bank_account_id,
+            currency: crate::currencies::CurrencyInput {
+                code: self.currency_code.unwrap_or_else(|| "BHD".to_owned()),
+                accounting_rate: self.accounting_rate,
+                vat_rate: self.vat_rate,
+                rate_date: self.rate_date,
+                rate_source: self.rate_source,
+                rate_note: self.rate_note,
+                supply_date: self.supply_date,
+                tax_point_date: self.tax_point_date,
+                settlement_rate: None,
+                settlement_rate_date: None,
+                settlement_rate_source: None,
+                settlement_rate_note: None,
+            },
+            link_job: self.link_job,
+            job_id: self.job_id,
             lines: self
                 .lines
                 .into_iter()
                 .map(|line| LineInput {
                     description: line.description,
                     quantity: line.quantity,
+                    unit: line.unit,
                     unit_price: line.unit_price,
                     discount_kind: line.discount_kind,
                     discount_value: line.discount_value,
@@ -1096,6 +1384,16 @@ struct InvoicePaymentBody {
     organization_id: Option<Uuid>,
     #[serde(default)]
     allocations: Vec<AllocationBody>,
+    #[serde(default)]
+    settlement_rate: Option<String>,
+    #[serde(default)]
+    settlement_rate_date: Option<String>,
+    #[serde(default)]
+    settlement_rate_source: Option<String>,
+    #[serde(default)]
+    settlement_rate_note: Option<String>,
+    #[serde(default)]
+    bank_fee: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1111,12 +1409,24 @@ struct ReceiptBody {
     reference: Option<String>,
     description: Option<String>,
     allocations: Option<Vec<AllocationBody>>,
+    #[serde(default)]
+    settlement_rate: Option<String>,
+    #[serde(default)]
+    settlement_rate_date: Option<String>,
+    #[serde(default)]
+    settlement_rate_source: Option<String>,
+    #[serde(default)]
+    settlement_rate_note: Option<String>,
+    #[serde(default)]
+    bank_fee: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct AllocationBody {
     invoice_id: Uuid,
     amount: String,
+    #[serde(default)]
+    foreign_amount: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1197,6 +1507,11 @@ impl ReceiptBody {
                 .into_iter()
                 .map(AllocationBody::into_input)
                 .collect(),
+            settlement_rate: self.settlement_rate,
+            settlement_rate_date: self.settlement_rate_date,
+            settlement_rate_source: self.settlement_rate_source,
+            settlement_rate_note: self.settlement_rate_note,
+            bank_fee: self.bank_fee,
         }
     }
 }
@@ -1206,6 +1521,7 @@ impl AllocationBody {
         AllocationInput {
             invoice_id: self.invoice_id,
             amount: self.amount,
+            foreign_amount: self.foreign_amount,
         }
     }
 }

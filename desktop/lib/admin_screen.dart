@@ -800,7 +800,9 @@ class _GroupOverviewScreenState extends State<GroupOverviewScreen> {
                   headingRowHeight: 40,
                   dataRowMinHeight: 40,
                   dataRowMaxHeight: 56,
-                  headingRowColor: const WidgetStatePropertyAll(ZoomColors.heading),
+                  headingRowColor: const WidgetStatePropertyAll(
+                    ZoomColors.heading,
+                  ),
                   headingTextStyle: ZoomType.tableHeader,
                   dataTextStyle: ZoomType.tableCell,
                   border: TableBorder.all(color: ZoomColors.line),
@@ -809,8 +811,14 @@ class _GroupOverviewScreenState extends State<GroupOverviewScreen> {
                     DataColumn(label: Text('Group')),
                     DataColumn(label: Text('Your access')),
                     DataColumn(label: Text('Currency')),
-                    DataColumn(label: Text('Receivables outstanding'), numeric: true),
-                    DataColumn(label: Text('Unallocated receipts'), numeric: true),
+                    DataColumn(
+                      label: Text('Receivables outstanding'),
+                      numeric: true,
+                    ),
+                    DataColumn(
+                      label: Text('Unallocated receipts'),
+                      numeric: true,
+                    ),
                   ],
                   rows: [
                     for (final company in _rows(overview['companies']))

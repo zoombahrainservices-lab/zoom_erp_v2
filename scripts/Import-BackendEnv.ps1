@@ -22,7 +22,9 @@ function Import-ZoomBackendEnv {
         'ATTACHMENT_MAX_BYTES',
         'ATTACHMENT_UPLOAD_CONCURRENCY',
         'CORS_ALLOWED_ORIGINS',
-        'DEMO_ENVIRONMENT'
+        'DEMO_ENVIRONMENT',
+        'MFA_REQUIRED',
+        'ZOOM_INVOICE_LIST_PILOT'
     )
 
     foreach ($name in @(

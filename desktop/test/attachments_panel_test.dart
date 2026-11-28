@@ -130,7 +130,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(seen.any((call) => call.contains('/receipts')), isFalse);
 
-    await tester.tap(find.byKey(const Key('preview-proof-1')).first);
+    final preview = find.byKey(const Key('preview-proof-1')).first;
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
     await tester.pumpAndSettle();
     expect(find.text('proof-preview'), findsOneWidget);
     expect(previewed, isNotNull);
@@ -208,5 +210,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Attachment saved'), findsOneWidget);
     expect(uploads, 2);
+  });
+
+  testWidgets('a vehicle attachment is not offered as a supplier receipt', (
+    tester,
+  ) async {
+    final client = MockClient((request) async {
+      return http.Response(jsonEncode({'attachments': []}), 200);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: AttachmentsPanel(
+              sales: SalesApi(
+                client: client,
+                baseUri: Uri.parse('http://127.0.0.1:8080'),
+              ),
+              token: 'token',
+              companyId: 'company',
+              sourceKind: 'assets',
+              sourceId: 'asset-1',
+              canWrite: true,
+              canManage: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Supporting document'), findsOneWidget);
+    expect(find.text('Supplier receipt'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

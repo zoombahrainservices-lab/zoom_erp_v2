@@ -1,0 +1,3 @@
+document_type,original_reference,internal_number,document_date,currency,payee,customer,document_total,project_allocation_amount,project_code,notes
+supplier_bill,00042,,2026-11-11,BHD,Lens Studio,MIT,300.000,300.000,MIT-001,Keep the text 00042. Do not store or match 42. No posted document in this company has supplier document number 00042 today, so the current result is No match until one is posted with that exact text.
+sales_invoice,000001,ZGC-EVN-INV-2026-000001,2026-11-10,BHD,,MIT,1500.000,1500.000,MIT-001,The live internal number is ZGC-EVN-INV-2026-000001. Matching must keep the zeros in both the file reference and the internal number.

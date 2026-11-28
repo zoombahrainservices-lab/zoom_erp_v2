@@ -497,10 +497,10 @@ pub async fn party_references(
     company_id: Uuid,
 ) -> Result<Vec<(Uuid, String)>, LedgerError> {
     sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT organization_id, reference_text
+        "SELECT DISTINCT ON (organization_id) organization_id, reference_text
          FROM party_references
          WHERE company_id = $1
-         ORDER BY reference_text",
+         ORDER BY organization_id, canonical DESC, group_context DESC, created_at, id",
     )
     .bind(company_id)
     .fetch_all(pool)

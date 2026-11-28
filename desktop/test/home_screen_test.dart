@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:zoom_accounting/auth_api.dart';
 import 'package:zoom_accounting/connection_api.dart';
 import 'package:zoom_accounting/main.dart';
+import 'package:zoom_accounting/session_store.dart';
 import 'package:zoom_accounting/work_context.dart';
 
 const _north = {
@@ -195,6 +196,112 @@ void main() {
     expect(find.text('Test Company A'), findsNothing);
   });
 
+  testWidgets('a reload keeps the signed-in company', (tester) async {
+    final sessions = MemorySessionStore()
+      ..write(
+        const BrowserSession(
+          server: 'http://127.0.0.1:8080',
+          username: 'test.user.a',
+          token: 'memory-token',
+        ),
+      );
+    final api = _authApi(
+      (request) async => _routes(
+        request,
+        [_company('company-a', 'Test Company A', 'accountant')],
+        verticals: [_north],
+      ),
+    );
+
+    await tester.pumpWidget(_app(api, null, sessions: sessions));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('login-submit')), findsNothing);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('company-name'))).data,
+      'Test Company A',
+    );
+    expect(sessions.session?.token, 'memory-token');
+  });
+
+  testWidgets('sign out forgets the session a reload would use', (
+    tester,
+  ) async {
+    final sessions = MemorySessionStore();
+    final api = _authApi((request) async {
+      if (request.url.path == '/logout') {
+        return http.Response('', 204);
+      }
+      return _routes(
+        request,
+        [
+          _company('company-a', 'Test Company A', 'viewer'),
+          _company('company-b', 'Test Company B', 'viewer'),
+        ],
+        verticals: [_north],
+      );
+    });
+
+    await _signIn(tester, api, sessions: sessions);
+    expect(sessions.session?.username, 'test.user.a');
+
+    await tester.tap(find.byKey(const Key('sign-out')));
+    await tester.pumpAndSettle();
+
+    expect(sessions.session, isNull);
+    expect(find.byKey(const Key('login-submit')), findsOneWidget);
+  });
+
+  testWidgets('an expired saved session returns to sign in', (tester) async {
+    final sessions = MemorySessionStore()
+      ..write(
+        const BrowserSession(
+          server: 'http://127.0.0.1:8080',
+          username: 'test.user.a',
+          token: 'expired-token',
+        ),
+      );
+    final api = _authApi(
+      (request) async =>
+          http.Response('{"error":"authentication_required"}', 401),
+    );
+
+    await tester.pumpWidget(_app(api, null, sessions: sessions));
+    await tester.pumpAndSettle();
+
+    expect(sessions.session, isNull);
+    expect(find.byKey(const Key('login-submit')), findsOneWidget);
+  });
+
+  testWidgets('a session for another server is not restored', (tester) async {
+    final sessions = MemorySessionStore()
+      ..write(
+        const BrowserSession(
+          server: 'http://other.example',
+          username: 'test.user.a',
+          token: 'memory-token',
+        ),
+      );
+    var companiesCalled = false;
+    final api = _authApi((request) async {
+      if (request.url.path == '/companies') {
+        companiesCalled = true;
+      }
+      return _routes(
+        request,
+        [_company('company-a', 'Test Company A', 'accountant')],
+        verticals: [_north],
+      );
+    });
+
+    await tester.pumpWidget(_app(api, null, sessions: sessions));
+    await tester.pumpAndSettle();
+
+    expect(companiesCalled, isFalse);
+    expect(sessions.session, isNull);
+    expect(find.byKey(const Key('login-submit')), findsOneWidget);
+  });
+
   testWidgets('an expired session clears the selected company', (tester) async {
     final api = _authApi((request) async {
       if (request.url.path == '/login' || request.url.path == '/companies') {
@@ -238,10 +345,13 @@ void main() {
     expect(find.byType(NavigationRail), findsNothing);
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, 'Sale'));
+    await tester.tap(find.widgetWithText(ExpansionTile, 'Sales'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('drawer-invoices')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Sale'), findsWidgets);
+    expect(find.text('Sales Invoices'), findsWidgets);
+    expect(find.byKey(const Key('module-rail')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -338,8 +448,9 @@ Future<void> _signIn(
   WidgetTester tester,
   AuthApi api, {
   ContextPreferences? preferences,
+  SessionStore? sessions,
 }) async {
-  await tester.pumpWidget(_app(api, preferences));
+  await tester.pumpWidget(_app(api, preferences, sessions: sessions));
   expect(find.byKey(const Key('login-submit')), findsOneWidget);
   await tester.enterText(
     find.byKey(const Key('login-username')),
@@ -353,7 +464,11 @@ Future<void> _signIn(
   await tester.pumpAndSettle();
 }
 
-Widget _app(AuthApi authApi, ContextPreferences? preferences) {
+Widget _app(
+  AuthApi authApi,
+  ContextPreferences? preferences, {
+  SessionStore? sessions,
+}) {
   return ZoomAccountingApp(
     connectionApi: ConnectionApi(
       client: MockClient(
@@ -363,6 +478,7 @@ Widget _app(AuthApi authApi, ContextPreferences? preferences) {
     ),
     authApi: authApi,
     preferences: preferences,
+    sessions: sessions,
   );
 }
 

@@ -1,15 +1,18 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
 
 import 'date_fields.dart';
+import 'document_files.dart';
+import 'document_images.dart';
 import 'ledger_api.dart';
+import 'party_form.dart';
+import 'party_search_field.dart';
 import 'ledger_page.dart';
 import 'local_files.dart';
 import 'report_excel.dart';
 import 'sales_api.dart';
+import 'statement_pdf.dart';
 import 'zoom_design.dart';
 
 class SalesActivityPanel extends StatefulWidget {
@@ -24,8 +27,13 @@ class SalesActivityPanel extends StatefulWidget {
     required this.active,
     required this.onOpen,
     this.initialCustomerId,
+    this.initialView,
     super.key,
   });
+
+  /// `activity`, `statement`, or `aging`. The shell opens each one from its
+  /// own menu entry.
+  final String? initialView;
 
   final SalesApi sales;
   final LedgerApi ledger;
@@ -79,7 +87,9 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     _asOf.text = dateToApi(today);
     _applyMonth(today, statement: true);
     _customerId = widget.initialCustomerId;
-    if (_customerId != null) {
+    if (widget.initialView != null) {
+      _view = widget.initialView!;
+    } else if (_customerId != null) {
       _view = 'statement';
     }
     _loadYear();
@@ -119,7 +129,10 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
 
   Future<void> _loadYear() async {
     try {
-      final periods = await widget.ledger.periods(widget.token, widget.companyId);
+      final periods = await widget.ledger.periods(
+        widget.token,
+        widget.companyId,
+      );
       final today = dateToApi(DateTime.now());
       for (final period in periods) {
         if (period.startsOn.compareTo(today) <= 0 &&
@@ -172,24 +185,20 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
       _error = null;
     });
     try {
-      final page = await widget.sales.activity(
-        widget.token,
-        widget.companyId,
-        {
-          'view': _activityView,
-          'as_of': _asOf.text.trim(),
-          if (_activityView == 'recent') 'from': _from.text.trim(),
-          if (_activityView == 'recent') 'to': _to.text.trim(),
-          'organization_id': ?customer,
-          if (_documentType.isNotEmpty) 'document_type': _documentType,
-          if (_documentStatus.isNotEmpty) 'document_status': _documentStatus,
-          if (_settlement.isNotEmpty) 'settlement': _settlement,
-          if (_overdueOnly) 'overdue': 'true',
-          if (_search.text.trim().isNotEmpty) 'q': _search.text.trim(),
-          if (_cursors[_pageIndex] != null) 'cursor': _cursors[_pageIndex]!,
-          'limit': '25',
-        },
-      );
+      final page = await widget.sales.activity(widget.token, widget.companyId, {
+        'view': _activityView,
+        'as_of': _asOf.text.trim(),
+        if (_activityView == 'recent') 'from': _from.text.trim(),
+        if (_activityView == 'recent') 'to': _to.text.trim(),
+        'organization_id': ?customer,
+        if (_documentType.isNotEmpty) 'document_type': _documentType,
+        if (_documentStatus.isNotEmpty) 'document_status': _documentStatus,
+        if (_settlement.isNotEmpty) 'settlement': _settlement,
+        if (_overdueOnly) 'overdue': 'true',
+        if (_search.text.trim().isNotEmpty) 'q': _search.text.trim(),
+        if (_cursors[_pageIndex] != null) 'cursor': _cursors[_pageIndex]!,
+        'limit': '25',
+      });
       if (!mounted || generation != _generation || customer != _customerId) {
         return;
       }
@@ -233,6 +242,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
         customer,
         _statementFrom.text.trim(),
         _statementTo.text.trim(),
+        limit: 100,
       );
       if (!mounted || generation != _generation || customer != _customerId) {
         return;
@@ -288,11 +298,39 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     }
   }
 
-  Future<void> _saveBytes(String filename, List<int> bytes, {bool print = false}) async {
+  Future<void> _saveBytes(
+    String filename,
+    List<int> bytes, {
+    bool print = false,
+  }) async {
     try {
       final saved = print
           ? await openForPrint(filename, bytes)
           : await saveToDownloads(filename, bytes);
+      if (!mounted) {
+        return;
+      }
+      setState(() => _notice = saved);
+    } on LocalFileException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    }
+  }
+
+  Future<void> _shareBytes(
+    String filename,
+    List<int> bytes, {
+    String? recipient,
+    String? message,
+  }) async {
+    try {
+      final saved = await sharePreparedPdf(
+        filename: filename,
+        bytes: bytes,
+        recipient: recipient,
+        message: message ?? 'Please find $filename attached.',
+      );
       if (!mounted) {
         return;
       }
@@ -309,29 +347,6 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ZoomChoiceBar(
-          options: const [
-            'Recent activity',
-            'Customer statement',
-            'Receivables aging',
-          ],
-          selected: switch (_view) {
-            'statement' => 'Customer statement',
-            'aging' => 'Receivables aging',
-            _ => 'Recent activity',
-          },
-          onSelected: (value) {
-            setState(() {
-              _view = switch (value) {
-                'Customer statement' => 'statement',
-                'Receivables aging' => 'aging',
-                _ => 'activity',
-              };
-              _loaded = false;
-            });
-            _loadCurrent();
-          },
-        ),
         const SizedBox(height: ZoomSpace.field),
         if (_error != null) LedgerErrorText(_error),
         if (_notice != null)
@@ -362,13 +377,15 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
       children: [
         SizedBox(width: 220, child: _customerPicker()),
         if (_view == 'activity') ...[
-          _choice('List', _activityView, const {
-            'recent': 'Recent activity',
-            'outstanding': 'Outstanding',
-          }, (value) {
-            _activityView = value;
-            _loadActivity(resetPage: true);
-          }),
+          _choice(
+            'List',
+            _activityView,
+            const {'recent': 'Recent activity', 'outstanding': 'Outstanding'},
+            (value) {
+              _activityView = value;
+              _loadActivity(resetPage: true);
+            },
+          ),
           SizedBox(
             width: 180,
             child: TextField(
@@ -380,45 +397,60 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
               onSubmitted: (_) => _loadActivity(resetPage: true),
             ),
           ),
-          _choice('Type', _documentType, const {
-            '': 'All types',
-            'invoice': 'Invoice',
-            'receipt': 'Receipt',
-            'credit': 'Credit',
-            'charge': 'Extra charge',
-            'refund': 'Refund',
-            'opening': 'Opening',
-          }, (value) {
-            _documentType = value;
-            _loadActivity(resetPage: true);
-          }),
-          _choice('Status', _documentStatus, const {
-            '': 'Any status',
-            'draft': 'Draft',
-            'issued': 'Issued',
-            'posted': 'Posted',
-            'cancelled': 'Cancelled',
-            'reversed': 'Reversed',
-          }, (value) {
-            _documentStatus = value;
-            _loadActivity(resetPage: true);
-          }),
-          _choice('Settlement', _settlement, const {
-            '': 'Any settlement',
-            'unpaid': 'Unpaid',
-            'part_paid': 'Partially paid',
-            'paid': 'Paid',
-            'part_credited': 'Partially credited',
-            'credited': 'Fully credited',
-            'part_settled': 'Partially settled',
-            'settled': 'Settled',
-            'on_account': 'On account',
-            'part_allocated': 'Partly allocated',
-            'allocated': 'Allocated',
-          }, (value) {
-            _settlement = value;
-            _loadActivity(resetPage: true);
-          }),
+          _choice(
+            'Type',
+            _documentType,
+            const {
+              '': 'All types',
+              'invoice': 'Invoice',
+              'receipt': 'Receipt',
+              'credit': 'Credit',
+              'charge': 'Extra charge',
+              'refund': 'Refund',
+              'opening': 'Opening',
+            },
+            (value) {
+              _documentType = value;
+              _loadActivity(resetPage: true);
+            },
+          ),
+          _choice(
+            'Status',
+            _documentStatus,
+            const {
+              '': 'Any status',
+              'draft': 'Draft',
+              'issued': 'Issued',
+              'posted': 'Posted',
+              'cancelled': 'Cancelled',
+              'reversed': 'Reversed',
+            },
+            (value) {
+              _documentStatus = value;
+              _loadActivity(resetPage: true);
+            },
+          ),
+          _choice(
+            'Settlement',
+            _settlement,
+            const {
+              '': 'Any settlement',
+              'unpaid': 'Unpaid',
+              'part_paid': 'Partially paid',
+              'paid': 'Paid',
+              'part_credited': 'Partially credited',
+              'credited': 'Fully credited',
+              'part_settled': 'Partially settled',
+              'settled': 'Settled',
+              'on_account': 'On account',
+              'part_allocated': 'Partly allocated',
+              'allocated': 'Allocated',
+            },
+            (value) {
+              _settlement = value;
+              _loadActivity(resetPage: true);
+            },
+          ),
           FilterChip(
             label: const Text('Overdue'),
             selected: _overdueOnly,
@@ -430,11 +462,17 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           if (_activityView == 'recent') ...[
             SizedBox(
               width: 150,
-              child: AccountingDateField(controller: _from, label: 'From'),
+              child: AccountingDateField(
+                controller: _from,
+                label: 'Invoice date from',
+              ),
             ),
             SizedBox(
               width: 150,
-              child: AccountingDateField(controller: _to, label: 'To'),
+              child: AccountingDateField(
+                controller: _to,
+                label: 'Invoice date to',
+              ),
             ),
           ],
         ],
@@ -449,7 +487,10 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           OutlinedButton(
             onPressed: () {
               final now = DateTime.now();
-              _applyMonth(DateTime(now.year, now.month - 1, 1), statement: true);
+              _applyMonth(
+                DateTime(now.year, now.month - 1, 1),
+                statement: true,
+              );
               _statementTo.text = dateToApi(DateTime(now.year, now.month, 0));
               _loadStatement();
             },
@@ -459,7 +500,8 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
             onPressed: () {
               final today = DateTime.now();
               _statementFrom.text = _yearStart ?? '${today.year}-01-01';
-              _statementTo.text = _yearEnd != null && _yearEnd!.compareTo(dateToApi(today)) < 0
+              _statementTo.text =
+                  _yearEnd != null && _yearEnd!.compareTo(dateToApi(today)) < 0
                   ? _yearEnd!
                   : dateToApi(today);
               _loadStatement();
@@ -468,19 +510,22 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           ),
           SizedBox(
             width: 150,
-            child: AccountingDateField(controller: _statementFrom, label: 'From'),
+            child: AccountingDateField(
+              controller: _statementFrom,
+              label: 'Start Date',
+            ),
           ),
           SizedBox(
             width: 150,
-            child: AccountingDateField(controller: _statementTo, label: 'To'),
+            child: AccountingDateField(
+              controller: _statementTo,
+              label: 'End Date',
+            ),
           ),
         ],
         SizedBox(
           width: 160,
-          child: AccountingDateField(
-            controller: _asOf,
-            label: _view == 'aging' ? 'Aging date' : 'Reporting date',
-          ),
+          child: AccountingDateField(controller: _asOf, label: 'As of Date'),
         ),
         FilledButton(
           onPressed: _loading ? null : _loadCurrent,
@@ -492,23 +537,17 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
   }
 
   Widget _customerPicker() {
-    return DropdownButtonFormField<String?>(
-      key: ValueKey('activity-customer-$_customerId'),
-      initialValue: widget.customers.any((row) => row['id'] == _customerId)
-          ? _customerId
-          : null,
-      isExpanded: true,
-      decoration: const InputDecoration(labelText: 'Customer', isDense: true),
-      items: [
-        const DropdownMenuItem(value: null, child: Text('All customers')),
-        for (final customer in widget.customers)
-          DropdownMenuItem(
-            value: customer['id'] as String?,
-            child: Text('${customer['name'] ?? ''}', overflow: TextOverflow.ellipsis),
-          ),
-      ],
-      onChanged: (value) {
-        setState(() => _customerId = value);
+    return PartySearchField(
+      ledger: widget.ledger,
+      token: widget.token,
+      companyId: widget.companyId,
+      role: 'customer',
+      label: 'Customer',
+      selectedId: _customerId,
+      allowEmpty: true,
+      emptySelectionLabel: 'All customers',
+      onSelected: (party) {
+        setState(() => _customerId = party?['id'] as String?);
         _loadCurrent();
       },
     );
@@ -557,10 +596,22 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           runSpacing: ZoomSpace.field,
           children: [
             _figure('Open invoice amount', summary['open_invoice_amount']),
-            _figure('Overdue invoice amount', summary['overdue_invoice_amount']),
-            _figure('Unapplied customer receipts', summary['unapplied_customer_receipts']),
-            _figure('Available customer credits', summary['available_customer_credits']),
-            _figure('Net customer receivable', summary['net_customer_receivable']),
+            _figure(
+              'Overdue invoice amount',
+              summary['overdue_invoice_amount'],
+            ),
+            _figure(
+              'Unapplied customer receipts',
+              summary['unapplied_customer_receipts'],
+            ),
+            _figure(
+              'Available customer credits',
+              summary['available_customer_credits'],
+            ),
+            _figure(
+              'Net customer receivable',
+              summary['net_customer_receivable'],
+            ),
           ],
         ),
         const SizedBox(height: ZoomSpace.field),
@@ -618,10 +669,28 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
               'Settlement',
             ],
             amountFrom: 4,
+            amountUntil: 7,
             onRowTap: (index) => _openRow(rows[index]),
             trailing: [
               for (final row in rows)
-                ZoomQuietButton(label: 'Open', onPressed: () => _openRow(row)),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ZoomQuietButton(
+                      label: 'Open',
+                      onPressed: () => _openRow(row),
+                    ),
+                    if (_customerCollection(row) != null)
+                      documentFileActions(
+                        word: true,
+                        busy: _loading,
+                        onPdf: () => _downloadCustomer(row, word: false),
+                        onWord: () => _downloadCustomer(row, word: true),
+                        onShare: () =>
+                            _downloadCustomer(row, word: false, share: true),
+                      ),
+                  ],
+                ),
             ],
             rows: [
               for (final row in rows)
@@ -682,7 +751,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
       return const Text('Choose a customer to load the statement.');
     }
     if (_loading && _statement == null) {
-      return const LinearProgressIndicator();
+      return const LinearProgressIndicator(minHeight: 2);
     }
     final statement = _statement;
     if (statement == null) {
@@ -704,9 +773,34 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
             ),
             const SizedBox(height: ZoomSpace.field),
             ZoomTable(
-              headers: const ['Date', 'Kind', 'Number', 'Debit', 'Credit', 'Balance'],
+              headers: const [
+                'Date',
+                'Kind',
+                'Number',
+                'Debit',
+                'Credit',
+                'Balance',
+              ],
               amountFrom: 3,
               empty: 'No posted movements in this period.',
+              trailing: [
+                for (final line in lines)
+                  _customerCollection(line) == null
+                      ? const SizedBox.shrink()
+                      : documentFileActions(
+                          word: true,
+                          busy: _loading,
+                          onPdf: () =>
+                              _downloadStatementDocument(line, word: false),
+                          onWord: () =>
+                              _downloadStatementDocument(line, word: true),
+                          onShare: () => _downloadStatementDocument(
+                            line,
+                            word: false,
+                            share: true,
+                          ),
+                        ),
+              ],
               rows: [
                 for (final line in lines)
                   [
@@ -724,11 +818,18 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
                 alignment: Alignment.centerLeft,
                 child: TextButton(
                   onPressed: () => _openStatementLine(line),
-                  child: Text('Open ${line['document_number'] ?? line['kind']}'),
+                  child: Text(
+                    'Open ${line['document_number'] ?? line['kind']}',
+                  ),
                 ),
               ),
-            if ('${statement['opening_subledger_note'] ?? ''}'.trim().isNotEmpty)
-              Text('${statement['opening_subledger_note']}', style: ZoomType.muted),
+            if ('${statement['opening_subledger_note'] ?? ''}'
+                .trim()
+                .isNotEmpty)
+              Text(
+                '${statement['opening_subledger_note']}',
+                style: ZoomType.muted,
+              ),
             const SizedBox(height: ZoomSpace.field),
             ZoomButtonRow(
               children: [
@@ -736,7 +837,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
                   onPressed: () async {
                     await _saveBytes(
                       'customer-statement.pdf',
-                      await _statementPdf(statement),
+                      await _preparedStatementPdf(statement),
                       print: true,
                     );
                   },
@@ -746,10 +847,22 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
                   onPressed: () async {
                     await _saveBytes(
                       'customer-statement.pdf',
-                      await _statementPdf(statement),
+                      await _preparedStatementPdf(statement),
                     );
                   },
                   child: const Text('Download PDF'),
+                ),
+                OutlinedButton(
+                  onPressed: () async {
+                    await _shareBytes(
+                      'customer-statement.pdf',
+                      await _preparedStatementPdf(statement),
+                      recipient: '${statement['customer_name'] ?? ''}',
+                      message:
+                          'Customer statement ${statement['from']} to ${statement['to']}.',
+                    );
+                  },
+                  child: const Text('WhatsApp / Share'),
                 ),
                 OutlinedButton(
                   onPressed: _downloadStatementExcel,
@@ -775,6 +888,23 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
               headers: const ['Date', 'Due', 'Number', 'Total', 'Outstanding'],
               amountFrom: 3,
               empty: 'No outstanding invoices.',
+              trailing: [
+                for (final row in outstanding)
+                  documentFileActions(
+                    word: true,
+                    busy: _loading,
+                    onPdf: () =>
+                        _downloadCustomer(row, word: false, invoice: true),
+                    onWord: () =>
+                        _downloadCustomer(row, word: true, invoice: true),
+                    onShare: () => _downloadCustomer(
+                      row,
+                      word: false,
+                      invoice: true,
+                      share: true,
+                    ),
+                  ),
+              ],
               rows: [
                 for (final row in outstanding)
                   [
@@ -807,7 +937,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
   Widget _agingBody() {
     final aging = _aging;
     if (_loading && aging == null) {
-      return const LinearProgressIndicator();
+      return const LinearProgressIndicator(minHeight: 2);
     }
     if (aging == null) {
       return const SizedBox.shrink();
@@ -822,7 +952,13 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
               'This aging date is separate from the customer statement range. Gross outstanding ${aging['outstanding_total']}.',
           children: [
             ZoomTable(
-              headers: const ['Not yet due', '1–30', '31–60', '61–90', 'Over 90'],
+              headers: const [
+                'Not yet due',
+                '1–30',
+                '31–60',
+                '61–90',
+                'Over 90',
+              ],
               amountFrom: 0,
               rows: [
                 [
@@ -843,9 +979,32 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
               Text('${aging['opening_subledger_note']}', style: ZoomType.muted),
             const SizedBox(height: ZoomSpace.field),
             ZoomTable(
-              headers: const ['Customer', 'Number', 'Due', 'Outstanding', 'Bucket'],
+              headers: const [
+                'Customer',
+                'Number',
+                'Due',
+                'Outstanding',
+                'Bucket',
+              ],
               amountFrom: 3,
               empty: 'No open invoices at this date.',
+              trailing: [
+                for (final row in rows)
+                  documentFileActions(
+                    word: true,
+                    busy: _loading,
+                    onPdf: () =>
+                        _downloadCustomer(row, word: false, invoice: true),
+                    onWord: () =>
+                        _downloadCustomer(row, word: true, invoice: true),
+                    onShare: () => _downloadCustomer(
+                      row,
+                      word: false,
+                      invoice: true,
+                      share: true,
+                    ),
+                  ),
+              ],
               rows: [
                 for (final row in rows)
                   [
@@ -902,6 +1061,15 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     await _saveBytes('receivables-activity.csv', bytes);
   }
 
+  String _partyIdFor(String? id) {
+    for (final customer in widget.customers) {
+      if (customer['id'] == id) {
+        return partyReferenceLabel(customer);
+      }
+    }
+    return '';
+  }
+
   Future<void> _downloadStatementExcel() async {
     final statement = _statement;
     if (statement == null) {
@@ -912,6 +1080,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
       companyName: widget.companyName,
       partyLabel: 'Customer',
       partyName: '${statement['customer_name'] ?? ''}',
+      partyId: _partyIdFor(_customerId),
       from: '${statement['from'] ?? ''}',
       to: '${statement['to'] ?? ''}',
       opening: '${statement['opening_balance'] ?? ''}',
@@ -935,6 +1104,79 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
       'companies/${widget.companyId}/customers/$customer/statement.csv?from=${_statementFrom.text.trim()}&to=${_statementTo.text.trim()}',
     );
     await _saveBytes('customer-statement.csv', bytes);
+  }
+
+  Future<void> _downloadStatementDocument(
+    Map<String, dynamic> line, {
+    required bool word,
+    bool share = false,
+  }) {
+    return _downloadCustomer(
+      {
+        ...line,
+        'id': '${line['document_id'] ?? ''}',
+        'document_type': '${line['kind'] ?? ''}',
+      },
+      word: word,
+      share: share,
+    );
+  }
+
+  String? _customerCollection(Map<String, dynamic> row) {
+    return switch ('${row['document_type'] ?? row['kind'] ?? ''}') {
+      'invoice' || 'sales_invoice' => 'invoices',
+      'receipt' || 'customer_receipt' => 'receipts',
+      'quotation' => 'quotations',
+      _ => null,
+    };
+  }
+
+  Future<void> _downloadCustomer(
+    Map<String, dynamic> row, {
+    required bool word,
+    bool invoice = false,
+    bool share = false,
+  }) async {
+    final collection = invoice ? 'invoices' : _customerCollection(row);
+    final id = '${invoice ? row['invoice_id'] ?? row['id'] : row['id'] ?? ''}';
+    if (collection == null || id.isEmpty) {
+      return;
+    }
+    try {
+      final file = await customerDocumentFile(
+        sales: widget.sales,
+        token: widget.token,
+        companyId: widget.companyId,
+        companyName: widget.companyName,
+        collection: collection,
+        id: id,
+        number: '${row['document_number'] ?? ''}',
+        word: share ? false : word,
+        ledger: widget.ledger,
+      );
+      if (share) {
+        await _shareBytes(
+          file.name,
+          file.bytes,
+          recipient: '${row['customer_name'] ?? ''}',
+          message: 'Please find ${file.name} attached.',
+        );
+      } else {
+        await _saveBytes(file.name, file.bytes);
+      }
+    } on LedgerException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    } on FormatException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    } on LocalFileException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    }
   }
 
   void _openRow(Map<String, dynamic> row) {
@@ -1006,6 +1248,48 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
     final overdue = row['overdue'] == true ? ' · Overdue' : '';
     return '$state$overdue';
   }
+
+  Future<Uint8List> _preparedStatementPdf(
+    Map<String, dynamic> statement,
+  ) async {
+    final complete = await _allStatementLines(statement);
+    final logo = await companyLogoPng(
+      widget.ledger,
+      widget.token,
+      widget.companyId,
+    );
+    return buildCustomerStatementPdf(
+      complete,
+      companyName: widget.companyName,
+      logoPng: logo,
+    );
+  }
+
+  Future<Map<String, dynamic>> _allStatementLines(
+    Map<String, dynamic> statement,
+  ) async {
+    final customer = _customerId;
+    final lines = [..._rows(statement['lines'])];
+    final seen = <String>{};
+    var cursor = statement['next_cursor'];
+    while (customer != null &&
+        cursor is String &&
+        cursor.isNotEmpty &&
+        seen.add(cursor)) {
+      final page = await widget.sales.statement(
+        widget.token,
+        widget.companyId,
+        customer,
+        '${statement['from'] ?? _statementFrom.text.trim()}',
+        '${statement['to'] ?? _statementTo.text.trim()}',
+        cursor: cursor,
+        limit: 100,
+      );
+      lines.addAll(_rows(page['lines']));
+      cursor = page['next_cursor'];
+    }
+    return {...statement, 'lines': lines, 'next_cursor': null};
+  }
 }
 
 String settlementLabel(String code) {
@@ -1063,41 +1347,9 @@ List<Map<String, dynamic>> _rows(Object? value) {
   final rows = value as List<dynamic>? ?? const [];
   return [
     for (final row in rows)
-      if (row is Map<String, dynamic>) row else if (row is Map) Map<String, dynamic>.from(row),
+      if (row is Map<String, dynamic>)
+        row
+      else if (row is Map)
+        Map<String, dynamic>.from(row),
   ];
-}
-
-Future<Uint8List> _statementPdf(Map<String, dynamic> statement) async {
-  final document = pw.Document();
-  final lines = _rows(statement['lines']);
-  document.addPage(
-    pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
-      build: (context) => [
-        pw.Text('Customer statement', style: pw.TextStyle(fontSize: 18)),
-        pw.Text('${statement['customer_name'] ?? ''}'),
-        pw.Text('${statement['from']} to ${statement['to']}'),
-        pw.Text('Opening ${statement['opening_balance']}'),
-        pw.SizedBox(height: 8),
-        pw.TableHelper.fromTextArray(
-          headers: const ['Date', 'Kind', 'Number', 'Debit', 'Credit', 'Balance'],
-          data: [
-            for (final line in lines)
-              [
-                '${line['line_date'] ?? ''}',
-                _kindLabel('${line['kind'] ?? ''}'),
-                '${line['document_number'] ?? ''}',
-                '${line['debit'] ?? ''}',
-                '${line['credit'] ?? ''}',
-                '${line['running_balance'] ?? ''}',
-              ],
-          ],
-        ),
-        pw.SizedBox(height: 8),
-        pw.Text('Closing ${statement['closing_balance']}'),
-        pw.Text('Currency: BHD'),
-      ],
-    ),
-  );
-  return document.save();
 }

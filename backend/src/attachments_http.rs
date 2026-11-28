@@ -62,7 +62,7 @@ async fn list_attachments(
 ) -> Result<Json<serde_json::Value>, HttpError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
     let kind = attachments::source_kind(&source_kind)?;
-    require_parent(&state, &scope, kind, source_id, false).await?;
+    require_parent(&state, &scope, account.id, kind, source_id, false).await?;
     let attachments =
         attachments::list_for_document(&state.pool, company_id, kind, source_id).await?;
     Ok(Json(json!({ "attachments": attachments })))
@@ -81,7 +81,7 @@ async fn upload_attachment(
         .map_err(|_| HttpError::Busy)?;
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let kind = attachments::source_kind(&source_kind)?;
-    require_parent(&state, &scope, kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, kind, source_id, true).await?;
     let upload = receive_upload(&state.files, multipart, state.max_attachment_bytes).await?;
     let result = attachments::finish_staged(
         &state.pool,
@@ -115,7 +115,17 @@ async fn download_attachment(
         .map_err(|_| HttpError::Busy)?;
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, false).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, false).await?;
+    if kind == "asset_document" {
+        crate::document_access::require(
+            &state.pool,
+            &scope,
+            account.id,
+            source_id,
+            crate::document_access::DocumentAction::Download,
+        )
+        .await?;
+    }
     let download =
         attachments::download(&state.pool, state.files.as_ref(), company_id, attachment_id).await?;
     let inline = headers
@@ -166,7 +176,7 @@ async fn link_attachment(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, true).await?;
     Ok(Json(
         attachments::link_receipt(
             &state.pool,
@@ -188,7 +198,7 @@ async fn review_attachment(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, true).await?;
     Ok(Json(
         attachments::review(
             &state.pool,
@@ -209,7 +219,7 @@ async fn archive_attachment(
 ) -> Result<Json<attachments::Attachment>, HttpError> {
     let scope = authorize(&state, &account, company_id, "manage_accounting").await?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, true).await?;
     Ok(Json(
         attachments::archive(&state.pool, company_id, account.id, attachment_id).await?,
     ))
@@ -228,7 +238,7 @@ async fn replace_attachment(
         .map_err(|_| HttpError::Busy)?;
     let scope = authorize(&state, &account, company_id, "manage_accounting").await?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, true).await?;
     let upload = receive_upload(&state.files, multipart, state.max_attachment_bytes).await?;
     let result = attachments::finish_staged(
         &state.pool,
@@ -256,7 +266,7 @@ async fn import_attachment(
 ) -> Result<Json<attachments::Attachment>, HttpError> {
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, true).await?;
     Ok(Json(
         attachments::import_stored(
             &state.pool,
@@ -278,7 +288,7 @@ async fn record_payment(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     let (kind, source_id, _) = attachments::anchor(&state.pool, company_id, attachment_id).await?;
-    require_parent(&state, &scope, &kind, source_id, true).await?;
+    require_parent(&state, &scope, account.id, &kind, source_id, true).await?;
     let allocations = body
         .allocations
         .into_iter()
@@ -356,7 +366,7 @@ async fn receive_upload(
                         if total > max_bytes {
                             return Err(HttpError::Validation {
                                 code: "attachment_size",
-                                message: "An attachment must be a PDF, JPEG, or PNG between 1 byte and 20 MB.",
+                                message: "An attachment must be between 1 byte and 20 MB. A program is not stored.",
                             });
                         }
                         stored
@@ -382,7 +392,7 @@ async fn receive_upload(
         if !saw_file {
             return Err(HttpError::Validation {
                 code: "attachment_file",
-                message: "Choose a PDF, JPEG, or PNG to attach.",
+                message: "Choose a file to attach.",
             });
         }
         Ok(())
@@ -398,7 +408,7 @@ async fn receive_upload(
     })?;
     let declared_type = declared_type.ok_or(HttpError::Validation {
         code: "attachment_type",
-        message: "Attachments must be PDF, JPEG, or PNG, and the name, type, and contents must agree.",
+        message: "The file name and the file type do not agree. A program is not stored.",
     })?;
     Ok(ReceivedUpload {
         id,
@@ -423,10 +433,30 @@ async fn text_field(field: axum::extract::multipart::Field<'_>) -> Result<String
 async fn require_parent(
     state: &ApiState,
     scope: &Scope,
+    user_id: Uuid,
     kind: &str,
     source_id: Uuid,
     write: bool,
 ) -> Result<(), HttpError> {
+    if kind == "asset_document" {
+        let action = if write {
+            crate::document_access::DocumentAction::Review
+        } else {
+            crate::document_access::DocumentAction::View
+        };
+        crate::document_access::require(&state.pool, scope, user_id, source_id, action).await?;
+        if write {
+            let material = crate::document_access::load(&state.pool, scope.company_id, source_id)
+                .await?
+                .ok_or(crate::access::AccessError::NotFound)?;
+            let vertical = match crate::document_access::placement(&material) {
+                crate::document_access::Placement::CompanyWide => None,
+                crate::document_access::Placement::Vertical(id) => id,
+            };
+            scope.require_writable(&state.pool, vertical).await?;
+        }
+        return Ok(());
+    }
     let vertical =
         attachments::document_vertical(&state.pool, scope.company_id, kind, source_id).await?;
     scope.require_visible(vertical)?;

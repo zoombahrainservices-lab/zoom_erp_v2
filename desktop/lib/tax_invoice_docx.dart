@@ -22,6 +22,7 @@ class TaxInvoicePrint {
     required this.subtotal,
     required this.vat,
     required this.total,
+    this.bank = InvoiceBank.fallback,
   });
 
   final String number;
@@ -38,6 +39,7 @@ class TaxInvoicePrint {
   final String subtotal;
   final String vat;
   final String total;
+  final InvoiceBank bank;
 
   String get words {
     final sentence = bhdInWords(total);
@@ -168,10 +170,26 @@ String _fillInvoice(String xml, TaxInvoicePrint invoice) {
     'Zoom Group of Companies VAT No: 220012125900002',
     '${invoice.sellerName} VAT No: $zoomSellerVat',
   );
-  return _fillLabeledValue(
+  next = _fillLabeledValue(
     next,
     'Customer VAT No',
     invoice.customerVat.trim().isEmpty ? '-' : invoice.customerVat,
+  );
+  final bank = invoice.bank;
+  next = _replaceToken(next, 'Al Salam Bank Details', bank.heading);
+  next = _replaceToken(next, '0100507417001', bank.accountNumber);
+  next = _replaceToken(next, 'KHALEEJI BANK B.S.C.', bank.bankName);
+  next = _replaceToken(
+    next,
+    'BH37KHCB00100507417001',
+    bank.iban.trim().isEmpty ? '-' : bank.iban,
+  );
+  return _replaceToken(
+    next,
+    'KHCBBHBM',
+    bank.swift.trim().isEmpty
+        ? (bank.holder.trim().isEmpty ? '-' : bank.holder)
+        : bank.swift,
   );
 }
 
@@ -274,15 +292,19 @@ void _placeInvoiceStamp(List<_ZipEntry> entries) {
     headerXml.substring(stamp.$1, stamp.$2),
     'rId4',
     'rId20',
-    '4300000',
-    '-1550000',
+    '5000000',
+    '20000',
+    cx: '1179000',
+    cy: '1117600',
   );
   final signXml = _retargetDrawing(
     headerXml.substring(sign.$1, sign.$2),
     'rId5',
     'rId21',
-    '4550000',
-    '-520000',
+    '4200000',
+    '280000',
+    cx: '620000',
+    cy: '533400',
   );
   final blocks = [stamp, sign]
     ..sort((left, right) => right.$1.compareTo(left.$1));
@@ -291,10 +313,11 @@ void _placeInvoiceStamp(List<_ZipEntry> entries) {
   }
   header.data = Uint8List.fromList(utf8.encode(headerXml));
   var doc = utf8.decode(document.data);
-  final thanks = doc.indexOf('Thank you for using our services.');
-  final paragraphEnd = thanks < 0
+  final words = doc.indexOf('dinars');
+  final anchor = words >= 0 ? words : doc.indexOf('Total:');
+  final paragraphEnd = anchor < 0
       ? doc.lastIndexOf('</w:p>')
-      : doc.indexOf('</w:p>', thanks);
+      : doc.indexOf('</w:p>', anchor);
   if (paragraphEnd < 0) {
     return;
   }
@@ -330,9 +353,11 @@ String _retargetDrawing(
   String fromId,
   String toId,
   String x,
-  String y,
-) {
-  return drawing
+  String y, {
+  String? cx,
+  String? cy,
+}) {
+  var placed = drawing
       .replaceFirst('r:embed="$fromId"', 'r:embed="$toId"')
       .replaceFirst(
         RegExp(
@@ -349,6 +374,11 @@ String _retargetDrawing(
       .replaceFirst(RegExp(r'<wp:wrapSquare[^/]*/>'), '<wp:wrapNone/>')
       .replaceFirst('layoutInCell="1"', 'layoutInCell="0"')
       .replaceFirst('relativeHeight="0"', 'relativeHeight="251658240"');
+  if (cx != null && cy != null) {
+    placed = placed
+        .replaceAll(RegExp(r'cx="\d+" cy="\d+"'), 'cx="$cx" cy="$cy"');
+  }
+  return placed;
 }
 
 class _Wordmark {

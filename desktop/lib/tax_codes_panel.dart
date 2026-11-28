@@ -1,8 +1,22 @@
 import 'package:flutter/material.dart';
 
 import 'ledger_api.dart';
+import 'ledger_page.dart';
 import 'sales_api.dart';
+import 'shell/zoom_nav.dart';
+import 'ui/zoom_control_panel.dart';
+import 'ui/zoom_list_view.dart';
 import 'zoom_design.dart';
+
+String _treatmentLabel(String treatment) {
+  return switch (treatment) {
+    'standard' => 'Standard 10%',
+    'zero_rated' => 'Zero-rated',
+    'exempt' => 'Exempt',
+    'out_of_scope' => 'Out of scope',
+    _ => treatment,
+  };
+}
 
 class TaxCodesPanel extends StatefulWidget {
   const TaxCodesPanel({
@@ -30,10 +44,12 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
   List<Map<String, dynamic>> _codes = const [];
   List<LedgerAccount> _accounts = const [];
   String _treatment = 'out_of_scope';
+  String _search = '';
+  String _treatmentFilter = '';
   String? _outputAccountId;
   String? _inputAccountId;
-  bool _loading = true;
-  bool _busy = false;
+  var _adding = false;
+  var _busy = false;
   String? _error;
 
   @override
@@ -49,28 +65,45 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
     super.dispose();
   }
 
+  List<Map<String, dynamic>> get _shown {
+    final needle = _search.trim().toLowerCase();
+    return [
+      for (final code in _codes)
+        if ((_treatmentFilter.isEmpty ||
+                '${code['treatment']}' == _treatmentFilter) &&
+            (needle.isEmpty ||
+                '${code['code']} ${code['name']} ${_treatmentLabel('${code['treatment']}')}'
+                    .toLowerCase()
+                    .contains(needle)))
+          code,
+    ];
+  }
+
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      _busy = true;
       _error = null;
     });
     try {
       final codes = await widget.sales.taxCodes(widget.token, widget.companyId);
-      final accounts = await widget.ledger.accounts(widget.token, widget.companyId);
+      final accounts = await widget.ledger.accounts(
+        widget.token,
+        widget.companyId,
+      );
       if (!mounted) {
         return;
       }
       setState(() {
         _codes = codes;
         _accounts = accounts.where((account) => account.active).toList();
-        _loading = false;
+        _busy = false;
       });
     } on LedgerException catch (error) {
       if (!mounted) {
         return;
       }
       setState(() {
-        _loading = false;
+        _busy = false;
         _error = error.message;
       });
     }
@@ -92,10 +125,16 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
       });
       _code.clear();
       _name.clear();
-      await _load();
-      if (mounted) {
-        setState(() => _busy = false);
+      if (!mounted) {
+        return;
       }
+      setState(() {
+        _adding = false;
+        _treatment = 'out_of_scope';
+        _outputAccountId = null;
+        _inputAccountId = null;
+      });
+      await _load();
     } on LedgerException catch (error) {
       if (!mounted) {
         return;
@@ -109,58 +148,169 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const LinearProgressIndicator();
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final shown = _shown;
+    return LedgerPage(
+      title: 'VAT codes',
+      embedded: true,
       children: [
-        Text('Tax codes', style: ZoomType.pageTitle),
-        const SizedBox(height: ZoomSpace.field),
-        const Text('Every invoice line needs a tax code. Blank is not allowed.'),
-        if (_error != null) ...[
-          const SizedBox(height: ZoomSpace.field),
-          Text(_error!),
-        ],
-        const SizedBox(height: ZoomSpace.field),
-        for (final code in _codes)
-          Text('${code['code']}  ${code['name']}  ${code['treatment']}  ${code['rate']}'),
-        if (widget.canManage) ...[
-          const SizedBox(height: ZoomSpace.section),
-          TextField(
-            controller: _code,
-            decoration: const InputDecoration(labelText: 'Tax code'),
-          ),
-          TextField(
-            controller: _name,
-            decoration: const InputDecoration(labelText: 'Tax name'),
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: _treatment,
-            decoration: const InputDecoration(labelText: 'Treatment'),
-            items: const [
-              DropdownMenuItem(value: 'standard', child: Text('Standard 10%')),
-              DropdownMenuItem(value: 'zero_rated', child: Text('Zero-rated')),
-              DropdownMenuItem(value: 'exempt', child: Text('Exempt')),
-              DropdownMenuItem(value: 'out_of_scope', child: Text('Out of scope')),
+        ZoomControlPanel(
+          crumbs: ZoomNav.maybeOf(context)?.crumbs() ?? const [],
+          primaryLabel: widget.canManage && !_adding ? 'Add tax code' : null,
+          primaryKey: const Key('tax-add'),
+          onPrimary: _busy ? null : () => setState(() => _adding = true),
+          onRefresh: _busy ? null : _load,
+          refreshing: _busy,
+          search: ZoomSearchBar(
+            key: const Key('tax-search'),
+            text: _search,
+            hint: 'Search code or name...',
+            onSearch: (text) => setState(() => _search = text),
+            facets: [
+              if (_treatmentFilter.isNotEmpty)
+                ZoomFacet(
+                  label: 'Treatment',
+                  value: _treatmentLabel(_treatmentFilter),
+                  onRemove: () => setState(() => _treatmentFilter = ''),
+                ),
             ],
-            onChanged: (value) => setState(() => _treatment = value ?? 'out_of_scope'),
-          ),
-          if (_treatment == 'standard') ...[
-            _account('Output VAT account', 'liability', _outputAccountId, (value) {
-              _outputAccountId = value;
-            }),
-            _account('Input VAT account', 'asset', _inputAccountId, (value) {
-              _inputAccountId = value;
-            }),
-          ],
-          const SizedBox(height: ZoomSpace.field),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton(
-              onPressed: _busy ? null : _save,
-              child: const Text('Save tax code'),
+            filters: [
+              for (final treatment in const [
+                'standard',
+                'zero_rated',
+                'exempt',
+                'out_of_scope',
+              ])
+                ZoomMenuOption(
+                  id: treatment,
+                  label: _treatmentLabel(treatment),
+                  selected: _treatmentFilter == treatment,
+                  group: 'treatment',
+                ),
+            ],
+            onFilter: (id) => setState(
+              () => _treatmentFilter = _treatmentFilter == id ? '' : id,
             ),
+          ),
+        ),
+        const SizedBox(height: ZoomSpace.chip),
+        const Text(
+          'Every invoice line needs a tax code. Blank is not allowed.',
+          style: ZoomType.muted,
+        ),
+        LedgerErrorText(_error),
+        const SizedBox(height: ZoomSpace.button),
+        ZoomListView<Map<String, dynamic>>(
+          key: const Key('tax-list'),
+          columns: [
+            ZoomColumn(
+              id: 'code',
+              label: 'Code',
+              text: (code) => '${code['code'] ?? ''}',
+              width: 110,
+            ),
+            ZoomColumn(
+              id: 'name',
+              label: 'Name',
+              text: (code) => '${code['name'] ?? ''}',
+              width: 220,
+              flex: 3,
+            ),
+            ZoomColumn(
+              id: 'treatment',
+              label: 'Treatment',
+              text: (code) => _treatmentLabel('${code['treatment'] ?? ''}'),
+              build: (code) => ZoomStatusTag(
+                _treatmentLabel('${code['treatment'] ?? ''}'),
+                tone: code['treatment'] == 'standard'
+                    ? ZoomTone.info
+                    : ZoomTone.neutral,
+              ),
+              width: 150,
+            ),
+            ZoomColumn(
+              id: 'rate',
+              label: 'Rate',
+              text: (code) => '${code['rate'] ?? ''}',
+              numeric: true,
+              width: 90,
+            ),
+          ],
+          rows: shown,
+          rowKey: (code) => '${code['id'] ?? code['code']}',
+          loading: _busy && _codes.isEmpty,
+          empty: _codes.isEmpty ? 'No tax codes yet.' : 'No tax codes match.',
+        ),
+        if (widget.canManage && _adding) ...[
+          const SizedBox(height: ZoomSpace.section),
+          ZoomFormCard(
+            title: 'New tax code',
+            note: 'Standard is 10 percent and needs the output VAT account. The other treatments are zero and have no VAT account.',
+            children: [
+              TextField(
+                key: const Key('tax-code'),
+                controller: _code,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Tax code'),
+              ),
+              TextField(
+                key: const Key('tax-name'),
+                controller: _name,
+                enabled: !_busy,
+                decoration: const InputDecoration(labelText: 'Tax name'),
+              ),
+              DropdownButtonFormField<String>(
+                key: ValueKey('tax-treatment-$_treatment'),
+                initialValue: _treatment,
+                decoration: const InputDecoration(labelText: 'Treatment'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'standard',
+                    child: Text('Standard 10%'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'zero_rated',
+                    child: Text('Zero-rated'),
+                  ),
+                  DropdownMenuItem(value: 'exempt', child: Text('Exempt')),
+                  DropdownMenuItem(
+                    value: 'out_of_scope',
+                    child: Text('Out of scope'),
+                  ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) =>
+                          setState(() => _treatment = value ?? 'out_of_scope'),
+              ),
+              if (_treatment == 'standard') ...[
+                _account('Output VAT account', 'liability', _outputAccountId, (
+                  value,
+                ) {
+                  _outputAccountId = value;
+                }),
+                _account('Input VAT account', 'asset', _inputAccountId, (
+                  value,
+                ) {
+                  _inputAccountId = value;
+                }),
+              ],
+              ZoomButtonRow(
+                expand: true,
+                children: [
+                  ZoomQuietButton(
+                    label: 'Close',
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() => _adding = false),
+                  ),
+                  ZoomPrimaryButton(
+                    key: const Key('tax-save'),
+                    label: 'Save tax code',
+                    onPressed: _busy ? null : _save,
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ],
@@ -173,13 +323,17 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
     String? value,
     void Function(String? value) assign,
   ) {
-    final accounts = _accounts.where((account) => account.accountType == type).toList();
+    final accounts = _accounts
+        .where((account) => account.accountType == type)
+        .toList();
     if (accounts.isEmpty) {
-      return Text('No $label yet. Add one in Accounts.');
+      return Text('No $label yet. Add one in Accounts.', style: ZoomType.muted);
     }
     return DropdownButtonFormField<String>(
       key: ValueKey('$label-$value'),
-      initialValue: accounts.any((account) => account.id == value) ? value : null,
+      initialValue: accounts.any((account) => account.id == value)
+          ? value
+          : null,
       isExpanded: true,
       decoration: InputDecoration(labelText: label),
       items: [
@@ -189,7 +343,7 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
             child: Text('${account.code} ${account.name}'),
           ),
       ],
-      onChanged: (selected) => setState(() => assign(selected)),
+      onChanged: _busy ? null : (selected) => setState(() => assign(selected)),
     );
   }
 }

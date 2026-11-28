@@ -113,6 +113,7 @@ pub struct Difference {
 pub struct PartyBalance {
     pub organization_id: Uuid,
     pub name: String,
+    pub party_id: String,
     pub open_documents: String,
     pub available_credits: String,
     pub unapplied_payments: String,
@@ -563,6 +564,7 @@ pub async fn reconcile(
         .map(|(organization_id, totals)| PartyBalance {
             organization_id,
             name: totals.name,
+            party_id: String::new(),
             open_documents: format_bhd(totals.open_documents),
             available_credits: format_bhd(totals.available_credits),
             unapplied_payments: format_bhd(totals.unapplied_payments),
@@ -570,6 +572,29 @@ pub async fn reconcile(
             ledger_balance: format_bhd(totals.ledger_balance),
         })
         .collect::<Vec<_>>();
+    if !parties.is_empty() {
+        let ids: Vec<Uuid> = parties.iter().map(|party| party.organization_id).collect();
+        let references = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT DISTINCT ON (organization_id) organization_id, reference_text
+             FROM party_references
+             WHERE company_id = $1 AND organization_id = ANY($2)
+             ORDER BY organization_id, canonical DESC, group_context DESC, created_at, id",
+        )
+        .bind(company_id)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await
+        .map_err(ledger::database)?;
+        let mut by_party = BTreeMap::new();
+        for (organization_id, reference) in references {
+            by_party.insert(organization_id, reference);
+        }
+        for party in &mut parties {
+            if let Some(reference) = by_party.remove(&party.organization_id) {
+                party.party_id = reference;
+            }
+        }
+    }
     parties.sort_by(|left, right| {
         left.name
             .cmp(&right.name)
@@ -607,6 +632,285 @@ pub async fn reconcile(
         basis: BASIS,
         scope: None,
     })
+}
+
+pub const BALANCE_BASIS: &str = "Posted documents on or before the as-of date. Customer receivable is open invoices, additional charges, and receivable openings. Supplier payable is open bills, additional charges, and payable openings. An advance is an unapplied receipt or payment. Available posted credit is an unapplied credit note. Receivables are not offset against payables. This is not a credit limit.";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PartyBalanceSummary {
+    pub organization_id: Uuid,
+    pub customer_receivable: String,
+    pub customer_advances: String,
+    pub customer_credits: String,
+    pub supplier_payable: String,
+    pub supplier_advances: String,
+    pub supplier_credits: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BalancePage {
+    pub as_of: String,
+    pub basis: &'static str,
+    pub scope: ReportScope,
+    pub balances: Vec<PartyBalanceSummary>,
+}
+
+const RECEIVABLE_SUMMARY: &str = "
+SELECT organization_id,
+       COALESCE(SUM(open_amount) FILTER (WHERE kind IN ('invoice', 'charge', 'opening')), 0)::text,
+       COALESCE(SUM(open_amount) FILTER (WHERE kind = 'credit'), 0)::text,
+       COALESCE(SUM(open_amount) FILTER (WHERE kind = 'receipt'), 0)::text
+FROM (
+    SELECT 'invoice'::text AS kind, i.organization_id, i.vertical_id, i.invoice_date AS doc_date,
+           NULL::date AS reversal_date, invoice_open_as_of(i.id, $2::date) AS open_amount
+    FROM sales_invoices i
+    WHERE i.company_id = $1 AND i.journal_id IS NOT NULL AND i.organization_id = ANY($3::uuid[])
+    UNION ALL
+    SELECT 'receipt', r.organization_id, r.vertical_id, r.receipt_date, r.reversal_date,
+           r.amount
+           - COALESCE((SELECT SUM(a.amount) FROM receipt_allocations a
+                       WHERE a.receipt_id = r.id AND a.allocation_date <= $2::date
+                         AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+           - COALESCE((SELECT SUM(a.amount) FROM customer_refund_applications a
+                       JOIN customer_refunds f ON f.id = a.refund_id
+                       WHERE a.receipt_id = r.id AND f.refund_date <= $2::date
+                         AND (f.reversal_date IS NULL OR f.reversal_date > $2::date)
+                         AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+    FROM customer_receipts r
+    WHERE r.company_id = $1 AND r.journal_id IS NOT NULL AND r.organization_id = ANY($3::uuid[])
+    UNION ALL
+    SELECT CASE WHEN c.kind = 'credit' THEN 'credit' ELSE 'charge' END, c.organization_id, c.vertical_id,
+           c.correction_date, c.reversal_date,
+           CASE WHEN c.kind = 'credit' THEN
+               c.total
+               - COALESCE((SELECT SUM(a.amount) FROM customer_credit_allocations a
+                           WHERE a.correction_id = c.id AND a.allocation_date <= $2::date
+                             AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+               - COALESCE((SELECT SUM(a.amount) FROM customer_refund_applications a
+                           JOIN customer_refunds f ON f.id = a.refund_id
+                           WHERE a.correction_id = c.id AND f.refund_date <= $2::date
+                             AND (f.reversal_date IS NULL OR f.reversal_date > $2::date)
+                             AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+           ELSE
+               c.total
+               - COALESCE((SELECT SUM(a.amount) FROM receipt_allocations a
+                           WHERE a.correction_id = c.id AND a.allocation_date <= $2::date
+                             AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+           END
+    FROM customer_corrections c
+    WHERE c.company_id = $1 AND c.journal_id IS NOT NULL AND c.organization_id = ANY($3::uuid[])
+    UNION ALL
+    SELECT 'opening', p.organization_id, p.vertical_id, p.document_date, p.reversal_date,
+           p.amount
+           - COALESCE((SELECT SUM(a.amount) FROM receipt_allocations a
+                       WHERE a.opening_id = p.id AND a.allocation_date <= $2::date
+                         AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+    FROM party_openings p
+    WHERE p.company_id = $1 AND p.kind = 'receivable' AND p.journal_id IS NOT NULL
+      AND p.organization_id = ANY($3::uuid[])
+) docs
+WHERE doc_date <= $2::date
+  AND (reversal_date IS NULL OR reversal_date > $2::date)
+  AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))
+GROUP BY organization_id";
+
+const PAYABLE_SUMMARY: &str = "
+SELECT organization_id,
+       COALESCE(SUM(open_amount) FILTER (WHERE kind IN ('bill', 'charge', 'opening')), 0)::text,
+       COALESCE(SUM(open_amount) FILTER (WHERE kind = 'credit'), 0)::text,
+       COALESCE(SUM(open_amount) FILTER (WHERE kind = 'payment'), 0)::text
+FROM (
+    SELECT 'bill'::text AS kind, b.organization_id, b.vertical_id, b.bill_date AS doc_date,
+           NULL::date AS reversal_date, bill_open_as_of(b.id, $2::date) AS open_amount
+    FROM supplier_bills b
+    WHERE b.company_id = $1 AND b.journal_id IS NOT NULL AND b.organization_id = ANY($3::uuid[])
+    UNION ALL
+    SELECT 'payment', p.organization_id, p.vertical_id, p.payment_date, p.reversal_date,
+           p.amount
+           - COALESCE((SELECT SUM(a.amount) FROM supplier_payment_allocations a
+                       WHERE a.payment_id = p.id AND a.allocation_date <= $2::date
+                         AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+           - COALESCE((SELECT SUM(a.amount) FROM supplier_refund_applications a
+                       JOIN supplier_refunds f ON f.id = a.refund_id
+                       WHERE a.payment_id = p.id AND f.refund_date <= $2::date
+                         AND (f.reversal_date IS NULL OR f.reversal_date > $2::date)
+                         AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+    FROM supplier_payments p
+    WHERE p.company_id = $1 AND p.liability_role = 'accounts_payable' AND p.journal_id IS NOT NULL
+      AND p.organization_id = ANY($3::uuid[])
+    UNION ALL
+    SELECT CASE WHEN c.kind = 'credit' THEN 'credit' ELSE 'charge' END, c.organization_id, c.vertical_id,
+           c.correction_date, c.reversal_date,
+           CASE WHEN c.kind = 'credit' THEN
+               c.total
+               - COALESCE((SELECT SUM(a.amount) FROM supplier_credit_allocations a
+                           WHERE a.correction_id = c.id AND a.allocation_date <= $2::date
+                             AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+               - COALESCE((SELECT SUM(a.amount) FROM supplier_refund_applications a
+                           JOIN supplier_refunds f ON f.id = a.refund_id
+                           WHERE a.correction_id = c.id AND f.refund_date <= $2::date
+                             AND (f.reversal_date IS NULL OR f.reversal_date > $2::date)
+                             AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+           ELSE
+               c.total
+               - COALESCE((SELECT SUM(a.amount) FROM supplier_payment_allocations a
+                           WHERE a.correction_id = c.id AND a.allocation_date <= $2::date
+                             AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+           END
+    FROM supplier_corrections c
+    WHERE c.company_id = $1 AND c.journal_id IS NOT NULL AND c.organization_id = ANY($3::uuid[])
+    UNION ALL
+    SELECT 'opening', p.organization_id, p.vertical_id, p.document_date, p.reversal_date,
+           p.amount
+           - COALESCE((SELECT SUM(a.amount) FROM supplier_payment_allocations a
+                       WHERE a.opening_id = p.id AND a.allocation_date <= $2::date
+                         AND (a.release_date IS NULL OR a.release_date > $2::date)), 0)
+    FROM party_openings p
+    WHERE p.company_id = $1 AND p.kind = 'payable' AND p.journal_id IS NOT NULL
+      AND p.organization_id = ANY($3::uuid[])
+) docs
+WHERE doc_date <= $2::date
+  AND (reversal_date IS NULL OR reversal_date > $2::date)
+  AND ($4::uuid[] IS NULL OR vertical_id = ANY($4::uuid[]) OR ($5::boolean AND vertical_id IS NULL))
+GROUP BY organization_id";
+
+#[derive(Default)]
+struct PartySides {
+    customer_open: Decimal,
+    customer_credits: Decimal,
+    customer_advances: Decimal,
+    supplier_open: Decimal,
+    supplier_credits: Decimal,
+    supplier_advances: Decimal,
+}
+
+pub async fn balance_summaries(
+    pool: &PgPool,
+    company_id: Uuid,
+    as_of: &str,
+    organization_ids: &[Uuid],
+    filter: &RowFilter,
+    scope: ReportScope,
+) -> Result<BalancePage, LedgerError> {
+    let as_of = ledger::parse_date(as_of)?;
+    let mut ids = Vec::new();
+    for id in organization_ids {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    if ids.len() > 100 {
+        return Err(LedgerError::Validation(
+            "party_page",
+            "Ask for balances for at most 100 parties at a time.",
+        ));
+    }
+    if !ids.is_empty() {
+        let found = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*)::bigint FROM organizations WHERE company_id = $1 AND id = ANY($2::uuid[])",
+        )
+        .bind(company_id)
+        .bind(&ids)
+        .fetch_one(pool)
+        .await
+        .map_err(ledger::database)?;
+        if found != ids.len() as i64 {
+            return Err(LedgerError::NotFound);
+        }
+    }
+    let mut rows: BTreeMap<Uuid, PartySides> = BTreeMap::new();
+    for id in &ids {
+        rows.insert(*id, PartySides::default());
+    }
+    load_side(
+        pool,
+        company_id,
+        &as_of,
+        &ids,
+        filter,
+        SummaryQuery {
+            sql: RECEIVABLE_SUMMARY,
+            customer: true,
+        },
+        &mut rows,
+    )
+    .await?;
+    load_side(
+        pool,
+        company_id,
+        &as_of,
+        &ids,
+        filter,
+        SummaryQuery {
+            sql: PAYABLE_SUMMARY,
+            customer: false,
+        },
+        &mut rows,
+    )
+    .await?;
+    Ok(BalancePage {
+        as_of,
+        basis: BALANCE_BASIS,
+        scope,
+        balances: ids
+            .into_iter()
+            .map(|id| {
+                let totals = rows.remove(&id).unwrap_or_default();
+                PartyBalanceSummary {
+                    organization_id: id,
+                    customer_receivable: format_bhd(totals.customer_open),
+                    customer_advances: format_bhd(totals.customer_advances),
+                    customer_credits: format_bhd(totals.customer_credits),
+                    supplier_payable: format_bhd(totals.supplier_open),
+                    supplier_advances: format_bhd(totals.supplier_advances),
+                    supplier_credits: format_bhd(totals.supplier_credits),
+                }
+            })
+            .collect(),
+    })
+}
+
+struct SummaryQuery {
+    sql: &'static str,
+    customer: bool,
+}
+
+async fn load_side(
+    pool: &PgPool,
+    company_id: Uuid,
+    as_of: &str,
+    ids: &[Uuid],
+    filter: &RowFilter,
+    query: SummaryQuery,
+    rows: &mut BTreeMap<Uuid, PartySides>,
+) -> Result<(), LedgerError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let loaded = sqlx::query_as::<_, (Uuid, String, String, String)>(query.sql)
+        .bind(company_id)
+        .bind(as_of)
+        .bind(ids)
+        .bind(filter.ids.clone())
+        .bind(filter.unassigned)
+        .fetch_all(pool)
+        .await
+        .map_err(ledger::database)?;
+    for (id, open, credits, advances) in loaded {
+        let Some(party) = rows.get_mut(&id) else {
+            continue;
+        };
+        if query.customer {
+            party.customer_open = amount(&open)?;
+            party.customer_credits = amount(&credits)?;
+            party.customer_advances = amount(&advances)?;
+        } else {
+            party.supplier_open = amount(&open)?;
+            party.supplier_credits = amount(&credits)?;
+            party.supplier_advances = amount(&advances)?;
+        }
+    }
+    Ok(())
 }
 
 fn amount(value: &str) -> Result<Decimal, LedgerError> {

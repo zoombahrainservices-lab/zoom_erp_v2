@@ -54,6 +54,7 @@ Uint8List buildPartyStatementXlsx({
   required String companyName,
   required String partyLabel,
   required String partyName,
+  String partyId = '',
   required String from,
   required String to,
   required String opening,
@@ -84,6 +85,7 @@ Uint8List buildPartyStatementXlsx({
       title: title,
       details: [
         companyName,
+        if (partyId.trim().isNotEmpty) 'Party ID  ${partyId.trim()}',
         '$partyLabel  $partyName',
         '$from  to  $to',
         'Amounts in BHD',
@@ -111,6 +113,7 @@ Uint8List buildPartyStatementXlsx({
         title: '$title aging',
         details: [
           companyName,
+          if (partyId.trim().isNotEmpty) 'Party ID  ${partyId.trim()}',
           '$partyLabel  $partyName',
           'As of ${aging['as_of'] ?? ''}',
           'Amounts in BHD',

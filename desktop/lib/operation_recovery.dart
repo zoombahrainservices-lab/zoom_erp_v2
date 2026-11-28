@@ -109,9 +109,8 @@ String newOperationKey() {
 
 /// Local identifiers only. Tokens and request bodies are not stored.
 class OperationStore {
-  OperationStore({OperationStorage? storage, RecoveryScope? scope})
-    : _storage = storage ?? createOperationStorage(),
-      _scope = scope;
+  OperationStore({OperationStorage? storage, this._scope})
+    : _storage = storage ?? createOperationStorage();
 
   final OperationStorage _storage;
   RecoveryScope? _scope;
