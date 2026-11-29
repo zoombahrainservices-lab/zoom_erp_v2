@@ -667,21 +667,16 @@ async fn download_original(
 ) -> Result<axum::response::Response, ImportError> {
     let scope = authorize(&state, &account, company_id, "import_records").await?;
     imports::guard_mixed_original(&state.pool, account.id, company_id, session_id).await?;
-    crate::document_access::authorize_import_original(
-        &state.pool,
-        &scope,
-        account.id,
-        session_id,
-    )
-    .await
-    .map_err(|error| {
-        let status = match error {
-            crate::access::AccessError::NotFound => 404,
-            crate::access::AccessError::Unavailable => 503,
-            _ => 403,
-        };
-        ImportError::new(status, error.code(), error.message())
-    })?;
+    crate::document_access::authorize_import_original(&state.pool, &scope, account.id, session_id)
+        .await
+        .map_err(|error| {
+            let status = match error {
+                crate::access::AccessError::NotFound => 404,
+                crate::access::AccessError::Unavailable => 503,
+                _ => 403,
+            };
+            ImportError::new(status, error.code(), error.message())
+        })?;
     let (name, bytes) =
         imports::original_file(&state.pool, state.files.as_ref(), company_id, session_id).await?;
     let safe = name

@@ -615,7 +615,15 @@ async fn my_activities(
     .await?;
     let mut activities = Vec::new();
     for row in rows {
-        match locate(&state.pool, &scope, &row.record_kind, row.record_id, account.id).await {
+        match locate(
+            &state.pool,
+            &scope,
+            &row.record_kind,
+            row.record_id,
+            account.id,
+        )
+        .await
+        {
             Ok(record) => activities.push(row.json(Some(&record.label))),
             Err(ApiError::NotFound) => {}
             Err(error) => return Err(error),

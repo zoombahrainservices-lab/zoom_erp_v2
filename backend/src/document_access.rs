@@ -61,10 +61,21 @@ pub fn file_class(kind: &str) -> FileClass {
     match kind.trim() {
         "" | "unknown" => FileClass::Unknown,
         "wps_evidence" | "wps_submission" => FileClass::Salary,
-        "cpr" | "passport" | "residence_permit" | "visa" | "lmra_work_permit"
-        | "staff_contract" | "contract_amendment" | "sio_registration" | "cv"
-        | "qualification" | "professional_licence" | "staff_insurance"
-        | "eligibility_certificate" | "leave_document" | "termination_document"
+        "cpr"
+        | "passport"
+        | "residence_permit"
+        | "visa"
+        | "lmra_work_permit"
+        | "staff_contract"
+        | "contract_amendment"
+        | "sio_registration"
+        | "cv"
+        | "qualification"
+        | "professional_licence"
+        | "staff_insurance"
+        | "eligibility_certificate"
+        | "leave_document"
+        | "termination_document"
         | "staff_other" => FileClass::Personal,
         _ => FileClass::Ordinary,
     }
@@ -307,8 +318,8 @@ pub async fn require_reading(
         };
     }
     let class = resolved_class(corrected_kind, detected_kind);
-    let old_gate = allows(&scope.role, "download_documents")
-        || allows(&scope.role, "view_personal_documents");
+    let old_gate =
+        allows(&scope.role, "download_documents") || allows(&scope.role, "view_personal_documents");
     match class {
         FileClass::Unknown | FileClass::Ordinary => {
             if old_gate {
@@ -481,7 +492,11 @@ mod tests {
         assert!(!can_see(&north_accountant, Uuid::from_u128(6), &personal));
         assert!(!can_see(&viewer, Uuid::from_u128(7), &personal));
         assert!(can_see(&north_accountant, Uuid::from_u128(6), &vehicle));
-        assert!(!can_see(&north_accountant, Uuid::from_u128(6), &company_doc));
+        assert!(!can_see(
+            &north_accountant,
+            Uuid::from_u128(6),
+            &company_doc
+        ));
         assert!(can_see(&admin, Uuid::from_u128(5), &company_doc));
         assert!(!allows_action(
             &north_accountant,

@@ -73,10 +73,20 @@ async fn health(State(state): State<ApiState>) -> Json<serde_json::Value> {
     if state.demonstration {
         Json(serde_json::json!({
             "status": "ok",
-            "environment": "demonstration"
+            "environment": "demonstration",
+            "features": {
+                "logistics_shipment": true,
+                "recurring_project": true
+            }
         }))
     } else {
-        Json(serde_json::json!({ "status": "ok" }))
+        Json(serde_json::json!({
+            "status": "ok",
+            "features": {
+                "logistics_shipment": true,
+                "recurring_project": true
+            }
+        }))
     }
 }
 
@@ -342,6 +352,8 @@ struct CompanyBody {
 #[derive(Serialize)]
 struct CompanyFeatures {
     invoice_list_pilot: bool,
+    logistics_shipment: bool,
+    recurring_project: bool,
 }
 
 impl CompanyBody {
@@ -356,6 +368,8 @@ impl CompanyBody {
             business_group_name: company.business_group_name,
             features: CompanyFeatures {
                 invoice_list_pilot: state.invoice_list_pilot,
+                logistics_shipment: true,
+                recurring_project: true,
             },
         }
     }

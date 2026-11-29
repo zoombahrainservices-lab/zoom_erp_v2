@@ -7,7 +7,8 @@
 //! expenses, profit, capital, cash, and outstanding balances from this query.
 //! A line is counted once for each project that holds a share. Rounding
 //! remainders are not pushed into any project, so a portfolio total is the
-//! sum of its project rows.
+//! sum of its project rows. Posted cost is the cost in the journals. Budget
+//! stays on its own figure and is not substituted when nothing has been posted.
 
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -45,6 +46,7 @@ pub(crate) struct ProjectRow {
     pub end_date: Option<String>,
     pub created_on: Option<String>,
     pub customer_name: String,
+    pub budget_cost: Option<String>,
     pub income: String,
     pub cost: String,
     pub capital: String,
@@ -84,6 +86,7 @@ struct FigureSql {
     end_date: Option<String>,
     created_on: Option<String>,
     customer_name: Option<String>,
+    budget_cost: Option<String>,
     income: Option<String>,
     cost: Option<String>,
     capital: Option<String>,
@@ -172,6 +175,7 @@ pub(crate) async fn load_figures(
                 end_date: row.end_date,
                 created_on: row.created_on,
                 customer_name: row.customer_name.unwrap_or_default(),
+                budget_cost: row.budget_cost.clone(),
                 income: shown(row.income.as_deref().unwrap_or("0")),
                 cost: shown(row.cost.as_deref().unwrap_or("0")),
                 capital: shown(row.capital.as_deref().unwrap_or("0")),
@@ -189,13 +193,7 @@ pub(crate) async fn load_figures(
 }
 
 pub(crate) fn stage_label(stage: &str) -> &'static str {
-    match stage {
-        "planned" => "Planned",
-        "in_progress" => "In progress",
-        "done" => "Completed",
-        "cancelled" => "Cancelled",
-        _ => "Recorded",
-    }
+    crate::jobs::project_stage_label(stage)
 }
 
 /// The summary object shared by a project row and the two project reports.
@@ -256,7 +254,12 @@ pub(crate) fn totals_json(totals: &FigureTotals, from: Option<&str>, to: &str) -
     summary
 }
 
-pub(crate) fn row_json(row: &ProjectRow, from: Option<&str>, to: &str, opening_as_of: &str) -> Value {
+pub(crate) fn row_json(
+    row: &ProjectRow,
+    from: Option<&str>,
+    to: &str,
+    opening_as_of: &str,
+) -> Value {
     let mut body = financial_summary(
         &row.income,
         &row.cost,
@@ -281,6 +284,7 @@ pub(crate) fn row_json(row: &ProjectRow, from: Option<&str>, to: &str, opening_a
         object.insert("end_date".to_owned(), json!(row.end_date));
         object.insert("created_on".to_owned(), json!(row.created_on));
         object.insert("customer_name".to_owned(), json!(row.customer_name));
+        object.insert("budget_cost".to_owned(), json!(row.budget_cost));
         object.insert("allocation_flag".to_owned(), json!(row.allocation_flag));
     }
     body
@@ -564,7 +568,8 @@ eligible AS (
     SELECT jb.id, jb.code, jb.name, jb.stage, jb.start_date, jb.end_date,
            (jb.created_at AT TIME ZONE COALESCE(
                (SELECT business_timezone FROM reference_settings LIMIT 1), 'UTC'))::date::text AS created_on,
-           COALESCE(o.name, '') AS customer_name
+           COALESCE(o.name, '') AS customer_name,
+           jb.budget_cost
     FROM jobs jb
     LEFT JOIN organizations o ON o.id = jb.organization_id
     WHERE jb.company_id = $1
@@ -573,7 +578,7 @@ eligible AS (
       AND ($10::text IS NULL OR jb.code ILIKE $10 OR jb.name ILIKE $10 OR o.name ILIKE $10)
       AND (
             $11::text IS NULL
-            OR ($11 = 'active' AND jb.stage IN ('planned', 'in_progress'))
+            OR ($11 = 'active' AND jb.stage IN ('pending', 'planned', 'in_progress'))
             OR ($11 <> 'active' AND jb.stage = $11)
       )
       AND ($12::uuid IS NULL OR jb.responsible_user_id = $12)
@@ -589,7 +594,8 @@ measured AS (
            COALESCE(o.payables, 0) AS payables,
            COALESCE(o.receivables_at_start, 0) AS receivables_at_start,
            COALESCE(o.payables_at_start, 0) AS payables_at_start,
-           COALESCE(f.allocation_flag, false) AS allocation_flag
+           COALESCE(f.allocation_flag, false) AS allocation_flag,
+           e.budget_cost
     FROM eligible e
     LEFT JOIN amounts a ON a.job_id = e.id
     LEFT JOIN cash_by_job c ON c.job_id = e.id
@@ -615,6 +621,7 @@ page AS (
 )
 SELECT p.id AS job_id, p.code, p.name, p.stage,
        p.start_date::text AS start_date, p.end_date::text AS end_date, p.created_on, p.customer_name,
+       CASE WHEN p.budget_cost IS NULL THEN NULL ELSE round(p.budget_cost, 3)::text END AS budget_cost,
        p.income::text AS income, p.cost::text AS cost, p.capital::text AS capital,
        p.received::text AS received, p.paid::text AS paid,
        p.receivables::text AS receivables, p.payables::text AS payables,
@@ -659,10 +666,30 @@ mod tests {
         assert_eq!(summary["operating_profit"], "2000.000");
         assert_eq!(summary["margin"], "66.67");
         let empty = financial_summary(
-            "0", "0", "0", "0", "0", "0", "0", "0", "0", None, "2026-03-31", "",
+            "0",
+            "0",
+            "0",
+            "0",
+            "0",
+            "0",
+            "0",
+            "0",
+            "0",
+            None,
+            "2026-03-31",
+            "",
         );
         assert_eq!(empty["margin"], "—");
         assert_eq!(empty["operating_profit"], "0.000");
         assert!(empty["start_balances_as_of"].is_null());
+    }
+
+    #[test]
+    fn every_project_status_has_the_shared_label() {
+        assert_eq!(stage_label("pending"), "Pending");
+        assert_eq!(stage_label("planned"), "Planned");
+        assert_eq!(stage_label("in_progress"), "In progress");
+        assert_eq!(stage_label("done"), "Completed");
+        assert_eq!(stage_label("cancelled"), "Cancelled");
     }
 }

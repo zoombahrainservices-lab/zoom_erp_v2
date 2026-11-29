@@ -72,6 +72,8 @@ class CompanyAccess {
     this.verticalCount = 0,
     this.businessGroupName,
     this.invoiceListPilot = false,
+    this.logisticsShipment = false,
+    this.recurringProject = false,
   });
 
   final String id;
@@ -83,6 +85,11 @@ class CompanyAccess {
 
   /// The server's switch for the lighter Sales invoice list.
   final bool invoiceListPilot;
+
+  /// Logistics shipments and recurring projects are offered only when this
+  /// server says it can save them.
+  final bool logisticsShipment;
+  final bool recurringProject;
 
   String get accessLabel {
     if (allVerticals) {
@@ -485,6 +492,11 @@ class AuthApi {
     return decoded;
   }
 
+  bool _feature(Map<String, dynamic> json, String name) {
+    final features = json['features'];
+    return features is Map && features[name] == true;
+  }
+
   CompanyAccess _company(Map<String, dynamic> json) {
     final id = json['id'];
     final name = json['name'];
@@ -506,6 +518,8 @@ class AuthApi {
         {'invoice_list_pilot': true} => true,
         _ => false,
       },
+      logisticsShipment: _feature(json, 'logistics_shipment'),
+      recurringProject: _feature(json, 'recurring_project'),
     );
   }
 

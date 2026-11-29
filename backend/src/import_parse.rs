@@ -1290,27 +1290,27 @@ fn parse_pdf(bytes: &[u8], pages: &[usize]) -> Result<ParsedFile, ParseFailure> 
         .any(|(_, text, _)| !text.trim().is_empty() && text_is_readable(text));
     if readable {
         if let Some(mut sheet) = structured_documents(&reads) {
-        let reading = if reads.iter().any(|page| page.2)
-            && reads.iter().any(|page| !page.2 && !page.1.is_empty())
-        {
-            "pdf_text+ocr"
-        } else if reads.iter().any(|page| page.2) {
-            "ocr"
-        } else {
-            "pdf_text"
-        };
-        sheet.notes.push(format!("reading:{reading}"));
-        sheet.notes.push(format!("ocr_pages:{ocr_pages}"));
-        warnings.push(format!("reading:{reading}"));
-        warnings.push(format!("ocr_pages:{ocr_pages}"));
-        return Ok(ParsedFile {
-            format: "pdf".to_owned(),
-            sheets: vec![sheet],
-            warnings,
-            attachment_only: false,
-            attachment_reason: String::new(),
-        });
-    }
+            let reading = if reads.iter().any(|page| page.2)
+                && reads.iter().any(|page| !page.2 && !page.1.is_empty())
+            {
+                "pdf_text+ocr"
+            } else if reads.iter().any(|page| page.2) {
+                "ocr"
+            } else {
+                "pdf_text"
+            };
+            sheet.notes.push(format!("reading:{reading}"));
+            sheet.notes.push(format!("ocr_pages:{ocr_pages}"));
+            warnings.push(format!("reading:{reading}"));
+            warnings.push(format!("ocr_pages:{ocr_pages}"));
+            return Ok(ParsedFile {
+                format: "pdf".to_owned(),
+                sheets: vec![sheet],
+                warnings,
+                attachment_only: false,
+                attachment_reason: String::new(),
+            });
+        }
     }
     let mut sheets = Vec::new();
     for (number, text, ocr) in &reads {
@@ -1430,7 +1430,10 @@ fn expand_report_pages(pages: &[(usize, String, bool)]) -> Vec<(usize, String)> 
 
 fn expense_report_sheets(pages: &[(usize, String, bool)]) -> Option<Vec<Sheet>> {
     let pages = expand_report_pages(pages);
-    if !pages.iter().any(|(_, text)| text.contains("Expense Report")) {
+    if !pages
+        .iter()
+        .any(|(_, text)| text.contains("Expense Report"))
+    {
         return None;
     }
     let mut columns: Option<ReportColumns> = None;
@@ -1854,9 +1857,7 @@ fn report_word_role(
     }
     if columns.category > 0
         && index < columns.category
-        && anchors
-            .iter()
-            .any(|anchor| index.abs_diff(*anchor) <= 2)
+        && anchors.iter().any(|anchor| index.abs_diff(*anchor) <= 2)
     {
         return ReportWord::Party;
     }
@@ -1910,8 +1911,7 @@ fn report_absorb(expense: &mut ReportExpense, line: &str, columns: ReportColumns
             }
             ReportWord::Party => {
                 report_append(&mut expense.party, word);
-                if (index < bands.party || index >= bands.category) && !report_party_suffix(word)
-                {
+                if (index < bands.party || index >= bands.category) && !report_party_suffix(word) {
                     expense.uncertain = true;
                 }
                 if !expense
@@ -5914,7 +5914,9 @@ mod tests {
             .map(|row| row.cells[2].value.as_str())
             .collect();
         assert!(
-            parties.iter().any(|party| *party == "Ramez trading and marketing"),
+            parties
+                .iter()
+                .any(|party| *party == "Ramez trading and marketing"),
             "missing joined Ramez name in {parties:?}"
         );
         assert!(parties.iter().all(|party| *party != "and marketing"));
@@ -6118,7 +6120,9 @@ mod tests {
         let rows = cell_rows(report);
         let parties: Vec<&str> = rows.iter().map(|row| row[2].as_str()).collect();
         assert!(
-            parties.iter().any(|party| *party == "Ramez trading and marketing"),
+            parties
+                .iter()
+                .any(|party| *party == "Ramez trading and marketing"),
             "parties: {parties:?}"
         );
         assert!(
@@ -6186,11 +6190,7 @@ mod tests {
             ]),
             placed(&[(31, "UM"), (34, "AL"), (37, "HASSAM")]),
             placed(&[(31, "BUILDING"), (55, "Office")]),
-            placed(&[
-                (0, "06/05/2026"),
-                (92, "BD 2.2"),
-                (125, "Paid"),
-            ]),
+            placed(&[(0, "06/05/2026"), (92, "BD 2.2"), (125, "Paid"),]),
             placed(&[(31, "MATERIALS"), (55, "Maintenance")]),
             placed(&[(31, "W.L.L")]),
         );
@@ -6252,7 +6252,12 @@ mod tests {
                 (84, "BD 4.5"),
                 (149, "Paid"),
             ]),
-            placed(&[(11, "DXA2WXPH-"), (29, "ZED"), (47, "WEB"), (59, "CORPORATE")]),
+            placed(&[
+                (11, "DXA2WXPH-"),
+                (29, "ZED"),
+                (47, "WEB"),
+                (59, "CORPORATE")
+            ]),
             placed(&[
                 (0, "19/01/2026"),
                 (84, "BD 7.54"),
@@ -6373,7 +6378,12 @@ mod tests {
                 (92, "BD 106.7"),
                 (125, "Paid"),
             ]),
-            placed(&[(31, "SERVE"), (37, "CO"), (40, "W.L.L"), (55, "Maintenance")]),
+            placed(&[
+                (31, "SERVE"),
+                (37, "CO"),
+                (40, "W.L.L"),
+                (55, "Maintenance")
+            ]),
             placed(&[(31, "carpenter work- cavoard sheet")]),
             placed(&[(31, "fix,door lock,other fitting")]),
         );
@@ -6429,16 +6439,21 @@ mod tests {
         let items = cell_rows(sheet_named(&sheets, "Item Details"));
         let gift: Vec<&Vec<String>> = items.iter().filter(|row| row[1] == "97237").collect();
         assert!(
-            gift.iter().any(|row| row[4] == "Gift Set" && row[5] == "50" && row[6] == "2.57" && row[9] == "128.5"),
+            gift.iter().any(|row| row[4] == "Gift Set"
+                && row[5] == "50"
+                && row[6] == "2.57"
+                && row[9] == "128.5"),
             "{gift:?}"
         );
         assert!(
-            gift.iter().any(|row| row[4] == "Round off" && row[6] == "0.500" && row[9] == "0.500"),
+            gift.iter()
+                .any(|row| row[4] == "Round off" && row[6] == "0.500" && row[9] == "0.500"),
             "{gift:?}"
         );
         let gosi: Vec<&Vec<String>> = items.iter().filter(|row| row[0] == "18/01/2026").collect();
         assert!(
-            gosi.iter().any(|row| row[4] == "Round off" && row[6] == "-0.15" && row[9] == "-0.15"),
+            gosi.iter()
+                .any(|row| row[4] == "Round off" && row[6] == "-0.15" && row[9] == "-0.15"),
             "{gosi:?}"
         );
     }
@@ -6465,7 +6480,10 @@ mod tests {
         assert_eq!(rows[0][10], "FUEL");
         let items = cell_rows(sheet_named(&sheets, "Item Details"));
         assert_eq!(items.len(), 1, "{items:?}");
-        assert!(items[0][4].contains("5 X Superior Single Room"), "{items:?}");
+        assert!(
+            items[0][4].contains("5 X Superior Single Room"),
+            "{items:?}"
+        );
         assert!(items[0][4].contains("Nights Double"), "{items:?}");
         assert!(items[0][4].contains("night X 2 Nights"), "{items:?}");
         assert_eq!(items[0][5], "1");

@@ -18,12 +18,7 @@ import 'ui/zoom_kanban.dart';
 import 'ui/zoom_list_view.dart';
 import 'zoom_design.dart';
 
-const jobStages = [
-  ('planned', 'Planned'),
-  ('in_progress', 'In progress'),
-  ('done', 'Completed'),
-  ('cancelled', 'Cancelled'),
-];
+const jobStages = projectStatuses;
 
 List<Widget> _withFieldGaps(List<Widget> fields) {
   return [
@@ -34,14 +29,12 @@ List<Widget> _withFieldGaps(List<Widget> fields) {
   ];
 }
 
-String jobStageLabel(String stage) => jobStages
-    .firstWhere((option) => option.$1 == stage, orElse: () => (stage, stage))
-    .$2;
+String jobStageLabel(String stage) => projectStatusLabel(stage);
 
 ZoomTone jobStageTone(String stage) => switch (stage) {
   'in_progress' => ZoomTone.info,
   'done' => ZoomTone.success,
-  'cancelled' => ZoomTone.neutral,
+  'pending' || 'cancelled' => ZoomTone.neutral,
   _ => ZoomTone.warning,
 };
 
@@ -135,7 +128,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
         widget.token,
         widget.companyId,
         search: memory.search,
-        stage: _stageQuery(_projectList(memory)),
+        stage: _stageQuery(memory),
         responsible: memory.filters['responsible'],
         window: _window,
       );
@@ -158,29 +151,29 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
     }
   }
 
-  /// Every project is shown until the person narrows the list to Active or Completed.
-  String _projectList(ListState memory) {
-    final value = memory.filters['list'];
-    if (value == 'active' || value == 'completed' || value == 'all') {
-      return value!;
+  /// No status is sent until the person chooses one. All statuses is the default.
+  String? _stageQuery(ListState memory) {
+    final value = memory.filters['stage'];
+    if (value == null || value.isEmpty || value == 'all') {
+      return null;
     }
-    return 'all';
+    if (projectStatuses.any((status) => status.$1 == value)) {
+      return value;
+    }
+    return null;
   }
-
-  String? _stageQuery(String list) => switch (list) {
-    'all' => null,
-    'completed' => 'completed',
-    _ => 'active',
-  };
 
   void _setFilter(String key, String? value) {
     final memory = _memory;
     setState(() {
-      if (value == null) {
+      if (value == null || value.isEmpty || value == 'all') {
         memory.filters.remove(key);
       } else {
         memory.filters[key] = value;
       }
+      _rows = const [];
+      _page = const {};
+      _error = null;
     });
     _load();
   }
@@ -202,14 +195,12 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
       return;
     }
     final savedStage = '${saved['stage'] ?? ''}';
-    final showing = _projectList(_memory);
-    final shown = switch (showing) {
-      'all' => true,
-      'completed' => savedStage == 'done',
-      _ => savedStage == 'planned' || savedStage == 'in_progress',
-    };
-    if (!shown) {
-      _memory.filters.remove('list');
+    final showing = _memory.filters['stage'];
+    if (showing != null &&
+        showing.isNotEmpty &&
+        showing != 'all' &&
+        savedStage != showing) {
+      _memory.filters.remove('stage');
     }
     announceChange();
     await _load();
@@ -253,6 +244,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
         jobId: open,
         initialWindow: _window ?? const ProjectWindow.lifetime(),
         reportRequest: _reportRequest,
+        onRepeated: (jobId) => setState(() => _openJobId = jobId),
         onBack: () {
           setState(() {
             _openJobId = null;
@@ -291,7 +283,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
     final view = widget.profitability
         ? 'list'
         : (memory.filters['view'] ?? 'list');
-    final list = _projectList(memory);
+    final stage = _stageQuery(memory);
     final mine = memory.filters['responsible'] == 'me';
     final unallocated = _page['unallocated'];
     final totals = _page['totals'] is Map ? _page['totals'] as Map : const {};
@@ -325,11 +317,11 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
             text: memory.search,
             hint: 'Search project number, name, or customer',
             facets: [
-              if (list == 'active' || list == 'completed')
+              if (stage != null)
                 ZoomFacet(
-                  label: 'Projects',
-                  value: list == 'completed' ? 'Completed' : 'Active',
-                  onRemove: () => _setFilter('list', null),
+                  label: 'Status',
+                  value: projectStatusLabel(stage),
+                  onRemove: () => _setFilter('stage', null),
                 ),
               if (mine)
                 ZoomFacet(
@@ -340,23 +332,18 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
             ],
             filters: [
               ZoomMenuOption(
-                id: 'list:active',
-                label: 'Active',
-                selected: list == 'active',
-                group: 'Projects',
+                id: 'stage:all',
+                label: 'All statuses',
+                selected: stage == null,
+                group: 'Status',
               ),
-              ZoomMenuOption(
-                id: 'list:completed',
-                label: 'Completed',
-                selected: list == 'completed',
-                group: 'Projects',
-              ),
-              ZoomMenuOption(
-                id: 'list:all',
-                label: 'All projects',
-                selected: list == 'all',
-                group: 'Projects',
-              ),
+              for (final status in projectStatuses)
+                ZoomMenuOption(
+                  id: 'stage:${status.$1}',
+                  label: status.$2,
+                  selected: stage == status.$1,
+                  group: 'Status',
+                ),
               ZoomMenuOption(
                 id: 'responsible:me',
                 label: 'My projects',
@@ -370,6 +357,11 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
                 _ => ('', ''),
               };
               if (key.isEmpty) {
+                return;
+              }
+              if (key == 'stage' &&
+                  (value == 'all' || memory.filters[key] == value)) {
+                _setFilter('stage', null);
                 return;
               }
               _setFilter(key, memory.filters[key] == value ? null : value);
@@ -439,8 +431,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
                 ZoomColumn(
                   id: 'margin',
                   label: 'Profit',
-                  text: (row) =>
-                      row['margin'] == null ? '—' : '${row['margin']}',
+                  text: (row) => postedFigure(row['margin']),
                   numeric: true,
                   width: 110,
                 ),
@@ -480,14 +471,21 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
                 ZoomColumn(
                   id: 'revenue',
                   label: 'Income',
-                  text: (row) => '${row['revenue'] ?? ''}',
+                  text: (row) => postedFigure(row['revenue']),
                   numeric: true,
                   width: 110,
                 ),
                 ZoomColumn(
                   id: 'cost',
-                  label: 'Expense',
-                  text: (row) => '${row['cost'] ?? ''}',
+                  label: 'Posted cost',
+                  text: (row) => postedFigure(row['cost']),
+                  numeric: true,
+                  width: 120,
+                ),
+                ZoomColumn(
+                  id: 'budget_cost',
+                  label: 'Budget',
+                  text: (row) => postedFigure(row['budget_cost']),
                   numeric: true,
                   width: 110,
                 ),
@@ -499,7 +497,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
             loading: _loading && _rows.isEmpty,
             error: _error,
             onRetry: _load,
-            empty: memory.search.isNotEmpty || list != 'all' || mine
+            empty: memory.search.isNotEmpty || stage != null || mine
                 ? 'No projects match.'
                 : 'No projects yet.',
             emptyHint: _canWrite
@@ -510,7 +508,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
               if (totals['cost'] != null) 'cost': '${totals['cost']}',
               if (totals['margin'] != null) 'margin': '${totals['margin']}',
             },
-            totalsLabel: 'Total of ${_rows.length}',
+            totalsLabel: 'Total of ${_page['total'] ?? _rows.length}',
           ),
         const SizedBox(height: 8),
         Text('${_page['basis'] ?? ''}', style: ZoomType.muted),
@@ -640,6 +638,9 @@ Map<String, Object?> jobBody(Map<String, dynamic> job) => {
   'end_date': job['end_date'],
   'budget_revenue': job['budget_revenue'],
   'budget_cost': job['budget_cost'],
+  'origin': job['origin'],
+  'destination': job['destination'],
+  'tracking_reference': job['tracking_reference'],
   'notes': job['notes'] ?? '',
   'default_activity_id': job['default_activity_id'],
   'default_expense_category_id': job['default_expense_category_id'],
@@ -699,6 +700,13 @@ class _JobEditDialogState extends State<JobEditDialog> {
     text: '${_seed?['budget_cost'] ?? ''}',
   );
   late final _notes = TextEditingController(text: '${_seed?['notes'] ?? ''}');
+  late final _origin = TextEditingController(text: '${_seed?['origin'] ?? ''}');
+  late final _destination = TextEditingController(
+    text: '${_seed?['destination'] ?? ''}',
+  );
+  late final _tracking = TextEditingController(
+    text: '${_seed?['tracking_reference'] ?? ''}',
+  );
   late String _stage = '${_seed?['stage'] ?? 'planned'}';
   late String? _customerId = _seed?['organization_id'] as String?;
   late String? _responsibleId = _seed?['responsible_user_id'] as String?;
@@ -710,6 +718,28 @@ class _JobEditDialogState extends State<JobEditDialog> {
   List<CompanyPerson> _people = const [];
   List<Map<String, dynamic>> _verticals = const [];
   String? _verticalId;
+  late String _kind = '${_seed?['kind'] ?? 'standard'}';
+  late final _unit = TextEditingController();
+  late final _rent = TextEditingController();
+  late final _currency = TextEditingController(text: 'BHD');
+  late final _dueDays = TextEditingController(text: '0');
+  late final _agreementStart = TextEditingController();
+  late final _firstBilling = TextEditingController();
+  late final _contractEnd = TextEditingController();
+  late final _rate = TextEditingController();
+  late final _rateDate = TextEditingController();
+  late final _rateSource = TextEditingController();
+  var _frequency = 'monthly';
+  String? _taxCodeId;
+  String? _incomeAccountId;
+  List<Map<String, dynamic>> _taxCodes = const [];
+  List<LedgerAccount> _incomeAccounts = const [];
+  String? _previewInvoice;
+  String? _previewDue;
+  String? _previewPastCount;
+  String? _previewPeriods;
+  String? _previewUntil;
+  String? _previewNote;
   var _saving = false;
   String? _error;
 
@@ -729,14 +759,29 @@ class _JobEditDialogState extends State<JobEditDialog> {
           }
           final rows = JobsApi.rows(json['verticals']);
           final current = _seed?['vertical_id'] as String?;
+          final scoped = widget.jobs.sales.scope.verticalId;
           String? chosen;
           if (!_groupNumbering) {
-            if (rows.any((row) => row['id'] == current)) {
+            if (scoped != null &&
+                scoped.isNotEmpty &&
+                rows.any((row) => row['id'] == scoped)) {
+              chosen = scoped;
+            } else if (rows.any((row) => row['id'] == current)) {
               chosen = current;
             } else if (_verticalCode != null && _verticalCode != 'ZGC') {
               for (final row in rows) {
                 if ('${row['code']}'.toUpperCase() ==
                     _verticalCode!.toUpperCase()) {
+                  chosen = '${row['id']}';
+                  break;
+                }
+              }
+            } else if (rows.length == 1) {
+              chosen = '${rows.first['id']}';
+            }
+            if (_creating && _kind == 'logistics_shipment') {
+              for (final row in rows) {
+                if ('${row['code']}'.toUpperCase() == 'LOG') {
                   chosen = '${row['id']}';
                   break;
                 }
@@ -781,7 +826,27 @@ class _JobEditDialogState extends State<JobEditDialog> {
                   row,
             ];
           });
-        }, onError: (_) {});
+          }, onError: (_) {});
+    widget.jobs.sales.taxCodes(widget.token, widget.companyId).then((codes) {
+      if (mounted) {
+        setState(() => _taxCodes = codes);
+      }
+    }, onError: (_) {});
+    widget.ledger.accounts(widget.token, widget.companyId).then((accounts) {
+      if (!mounted) {
+        return;
+      }
+      final income = [
+        for (final account in accounts)
+          if (account.accountType == 'income' && account.active) account,
+      ];
+      setState(() {
+        _incomeAccounts = income;
+        if (_incomeAccountId == null && income.length == 1) {
+          _incomeAccountId = income.first.id;
+        }
+      });
+    }, onError: (_) {});
   }
 
   @override
@@ -794,15 +859,62 @@ class _JobEditDialogState extends State<JobEditDialog> {
       _budgetRevenue,
       _budgetCost,
       _notes,
+      _origin,
+      _destination,
+      _tracking,
+      _unit,
+      _rent,
+      _currency,
+      _dueDays,
+      _agreementStart,
+      _firstBilling,
+      _contractEnd,
+      _rate,
+      _rateDate,
+      _rateSource,
     ]) {
       controller.dispose();
     }
     super.dispose();
   }
 
+  bool get _shipments => widget.jobs.sales.logisticsShipment;
+  bool get _recurringProjects => widget.jobs.sales.recurringProject;
+
   String? _text(TextEditingController controller) {
     final text = controller.text.trim();
     return text.isEmpty ? null : text;
+  }
+
+  /// Creating inside a vertical already chooses it. The whole-company view
+  /// still asks, unless the company has only one vertical.
+  bool get _verticalFixed {
+    if (_groupNumbering || !_creating) {
+      return false;
+    }
+    final scoped = widget.jobs.sales.scope.verticalId;
+    if (scoped != null && scoped.isNotEmpty) {
+      return true;
+    }
+    return _verticals.length == 1;
+  }
+
+  String get _verticalLabel {
+    for (final vertical in _verticals) {
+      if ('${vertical['id']}' == _verticalId) {
+        return '${vertical['code']} · ${vertical['name']}';
+      }
+    }
+    return 'This vertical';
+  }
+
+  void _useLogisticsVertical() {
+    for (final vertical in _verticals) {
+      if ('${vertical['code']}'.toUpperCase() == 'LOG') {
+        _verticalId = '${vertical['id']}';
+        return;
+      }
+    }
   }
 
   Future<void> _save() async {
@@ -821,7 +933,11 @@ class _JobEditDialogState extends State<JobEditDialog> {
     if (_creating &&
         !_groupNumbering &&
         (_verticalId == null || _verticalId!.isEmpty)) {
-      setState(() => _error = 'Choose the business vertical for this job.');
+      setState(
+        () => _error = _kind == 'logistics_shipment'
+            ? 'Zoom Logistics is not available for this company.'
+            : 'Choose the business vertical for this job.',
+      );
       return;
     }
     final start = dateFromApi(_start.text);
@@ -835,10 +951,73 @@ class _JobEditDialogState extends State<JobEditDialog> {
       return;
     }
     if (start != null && end != null && end.isBefore(start)) {
-      setState(
-        () => _error = 'The end date cannot be before the start date.',
-      );
+      setState(() => _error = 'The end date cannot be before the start date.');
       return;
+    }
+    if (_creating && _kind == 'recurring') {
+      final first = dateFromApi(_firstBilling.text);
+      final days = int.tryParse(_dueDays.text.trim());
+      final currency = _currency.text.trim().toUpperCase();
+      if (_customerId == null) {
+        setState(() => _error = 'Choose the customer for this rental agreement.');
+        return;
+      }
+      if (_responsibleId == null) {
+        setState(
+          () => _error = 'Choose the staff member who reviews the rent invoices.',
+        );
+        return;
+      }
+      if (_unit.text.trim().isEmpty) {
+        setState(() => _error = 'Enter the office, unit, or service.');
+        return;
+      }
+      if (_rent.text.trim().isEmpty) {
+        setState(() => _error = 'Enter the rent amount.');
+        return;
+      }
+      if (_taxCodeId == null) {
+        setState(() => _error = 'Choose a tax code.');
+        return;
+      }
+      if (_incomeAccountId == null) {
+        setState(() => _error = 'Choose an income account.');
+        return;
+      }
+      final agreementStart = dateFromApi(_agreementStart.text);
+      if (agreementStart == null) {
+        setState(() => _error = 'Enter the agreement start date.');
+        return;
+      }
+      if (first == null) {
+        setState(() => _error = 'Enter Start ERP billing from.');
+        return;
+      }
+      if (first.isBefore(agreementStart)) {
+        setState(
+          () => _error =
+              'Start ERP billing from cannot be earlier than the agreement start date.',
+        );
+        return;
+      }
+      if (days == null || days < 0 || days > 365) {
+        setState(
+          () => _error = 'Payment is due on the invoice date or up to 365 days after it.',
+        );
+        return;
+      }
+      if (currency != 'BHD' &&
+          (_rate.text.trim().isEmpty ||
+              dateFromApi(_rateDate.text) == null ||
+              _rateSource.text.trim().isEmpty)) {
+        setState(
+          () => _error = 'Enter the exchange rate, its date, and where it came from.',
+        );
+        return;
+      }
+      if (_name.text.trim().isEmpty) {
+        _name.text = _unit.text.trim();
+      }
     }
     setState(() {
       _saving = true;
@@ -853,6 +1032,26 @@ class _JobEditDialogState extends State<JobEditDialog> {
           if (job != null) ...jobBody(job),
           if (!_creating) 'code': _code.text.trim(),
           if (_creating) 'idempotency_key': _createKey,
+          if (_creating && (_shipments || _recurringProjects)) 'kind': _kind,
+          if (_creating && _kind == 'recurring')
+            'recurring': {
+              'unit_label': _unit.text.trim(),
+              'rent_amount': _rent.text.trim(),
+              'currency_code': _currency.text.trim().toUpperCase(),
+              'tax_code_id': _taxCodeId,
+              'revenue_account_id': _incomeAccountId,
+              'frequency': _frequency,
+              'agreement_start': dateToApi(dateFromApi(_agreementStart.text)!),
+              'first_billing_date': dateToApi(dateFromApi(_firstBilling.text)!),
+              'due_days': int.parse(_dueDays.text.trim()),
+              if (dateFromApi(_contractEnd.text) != null)
+                'contract_end': dateToApi(dateFromApi(_contractEnd.text)!),
+              if (_currency.text.trim().toUpperCase() != 'BHD') ...{
+                'accounting_rate': _rate.text.trim(),
+                'rate_date': dateToApi(dateFromApi(_rateDate.text)!),
+                'rate_source': _rateSource.text.trim(),
+              },
+            },
           if (_creating && _groupNumbering) 'group_numbering': true,
           'name': _name.text.trim(),
           'vertical_id': _groupNumbering ? null : _verticalId,
@@ -863,6 +1062,11 @@ class _JobEditDialogState extends State<JobEditDialog> {
           'end_date': _text(_end),
           'budget_revenue': _text(_budgetRevenue),
           'budget_cost': _text(_budgetCost),
+          if (_shipments) ...{
+            'origin': _text(_origin),
+            'destination': _text(_destination),
+            'tracking_reference': _text(_tracking),
+          },
           'notes': _notes.text.trim(),
           'default_activity_id': _defaultActivityId,
           'default_expense_category_id': _defaultCategoryId,
@@ -887,6 +1091,234 @@ class _JobEditDialogState extends State<JobEditDialog> {
         _error = error.message;
       });
     }
+  }
+
+  Future<void> _previewRecurring() async {
+    if (!_creating || _kind != 'recurring') {
+      return;
+    }
+    final first = dateFromApi(_firstBilling.text);
+    final days = int.tryParse(_dueDays.text.trim());
+    if (first == null || days == null) {
+      if (mounted) {
+        setState(() {
+          _previewInvoice = null;
+          _previewDue = null;
+          _previewPastCount = null;
+          _previewPeriods = null;
+          _previewUntil = null;
+          _previewNote = null;
+        });
+      }
+      return;
+    }
+    final end = dateFromApi(_contractEnd.text);
+    try {
+      final body = await widget.jobs.previewRecurring(
+        widget.token,
+        widget.companyId,
+        {
+          'frequency': _frequency,
+          'first_billing_date': dateToApi(first),
+          if (dateFromApi(_agreementStart.text) != null)
+            'agreement_start': dateToApi(dateFromApi(_agreementStart.text)!),
+          'due_days': days,
+          if (end != null) 'contract_end': dateToApi(end),
+        },
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _previewInvoice = '${body['next_invoice_date'] ?? ''}';
+        _previewDue = '${body['payment_due_date'] ?? ''}';
+        _previewPastCount = '${body['past_draft_count'] ?? '0'}';
+        final periods = body['past_periods'];
+        _previewPeriods = periods is List
+            ? [
+                for (final row in periods)
+                  if (row is Map) '${row['label'] ?? row['date'] ?? ''}',
+              ].where((label) => label.isNotEmpty).join(', ')
+            : '';
+        final until = '${body['no_draft_until'] ?? ''}'.trim();
+        _previewUntil = until.isEmpty ? null : until;
+        _previewNote = '${body['note'] ?? ''}'.trim();
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _previewInvoice = null;
+        _previewDue = null;
+        _previewPastCount = null;
+        _previewPeriods = null;
+        _previewUntil = null;
+        _previewNote = error.message;
+      });
+    }
+  }
+
+  List<Widget> _recurringFields() {
+    final foreign = _currency.text.trim().toUpperCase() != 'BHD';
+    return [
+      TextField(
+        key: const Key('job-recurring-unit'),
+        controller: _unit,
+        decoration: const InputDecoration(
+          labelText: 'Office, unit, or service',
+        ),
+      ),
+      TextField(
+        key: const Key('job-recurring-rent'),
+        controller: _rent,
+        decoration: const InputDecoration(
+          labelText: 'Rent amount',
+          helperText: 'BHD uses 3 decimals, such as 500.000.',
+        ),
+      ),
+      TextField(
+        key: const Key('job-recurring-currency'),
+        controller: _currency,
+        decoration: const InputDecoration(labelText: 'Currency'),
+        onChanged: (_) => setState(() {}),
+      ),
+      if (foreign) ...[
+        TextField(
+          key: const Key('job-recurring-rate'),
+          controller: _rate,
+          decoration: const InputDecoration(labelText: 'Exchange rate into BHD'),
+        ),
+        AccountingDateField(
+          controller: _rateDate,
+          label: 'Rate date',
+        ),
+        TextField(
+          key: const Key('job-recurring-rate-source'),
+          controller: _rateSource,
+          decoration: const InputDecoration(labelText: 'Rate source'),
+        ),
+      ],
+      DropdownButtonFormField<String>(
+        key: ValueKey('job-recurring-tax-${_taxCodes.length}'),
+        initialValue: _taxCodes.any((row) => row['id'] == _taxCodeId)
+            ? _taxCodeId
+            : null,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Tax code'),
+        items: [
+          for (final code in _taxCodes)
+            DropdownMenuItem(
+              value: '${code['id']}',
+              child: Text('${code['code']} · ${code['name']}'),
+            ),
+        ],
+        onChanged: (value) => setState(() => _taxCodeId = value),
+      ),
+      DropdownButtonFormField<String>(
+        key: ValueKey('job-recurring-income-${_incomeAccounts.length}'),
+        initialValue: _incomeAccounts.any((account) => account.id == _incomeAccountId)
+            ? _incomeAccountId
+            : null,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'Income account',
+          helperText: 'Used on each rent invoice. The draft does not post income.',
+        ),
+        items: [
+          for (final account in _incomeAccounts)
+            DropdownMenuItem(
+              value: account.id,
+              child: Text('${account.code} · ${account.name}'),
+            ),
+        ],
+        onChanged: (value) => setState(() => _incomeAccountId = value),
+      ),
+      DropdownButtonFormField<String>(
+        key: const Key('job-recurring-frequency'),
+        initialValue: _frequency,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Billing frequency'),
+        items: const [
+          DropdownMenuItem(value: 'monthly', child: Text('Monthly')),
+          DropdownMenuItem(value: 'quarterly', child: Text('Quarterly')),
+          DropdownMenuItem(value: 'yearly', child: Text('Yearly')),
+        ],
+        onChanged: (value) {
+          setState(() => _frequency = value ?? 'monthly');
+          _previewRecurring();
+        },
+      ),
+      AccountingDateField(
+        key: const Key('job-recurring-agreement-start'),
+        controller: _agreementStart,
+        label: 'Agreement start date',
+        onEdited: _previewRecurring,
+      ),
+      AccountingDateField(
+        key: const Key('job-recurring-first'),
+        controller: _firstBilling,
+        label: 'Start ERP billing from',
+        onEdited: _previewRecurring,
+      ),
+      const Text(
+        'Drafts begin on this date. Months before it, including ones already invoiced by hand, are not created.',
+        style: ZoomType.muted,
+      ),
+      TextField(
+        key: const Key('job-recurring-due-days'),
+        controller: _dueDays,
+        decoration: const InputDecoration(
+          labelText: 'Payment due date rule',
+          helperText: 'Days after the invoice date. 0 means due on the invoice date.',
+        ),
+        onChanged: (_) => _previewRecurring(),
+      ),
+      AccountingDateField(
+        key: const Key('job-recurring-contract-end'),
+        controller: _contractEnd,
+        label: 'Contract end date',
+        onEdited: _previewRecurring,
+      ),
+      InputDecorator(
+        key: const Key('job-recurring-preview'),
+        decoration: const InputDecoration(labelText: 'Before saving'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Drafts created now: ${_previewPastCount ?? '—'}',
+              key: const Key('job-recurring-past-count'),
+            ),
+            Text(
+              () {
+                final periods = _previewPeriods;
+                if (periods == null || periods.isEmpty) {
+                  return 'Periods: none';
+                }
+                return 'Periods: $periods';
+              }(),
+              key: const Key('job-recurring-past-periods'),
+            ),
+            if (_previewUntil != null)
+              Text(
+                'No draft is created until $_previewUntil.',
+                key: const Key('job-recurring-no-draft-until'),
+              ),
+            Text(
+              'Next invoice date ${_previewInvoice ?? '—'}',
+              key: const Key('job-recurring-next-invoice'),
+            ),
+            Text(
+              'Payment due date ${_previewDue ?? '—'}',
+              key: const Key('job-recurring-next-due'),
+            ),
+            if (_previewNote != null && _previewNote!.isNotEmpty)
+              Text(_previewNote!, style: ZoomType.muted),
+          ],
+        ),
+      ),
+    ];
   }
 
   @override
@@ -919,12 +1351,78 @@ class _JobEditDialogState extends State<JobEditDialog> {
                     controller: _code,
                     decoration: const InputDecoration(labelText: 'Code'),
                   ),
+                if (_creating && (_shipments || _recurringProjects))
+                  DropdownButtonFormField<String>(
+                    key: const Key('job-kind'),
+                    initialValue: _kind,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Project type'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: 'standard',
+                        child: Text('Project'),
+                      ),
+                      if (_shipments)
+                        const DropdownMenuItem(
+                          value: 'logistics_shipment',
+                          child: Text('Logistics shipment'),
+                        ),
+                      if (_recurringProjects)
+                        const DropdownMenuItem(
+                          value: 'recurring',
+                          child: Text('Recurring project'),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      setState(() {
+                        _kind = value ?? 'standard';
+                        if (_kind == 'logistics_shipment') {
+                          _useLogisticsVertical();
+                        }
+                      });
+                      _previewRecurring();
+                    },
+                  )
+                else if (_kind != 'standard')
+                  InputDecorator(
+                    key: const Key('job-kind'),
+                    decoration: const InputDecoration(labelText: 'Project type'),
+                    child: Text(
+                      _kind == 'recurring'
+                          ? 'Recurring project'
+                          : 'Logistics shipment',
+                    ),
+                  ),
+                if (_creating && _kind == 'logistics_shipment')
+                  const Text(
+                    'A logistics shipment keeps one customer invoice.',
+                    style: ZoomType.muted,
+                  ),
+                if (_shipments) ...[
+                  TextField(
+                    key: const Key('job-origin'),
+                    controller: _origin,
+                    decoration: const InputDecoration(labelText: 'Origin'),
+                  ),
+                  TextField(
+                    key: const Key('job-destination'),
+                    controller: _destination,
+                    decoration: const InputDecoration(labelText: 'Destination'),
+                  ),
+                  TextField(
+                    key: const Key('job-tracking'),
+                    controller: _tracking,
+                    decoration: const InputDecoration(
+                      labelText: 'Tracking reference',
+                    ),
+                  ),
+                ],
                 TextField(
                   key: const Key('job-name'),
                   controller: _name,
                   decoration: const InputDecoration(labelText: 'Name'),
                 ),
-                if (_groupNumbering)
+                if (_kind != 'logistics_shipment' && _groupNumbering)
                   const InputDecorator(
                     key: Key('job-vertical'),
                     decoration: InputDecoration(
@@ -933,7 +1431,18 @@ class _JobEditDialogState extends State<JobEditDialog> {
                     ),
                     child: Text('Zoom Group'),
                   )
-                else
+                else if (_kind != 'logistics_shipment' && _verticalFixed)
+                  InputDecorator(
+                    key: const Key('job-vertical'),
+                    decoration: InputDecoration(
+                      labelText: 'Business vertical',
+                      helperText: widget.jobs.sales.scope.verticalId == null
+                          ? 'This company has one business vertical.'
+                          : 'Taken from the vertical you are working in.',
+                    ),
+                    child: Text(_verticalLabel),
+                  )
+                else if (_kind != 'logistics_shipment')
                   DropdownButtonFormField<String>(
                     key: ValueKey(
                       'job-vertical-${_verticalId ?? ''}-${_verticals.length}',
@@ -970,9 +1479,8 @@ class _JobEditDialogState extends State<JobEditDialog> {
                   key: ValueKey(
                     'job-default-activity-${_defaultActivityId ?? ''}-${_activities.length}',
                   ),
-                  initialValue: _activities.any(
-                    (row) => row['id'] == _defaultActivityId,
-                  )
+                  initialValue:
+                      _activities.any((row) => row['id'] == _defaultActivityId)
                       ? _defaultActivityId
                       : null,
                   isExpanded: true,
@@ -998,9 +1506,8 @@ class _JobEditDialogState extends State<JobEditDialog> {
                   key: ValueKey(
                     'job-default-category-${_defaultCategoryId ?? ''}-${_categories.length}',
                   ),
-                  initialValue: _categories.any(
-                    (row) => row['id'] == _defaultCategoryId,
-                  )
+                  initialValue:
+                      _categories.any((row) => row['id'] == _defaultCategoryId)
                       ? _defaultCategoryId
                       : null,
                   isExpanded: true,
@@ -1055,6 +1562,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
                   ],
                   onChanged: (value) => setState(() => _responsibleId = value),
                 ),
+                if (_creating && _kind == 'recurring') ..._recurringFields(),
                 DropdownButtonFormField<String>(
                   initialValue: _stage,
                   isExpanded: true,
@@ -1066,34 +1574,39 @@ class _JobEditDialogState extends State<JobEditDialog> {
                   onChanged: (value) =>
                       setState(() => _stage = value ?? _stage),
                 ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: AccountingDateField(
-                            controller: _start,
-                            label: 'Start date',
+                if (!(_creating && _kind == 'recurring'))
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: AccountingDateField(
+                              controller: _start,
+                              label: 'Start date',
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: ZoomSpace.field),
-                        Expanded(
-                          child: AccountingDateField(
-                            controller: _end,
-                            label: 'End date',
+                          const SizedBox(width: ZoomSpace.field),
+                          Expanded(
+                            child: AccountingDateField(
+                              controller: _end,
+                              label: _kind == 'recurring'
+                                  ? 'Contract end date'
+                                  : 'End date',
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Optional. Leave the end date blank to keep the project open. A past end date does not complete it.',
-                      style: ZoomType.muted,
-                    ),
-                  ],
-                ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _kind == 'recurring'
+                            ? 'Optional. A contract end stops invoices after that day. Unpaid issued invoices stay open.'
+                            : 'Optional. Leave the end date blank to keep the project open. A past end date does not complete it.',
+                        style: ZoomType.muted,
+                      ),
+                    ],
+                  ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [

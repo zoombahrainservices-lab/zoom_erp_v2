@@ -365,10 +365,7 @@ Future<Map<String, List<int>>> _pumpPortfolio(
 
 Future<void> _typeDate(WidgetTester tester, String key, String value) async {
   await tester.enterText(
-    find.descendant(
-      of: find.byKey(Key(key)),
-      matching: find.byType(TextField),
-    ),
+    find.descendant(of: find.byKey(Key(key)), matching: find.byType(TextField)),
     value,
   );
   await tester.pump();
@@ -603,9 +600,7 @@ void main() {
       final sheet = latin1.decode(workbook, allowInvalid: true);
       expect(sheet, contains('<v>3000.000</v>'));
       expect(sheet, isNot(contains('<is><t>3000.000</t></is>')));
-      final complete = await buildCompleteReportPdf(
-        _internal(export: true),
-      );
+      final complete = await buildCompleteReportPdf(_internal(export: true));
       expect(latin1.decode(complete.sublist(0, 5)), '%PDF-');
     },
   );
@@ -799,10 +794,7 @@ void main() {
     expect(find.text('3000.000'), findsWidgets);
     expect(find.text('Total'), findsOneWidget);
     await _download(tester, 'projects-summary-excel', saved);
-    expect(
-      server.reports.last.url.queryParameters['export'],
-      'true',
-    );
+    expect(server.reports.last.url.queryParameters['export'], 'true');
     expect(
       saved.keys.single,
       startsWith('Zoom_Test_Company_Portfolio_All_Projects_Summary_'),
@@ -929,6 +921,115 @@ void main() {
     },
   );
 
+  testWidgets('summary status filter keeps dates and ignores a late page', (
+    tester,
+  ) async {
+    final pending = <Completer<http.Response>>[];
+    final asked = <Uri>[];
+    final client = MockClient((request) async {
+      asked.add(request.url);
+      final gate = Completer<http.Response>();
+      pending.add(gate);
+      return gate.future;
+    });
+    final jobs = JobsApi(
+      SalesApi(client: client, baseUri: Uri.parse('http://127.0.0.1:8080')),
+    );
+    await _surface(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProjectPortfolioPanel(
+            jobs: jobs,
+            ledger: null,
+            token: 'token',
+            companyId: _company,
+            onBack: () {},
+            onOpenProject: (_, _, _) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('All statuses'), findsOneWidget);
+    expect(find.text('Pending'), findsNothing);
+    await tester.tap(find.byKey(const Key('projects-summary-stage')));
+    await tester.pumpAndSettle();
+    for (final label in [
+      'All statuses',
+      'Pending',
+      'Planned',
+      'In progress',
+      'Completed',
+      'Cancelled',
+    ]) {
+      expect(find.text(label), findsWidgets);
+    }
+    await tester.tap(find.text('Pending').last);
+    await tester.pump();
+    expect(pending, hasLength(1));
+    expect(asked.single.queryParameters['stage'], 'pending');
+    expect(asked.single.queryParameters['from'], isNull);
+    final keptTo = asked.single.queryParameters['to'];
+    expect(keptTo, isNotNull);
+    await tester.tap(find.byKey(const Key('projects-summary-stage')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Planned').last);
+    await tester.pump();
+    expect(pending, hasLength(2));
+    expect(asked[1].queryParameters['stage'], 'planned');
+    expect(asked[1].queryParameters['to'], keptTo);
+    expect(asked[1].queryParameters['offset'], '0');
+    pending[0].complete(_summaryResponse('PENDING-PAGE'));
+    await tester.pump();
+    expect(find.textContaining('PENDING-PAGE'), findsNothing);
+    pending[1].complete(_summaryResponse('PLANNED-PAGE'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('PLANNED-PAGE'), findsWidgets);
+    expect(find.textContaining('PENDING-PAGE'), findsNothing);
+    expect(find.text('No projects match.'), findsNothing);
+    await tester.tap(find.byKey(const Key('projects-summary-stage')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancelled').last);
+    await tester.pump();
+    expect(asked.last.queryParameters['stage'], 'cancelled');
+    expect(asked.last.queryParameters['to'], keptTo);
+    pending.last.complete(
+      http.Response(
+        jsonEncode({
+          'period': {
+            'label': 'Full project to $keptTo',
+            'to': keptTo,
+            'basis': 'full',
+          },
+          'projects': <Object>[],
+          'totals': {
+            'project_count': 0,
+            'posted_income': '0.000',
+            'operating_expenses': '0.000',
+            'operating_profit': '0.000',
+          },
+          'paging': {'total_rows': 0},
+        }),
+        200,
+        headers: {'content-type': 'application/json'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('No projects match.'), findsOneWidget);
+    expect(find.textContaining('PLANNED-PAGE'), findsNothing);
+    await tester.tap(find.byKey(const Key('projects-summary-stage')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All statuses').last);
+    await tester.pump();
+    expect(asked.last.queryParameters['stage'], isNull);
+    expect(asked.last.queryParameters['to'], keptTo);
+    pending.last.complete(_summaryResponse('ALL-STATUSES'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ALL-STATUSES'), findsWidgets);
+    expect(find.text('No projects match.'), findsNothing);
+  });
+
   testWidgets('summary period failed load is not exported', (tester) async {
     final server = _Server(clients: _twoClients, failSummary: true);
     final saved = await _pumpPortfolio(tester, server);
@@ -938,10 +1039,7 @@ void main() {
     await _typeDate(tester, 'projects-summary-to', '15/03/2026');
     await tester.tap(find.byKey(const Key('projects-summary-view')));
     await tester.pumpAndSettle();
-    expect(
-      find.text('The March summary could not be loaded.'),
-      findsOneWidget,
-    );
+    expect(find.text('The March summary could not be loaded.'), findsOneWidget);
     await tester.tap(find.byKey(const Key('projects-summary-excel')));
     await tester.pumpAndSettle();
     expect(saved, isEmpty);

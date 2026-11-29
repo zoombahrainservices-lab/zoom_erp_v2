@@ -2325,13 +2325,12 @@ async fn foreign_invoice_settles_in_bhd_at_two_rates() {
     .await;
     expect_absent(&app, &admin, company, "2026-03-31", "1200").await;
     let first_id = Uuid::parse_str(first["id"].as_str().unwrap()).unwrap();
-    let first_links: (Uuid, Option<Uuid>) = sqlx::query_as(
-        "SELECT journal_id, fx_journal_id FROM customer_receipts WHERE id = $1",
-    )
-    .bind(first_id)
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let first_links: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT journal_id, fx_journal_id FROM customer_receipts WHERE id = $1")
+            .bind(first_id)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     let fx_journal = first_links.1.expect("first receipt exchange journal");
     let cash_view = ok(
         &app,
@@ -2370,7 +2369,11 @@ async fn foreign_invoice_settles_in_bhd_at_two_rates() {
     )
     .await;
     assert_eq!(blocked_cash.0, StatusCode::CONFLICT, "{}", blocked_cash.1);
-    assert!(blocked_cash.1.contains("settlement_journal_owned"), "{}", blocked_cash.1);
+    assert!(
+        blocked_cash.1.contains("settlement_journal_owned"),
+        "{}",
+        blocked_cash.1
+    );
     let blocked_fx = call(
         &app,
         "POST",
@@ -2387,11 +2390,45 @@ async fn foreign_invoice_settles_in_bhd_at_two_rates() {
     )
     .await;
     assert_eq!(blocked_fx.0, StatusCode::CONFLICT, "{}", blocked_fx.1);
-    assert!(blocked_fx.1.contains("settlement_journal_owned"), "{}", blocked_fx.1);
-    assert_eq!(posted_count(&migrator, company).await, journals_before_blocked);
-    expect_balance(&app, &admin, company, "2026-03-31", "1000", "41.100", "0.000").await;
-    expect_balance(&app, &admin, company, "2026-03-31", "4900", "0.000", "0.160").await;
-    expect_balance(&app, &admin, company, "2026-03-31", "6900", "0.420", "0.000").await;
+    assert!(
+        blocked_fx.1.contains("settlement_journal_owned"),
+        "{}",
+        blocked_fx.1
+    );
+    assert_eq!(
+        posted_count(&migrator, company).await,
+        journals_before_blocked
+    );
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "1000",
+        "41.100",
+        "0.000",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "4900",
+        "0.000",
+        "0.160",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-03-31",
+        "6900",
+        "0.420",
+        "0.000",
+    )
+    .await;
     expect_absent(&app, &admin, company, "2026-03-31", "1200").await;
     let report = trial(&app, &admin, company, "2026-03-31").await;
     assert_eq!(report["debit_total"], report["credit_total"]);
@@ -2475,13 +2512,12 @@ async fn foreign_invoice_settles_in_bhd_at_two_rates() {
     .await
     .unwrap();
     assert_eq!(second_fx_reversals, 0);
-    let one_sided_after_owned: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM settlement_one_sided_reversals($1)",
-    )
-    .bind(company)
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let one_sided_after_owned: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM settlement_one_sided_reversals($1)")
+            .bind(company)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     assert_eq!(one_sided_after_owned, 0);
     let first_net: (String, String) = sqlx::query_as(
         "SELECT COALESCE(SUM(l.debit), 0)::text, COALESCE(SUM(l.credit), 0)::text
@@ -2640,11 +2676,15 @@ async fn foreign_invoice_settles_in_bhd_at_two_rates() {
         ),
     )
     .await;
-    assert_eq!(manual_reversed["reversal_of_journal_id"], manual_posted["id"]);
-    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'sales.user.admin'")
-        .fetch_one(&migrator)
-        .await
-        .unwrap();
+    assert_eq!(
+        manual_reversed["reversal_of_journal_id"],
+        manual_posted["id"]
+    );
+    let actor: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = 'sales.user.admin'")
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     let mut privileged = migrator.begin().await.unwrap();
     sqlx::query("SELECT set_config('zoom.allow_settlement_reversal', '1', true)")
         .execute(&mut *privileged)

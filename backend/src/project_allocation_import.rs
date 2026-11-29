@@ -262,7 +262,10 @@ async fn existing(
 ) -> Result<Json<Value>, ApiError> {
     let scope = read_scope(&state, &account, company_id).await?;
     let kind = canonical_kind(&query.kind).ok_or(ApiError::InvalidRequest)?;
-    if !matches!(kind.as_str(), "sales_invoice" | "supplier_bill" | "direct_expense") {
+    if !matches!(
+        kind.as_str(),
+        "sales_invoice" | "supplier_bill" | "direct_expense"
+    ) {
         return Err(ApiError::InvalidRequest);
     }
     let job = open_job(&state.pool, &scope, company_id, job_id).await?;
@@ -380,26 +383,14 @@ async fn apply_link(
     let job = jobs::lock_job(tx, company_id, job_id).await?;
     scope.require_visible(job.vertical_id)?;
     jobs::require_open_job(&job)?;
-    let (document_state, vertical, header_job, number) = lock_document(
-        tx,
-        company_id,
-        &link.document_kind,
-        link.document_id,
-    )
-    .await?;
+    let (document_state, vertical, header_job, number) =
+        lock_document(tx, company_id, &link.document_kind, link.document_id).await?;
     if !vertical_allowed(filter, vertical) {
         return Err(ApiError::NotFound.into());
     }
     scope.require_writable(&state.pool, vertical).await?;
     let owner = jobs::document_owner(tx, company_id, &link.document_kind, link.document_id).await?;
-    jobs::check_project_owner(
-        tx,
-        company_id,
-        &job,
-        &owner,
-        link.mode == "whole_document",
-    )
-    .await?;
+    jobs::check_project_owner(tx, company_id, &job, &owner, link.mode == "whole_document").await?;
     if exclude_drafts && document_state == "draft" {
         return Err(draft_rejected());
     }
@@ -413,31 +404,13 @@ async fn apply_link(
     }
     if link.mode == "whole_document" {
         apply_whole(
-            state,
-            tx,
-            scope,
-            company_id,
-            job_id,
-            &job,
-            account,
-            link,
-            document,
-            header_job,
+            state, tx, scope, company_id, job_id, &job, account, link, document, header_job,
             &number,
         )
         .await
     } else {
         apply_lines(
-            state,
-            tx,
-            scope,
-            company_id,
-            job_id,
-            &job,
-            account,
-            link,
-            header_job,
-            &owner,
+            state, tx, scope, company_id, job_id, &job, account, link, header_job, &owner,
         )
         .await
     }
@@ -475,16 +448,8 @@ async fn apply_whole(
     let mut any_row = false;
     let mut all_this_hundred = true;
     for (line_id, source_kind) in &lines {
-        let checked = jobs::checked_source(
-            state,
-            tx,
-            scope,
-            company_id,
-            job,
-            source_kind,
-            *line_id,
-        )
-        .await?;
+        let checked =
+            jobs::checked_source(state, tx, scope, company_id, job, source_kind, *line_id).await?;
         if checked.document_id != link.document_id {
             return Err(ApiError::NotFound.into());
         }
@@ -592,7 +557,9 @@ async fn apply_lines(
             )
             .await?;
             if over_hundred(taken, &share) {
-                return Err(over_line_error(tx, link, &line.source_kind, line.source_line_id).await?);
+                return Err(
+                    over_line_error(tx, link, &line.source_kind, line.source_line_id).await?,
+                );
             }
             jobs::release_manual_allocation(tx, allocation_id, account.id).await?;
             let id = jobs::insert_manual_allocation(
@@ -957,15 +924,9 @@ async fn load_catalog(
     let ids = filter.ids.clone().unwrap_or_default();
     let unassigned = filter.unassigned;
     let mut docs = Vec::new();
-    docs.extend(
-        load_invoices(pool, company_id, client, &currency, all, &ids, unassigned).await?,
-    );
-    docs.extend(
-        load_bills(pool, company_id, client, &currency, all, &ids, unassigned).await?,
-    );
-    docs.extend(
-        load_expenses(pool, company_id, client, &currency, all, &ids, unassigned).await?,
-    );
+    docs.extend(load_invoices(pool, company_id, client, &currency, all, &ids, unassigned).await?);
+    docs.extend(load_bills(pool, company_id, client, &currency, all, &ids, unassigned).await?);
+    docs.extend(load_expenses(pool, company_id, client, &currency, all, &ids, unassigned).await?);
     attach_lines(pool, &mut docs).await?;
     attach_allocations(pool, company_id, &mut docs).await?;
     Ok(docs)
@@ -1210,7 +1171,10 @@ fn refs(values: &[&str]) -> Vec<String> {
         if trimmed.is_empty() {
             continue;
         }
-        if out.iter().any(|existing: &String| same_text(existing, trimmed)) {
+        if out
+            .iter()
+            .any(|existing: &String| same_text(existing, trimmed))
+        {
             continue;
         }
         out.push(trimmed.to_owned());
@@ -1340,11 +1304,9 @@ async fn attach_allocations(
         let Some(doc) = docs.iter_mut().find(|doc| doc.id == row.document_id) else {
             continue;
         };
-        let Some(line) = doc
-            .lines
-            .iter_mut()
-            .find(|line| line.source_line_id == row.source_line_id && line.source_kind == row.source_kind)
-        else {
+        let Some(line) = doc.lines.iter_mut().find(|line| {
+            line.source_line_id == row.source_line_id && line.source_kind == row.source_kind
+        }) else {
             continue;
         };
         line.allocations.push(LineAlloc {
@@ -1367,7 +1329,11 @@ struct AllocRow {
 }
 
 fn match_row(row: &InputRow, job: &OpenJob, exclude_drafts: bool, catalog: &[CatalogDoc]) -> Value {
-    if let Some(reason) = row.date_problem.or(row.currency_problem).or(row.amount_problem) {
+    if let Some(reason) = row
+        .date_problem
+        .or(row.currency_problem)
+        .or(row.amount_problem)
+    {
         return link_value(row, REVIEW, Some(reason), None, Vec::new());
     }
     if row.single_amount && row.amount_role.is_none() {
@@ -1379,7 +1345,8 @@ fn match_row(row: &InputRow, job: &OpenJob, exclude_drafts: bool, catalog: &[Cat
     let Some(client) = job.organization_id else {
         return link_value(row, REVIEW, Some("project_has_no_client"), None, Vec::new());
     };
-    let has_identifier = !row.source_reference.trim().is_empty() || !row.source_number.trim().is_empty();
+    let has_identifier =
+        !row.source_reference.trim().is_empty() || !row.source_number.trim().is_empty();
     if has_identifier {
         return match_identifier(row, job, client, exclude_drafts, catalog);
     }
@@ -1436,10 +1403,17 @@ fn match_identifier(
     if !linked.is_empty() {
         return classify_hits(row, job, exclude_drafts, &linked);
     }
-    if hits.iter().any(|doc| {
-        doc.customer_organization_id.is_none() && doc.kind != "sales_invoice"
-    }) {
-        return link_value(row, REVIEW, Some("no_customer_attribution"), None, Vec::new());
+    if hits
+        .iter()
+        .any(|doc| doc.customer_organization_id.is_none() && doc.kind != "sales_invoice")
+    {
+        return link_value(
+            row,
+            REVIEW,
+            Some("no_customer_attribution"),
+            None,
+            Vec::new(),
+        );
     }
     link_value(row, NONE, None, None, Vec::new())
 }
@@ -1450,10 +1424,8 @@ fn classify_hits(
     exclude_drafts: bool,
     hits: &[&CatalogDoc],
 ) -> Value {
-    let (full, conflicts): (Vec<&CatalogDoc>, Vec<&CatalogDoc>) = hits
-        .iter()
-        .copied()
-        .partition(|doc| fields_agree(doc, row));
+    let (full, conflicts): (Vec<&CatalogDoc>, Vec<&CatalogDoc>) =
+        hits.iter().copied().partition(|doc| fields_agree(doc, row));
     if full.len() == 1 && conflicts.is_empty() {
         return decide(row, job, exclude_drafts, full[0]);
     }
@@ -1509,7 +1481,13 @@ fn match_without_identifier(
                 && fields_agree(doc, row)
         });
         if bare {
-            return link_value(row, REVIEW, Some("no_customer_attribution"), None, Vec::new());
+            return link_value(
+                row,
+                REVIEW,
+                Some("no_customer_attribution"),
+                None,
+                Vec::new(),
+            );
         }
         return link_value(row, NONE, None, None, Vec::new());
     }
@@ -1532,7 +1510,13 @@ fn decide(row: &InputRow, job: &OpenJob, exclude_drafts: bool, doc: &CatalogDoc)
         && doc.state != "draft"
         && !linked_to_this_job(doc, job.id)
     {
-        return link_value(row, REVIEW, Some("no_customer_attribution"), None, Vec::new());
+        return link_value(
+            row,
+            REVIEW,
+            Some("no_customer_attribution"),
+            None,
+            Vec::new(),
+        );
     }
     match proposal(row) {
         Proposal::None => {
@@ -1557,13 +1541,19 @@ fn decide_whole(row: &InputRow, job: &OpenJob, doc: &CatalogDoc) -> Value {
             .iter()
             .any(|alloc| alloc.job_id == job.id && alloc.percent != Decimal::ONE_HUNDRED)
     });
-    let other = doc.lines.iter().any(|line| {
-        line.allocations
-            .iter()
-            .any(|alloc| alloc.job_id != job.id)
-    }) || (doc.header_job.is_some() && doc.header_job != Some(job.id) && no_line_allocations(doc));
+    let other = doc
+        .lines
+        .iter()
+        .any(|line| line.allocations.iter().any(|alloc| alloc.job_id != job.id))
+        || (doc.header_job.is_some() && doc.header_job != Some(job.id) && no_line_allocations(doc));
     if differs {
-        return link_value(row, REVIEW, Some("allocation_differs"), Some(doc), Vec::new());
+        return link_value(
+            row,
+            REVIEW,
+            Some("allocation_differs"),
+            Some(doc),
+            Vec::new(),
+        );
     }
     if other {
         return link_value(
@@ -1587,10 +1577,22 @@ fn decide_share(row: &InputRow, job: &OpenJob, doc: &CatalogDoc, share: Decimal)
         })
         .collect();
     if exact.is_empty() {
-        return link_value(row, REVIEW, Some("percent_not_exact"), Some(doc), Vec::new());
+        return link_value(
+            row,
+            REVIEW,
+            Some("percent_not_exact"),
+            Some(doc),
+            Vec::new(),
+        );
     }
     if exact.len() > 1 {
-        return link_value(row, REVIEW, Some("line_split_required"), Some(doc), Vec::new());
+        return link_value(
+            row,
+            REVIEW,
+            Some("line_split_required"),
+            Some(doc),
+            Vec::new(),
+        );
     }
     let (index, percent) = exact[0];
     let line = &doc.lines[index];
@@ -1598,14 +1600,30 @@ fn decide_share(row: &InputRow, job: &OpenJob, doc: &CatalogDoc, share: Decimal)
         if existing.percent == percent {
             return link_value(row, LINKED, None, Some(doc), Vec::new());
         }
-        return link_value(row, REVIEW, Some("allocation_differs"), Some(doc), Vec::new());
+        return link_value(
+            row,
+            REVIEW,
+            Some("allocation_differs"),
+            Some(doc),
+            Vec::new(),
+        );
     }
-    if line.allocations.is_empty() && doc.header_job == Some(job.id) && percent != Decimal::ONE_HUNDRED
+    if line.allocations.is_empty()
+        && doc.header_job == Some(job.id)
+        && percent != Decimal::ONE_HUNDRED
     {
-        return link_value(row, REVIEW, Some("header_linked_partial"), Some(doc), Vec::new());
+        return link_value(
+            row,
+            REVIEW,
+            Some("header_linked_partial"),
+            Some(doc),
+            Vec::new(),
+        );
     }
     if line.allocations.iter().any(|alloc| alloc.job_id != job.id)
-        || (doc.header_job.is_some() && doc.header_job != Some(job.id) && line.allocations.is_empty())
+        || (doc.header_job.is_some()
+            && doc.header_job != Some(job.id)
+            && line.allocations.is_empty())
     {
         return link_value(
             row,
@@ -1620,11 +1638,10 @@ fn decide_share(row: &InputRow, job: &OpenJob, doc: &CatalogDoc, share: Decimal)
 
 fn linked_to_this_job(doc: &CatalogDoc, job_id: Uuid) -> bool {
     doc.header_job == Some(job_id)
-        || doc.lines.iter().any(|line| {
-            line.allocations
-                .iter()
-                .any(|alloc| alloc.job_id == job_id)
-        })
+        || doc
+            .lines
+            .iter()
+            .any(|line| line.allocations.iter().any(|alloc| alloc.job_id == job_id))
 }
 
 fn header_only(doc: &CatalogDoc, job_id: Uuid) -> bool {
@@ -1722,11 +1739,7 @@ fn alternatives(docs: &[&CatalogDoc]) -> Vec<Value> {
 
 fn candidate(doc: &CatalogDoc, row: Option<&InputRow>) -> Value {
     let proposed = row.map(proposal).unwrap_or(Proposal::None);
-    let original = doc
-        .references
-        .first()
-        .cloned()
-        .unwrap_or_default();
+    let original = doc.references.first().cloned().unwrap_or_default();
     json!({
         "document_kind": doc.kind,
         "document_id": doc.id,
@@ -1803,10 +1816,7 @@ fn proposed_line(
     proposed: &Proposal,
 ) -> (Option<String>, Option<String>) {
     match proposed {
-        Proposal::Whole => (
-            Some("100".to_owned()),
-            Some(money(line.base_amount)),
-        ),
+        Proposal::Whole => (Some("100".to_owned()), Some(money(line.base_amount))),
         Proposal::Share(share) => {
             let exact: Vec<usize> = doc
                 .lines
@@ -1924,7 +1934,8 @@ fn identifier_ok(doc: &CatalogDoc, row: &InputRow) -> bool {
 }
 
 fn token_hit(doc: &CatalogDoc, token: &str) -> bool {
-    same_text(&doc.document_number, token) || doc.references.iter().any(|value| same_text(value, token))
+    same_text(&doc.document_number, token)
+        || doc.references.iter().any(|value| same_text(value, token))
 }
 
 fn fields_agree(doc: &CatalogDoc, row: &InputRow) -> bool {
@@ -1948,7 +1959,9 @@ fn fields_agree(doc: &CatalogDoc, row: &InputRow) -> bool {
     } else if row.amount_role.as_deref() != Some("project_allocation") {
         return false;
     }
-    if !row.source_customer.trim().is_empty() && !same_text(&doc.customer_name, &row.source_customer) {
+    if !row.source_customer.trim().is_empty()
+        && !same_text(&doc.customer_name, &row.source_customer)
+    {
         return false;
     }
     true
@@ -2022,7 +2035,9 @@ fn input_from_json(row: PreviewRow, index: usize, default_role: Option<&str>) ->
             sheet: locator
                 .and_then(|item| item.sheet.clone())
                 .unwrap_or_else(|| "rows".to_owned()),
-            row: locator.and_then(|item| item.row).unwrap_or((index + 1) as i64),
+            row: locator
+                .and_then(|item| item.row)
+                .unwrap_or((index + 1) as i64),
             page: locator.and_then(|item| item.page),
         },
         row.document_kind.as_deref().and_then(canonical_kind),
@@ -2161,14 +2176,28 @@ fn labeled_rows(sheet: &Sheet, default_role: Option<&str>) -> Vec<InputRow> {
             .collect::<Vec<_>>()
             .join(" ");
         if text.is_empty() {
-            push_labeled(&mut out, &mut current, &sheet.name, start, page, default_role);
+            push_labeled(
+                &mut out,
+                &mut current,
+                &sheet.name,
+                start,
+                page,
+                default_role,
+            );
             continue;
         }
         let Some((key, value)) = split_label(&text) else {
             continue;
         };
         if current.contains_key(key) {
-            push_labeled(&mut out, &mut current, &sheet.name, start, page, default_role);
+            push_labeled(
+                &mut out,
+                &mut current,
+                &sheet.name,
+                start,
+                page,
+                default_role,
+            );
             start = row.number as i64;
         }
         if current.is_empty() {
@@ -2176,7 +2205,14 @@ fn labeled_rows(sheet: &Sheet, default_role: Option<&str>) -> Vec<InputRow> {
         }
         current.insert(key, value);
     }
-    push_labeled(&mut out, &mut current, &sheet.name, start, page, default_role);
+    push_labeled(
+        &mut out,
+        &mut current,
+        &sheet.name,
+        start,
+        page,
+        default_role,
+    );
     out
 }
 
@@ -2236,9 +2272,8 @@ fn header_key(value: &str) -> Option<&'static str> {
         "document_type" | "document_kind" | "kind" => Some("kind"),
         "original_reference" | "source_reference" | "reference" => Some("reference"),
         "internal_number" | "document_number" | "source_number" | "zoom_number" => Some("number"),
-        "document_date" | "source_date" | "date" | "invoice_date" | "bill_date" | "expense_date" => {
-            Some("date")
-        }
+        "document_date" | "source_date" | "date" | "invoice_date" | "bill_date"
+        | "expense_date" => Some("date"),
         "currency" | "source_currency" => Some("currency"),
         "payee" | "source_payee" | "supplier" | "supplier_name" => Some("payee"),
         "customer" | "source_customer" | "client" => Some("customer"),
@@ -2290,7 +2325,10 @@ fn row_from_map(
     let (total_text, share_text) = if has_total || has_share {
         (
             values.get("document_total").cloned().unwrap_or_default(),
-            values.get("project_allocation").cloned().unwrap_or_default(),
+            values
+                .get("project_allocation")
+                .cloned()
+                .unwrap_or_default(),
         )
     } else if single {
         let amount = values.get("amount").cloned().unwrap_or_default();
@@ -2313,7 +2351,10 @@ fn row_from_map(
         values.get("currency").cloned().unwrap_or_default(),
         total_text,
         share_text,
-        clean_party("payee", values.get("payee").map(String::as_str).unwrap_or("")),
+        clean_party(
+            "payee",
+            values.get("payee").map(String::as_str).unwrap_or(""),
+        ),
         clean_party(
             "customer",
             values.get("customer").map(String::as_str).unwrap_or(""),
@@ -2343,17 +2384,14 @@ fn build_row(
     let (mut document_total, total_problem) = read_row_amount(&source_amount);
     let (share, share_problem) = read_row_amount(&project_allocation);
     let amount_problem = total_problem.or(share_problem);
-    let amount_text = document_total
-        .or(share)
-        .map(money)
-        .or_else(|| {
-            let text = source_amount.trim();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text.to_owned())
-            }
-        });
+    let amount_text = document_total.or(share).map(money).or_else(|| {
+        let text = source_amount.trim();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text.to_owned())
+        }
+    });
     let mut amount_role = amount_role;
     let mut project_allocation = share;
     if amount_role.is_none() && !single_amount {
@@ -2409,7 +2447,9 @@ fn read_row_date(value: &str) -> (Option<String>, String, Option<&'static str>) 
     }
     match import_parse::read_date(trimmed, None, CellKind::Text) {
         Ok(read) => (Some(read.iso.clone()), read.iso, None),
-        Err(error) if error.code == "ambiguous_date" => (None, trimmed.to_owned(), Some("ambiguous_date")),
+        Err(error) if error.code == "ambiguous_date" => {
+            (None, trimmed.to_owned(), Some("ambiguous_date"))
+        }
         Err(_) => (None, trimmed.to_owned(), Some("ambiguous_date")),
     }
 }
@@ -2424,7 +2464,11 @@ fn read_row_currency(value: &str) -> (Option<String>, Option<&'static str>) {
         .filter(|character| character.is_ascii_alphabetic())
         .flat_map(|character| character.to_uppercase())
         .collect();
-    if letters.len() == 3 && letters.chars().all(|character| character.is_ascii_uppercase()) {
+    if letters.len() == 3
+        && letters
+            .chars()
+            .all(|character| character.is_ascii_uppercase())
+    {
         (Some(letters), None)
     } else {
         (None, Some("ambiguous_currency"))

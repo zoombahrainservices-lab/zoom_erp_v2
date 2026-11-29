@@ -23,7 +23,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         .fetch_one(&migrator)
         .await
         .unwrap();
-    assert_eq!(database, "zoom_accounting_test", "refusing to write {database}");
+    assert_eq!(
+        database, "zoom_accounting_test",
+        "refusing to write {database}"
+    );
     let mit_before = mit_snapshot(&migrator).await;
     cleanup(&migrator).await;
 
@@ -216,14 +219,21 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         assert_eq!(link["status"], "ready_to_link", "{id} {link}");
         assert_eq!(link["label"], "Ready to link", "{link}");
     }
-    assert_eq!(tally(&migrator, company).await, preview_before, "preview wrote");
+    assert_eq!(
+        tally(&migrator, company).await,
+        preview_before,
+        "preview wrote"
+    );
 
-    let confirm_body = confirm_whole(&job_id, &[
-        ("inv", "sales_invoice", &invoice),
-        ("photo", "supplier_bill", &photo),
-        ("ads", "supplier_bill", &ads),
-        ("exp", "direct_expense", &souvenirs),
-    ]);
+    let confirm_body = confirm_whole(
+        &job_id,
+        &[
+            ("inv", "sales_invoice", &invoice),
+            ("photo", "supplier_bill", &photo),
+            ("ads", "supplier_bill", &ads),
+            ("exp", "direct_expense", &souvenirs),
+        ],
+    );
     let (status, applied) = confirm(&app, &admin, company, &job_id, &confirm_body).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
     assert!(
@@ -235,19 +245,39 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         "{applied}"
     );
     let after = tally(&migrator, company).await;
-    assert_eq!(after.invoices, before.invoices, "confirm created an invoice");
+    assert_eq!(
+        after.invoices, before.invoices,
+        "confirm created an invoice"
+    );
     assert_eq!(after.bills, before.bills, "confirm created a bill");
-    assert_eq!(after.expenses, before.expenses, "confirm created an expense");
+    assert_eq!(
+        after.expenses, before.expenses,
+        "confirm created an expense"
+    );
     assert_eq!(after.parties, before.parties, "confirm created a party");
     assert_eq!(after.journals, before.journals, "confirm created a journal");
-    assert_eq!(after.allocations, before.allocations + 4, "{before:?} {after:?}");
+    assert_eq!(
+        after.allocations,
+        before.allocations + 4,
+        "{before:?} {after:?}"
+    );
     eprintln!(
         "66.67 counts before confirm invoices={} bills={} expenses={} parties={} journals={} allocations={}",
-        before.invoices, before.bills, before.expenses, before.parties, before.journals, before.allocations
+        before.invoices,
+        before.bills,
+        before.expenses,
+        before.parties,
+        before.journals,
+        before.allocations
     );
     eprintln!(
         "66.67 counts after confirm invoices={} bills={} expenses={} parties={} journals={} allocations={}",
-        after.invoices, after.bills, after.expenses, after.parties, after.journals, after.allocations
+        after.invoices,
+        after.bills,
+        after.expenses,
+        after.parties,
+        after.journals,
+        after.allocations
     );
     let figures = job_profit(&app, &admin, company, &job_id).await;
     assert_eq!(figures["revenue"], "3000.000", "{figures}");
@@ -269,7 +299,9 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         .await
         .unwrap();
     assert!(
-        origins.iter().all(|(origin, actor)| origin == "manual" && *actor == admin_id),
+        origins
+            .iter()
+            .all(|(origin, actor)| origin == "manual" && *actor == admin_id),
         "{origins:?}"
     );
 
@@ -392,8 +424,7 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         assert_eq!(link["status"], "needs_review", "{id} {link}");
         assert_eq!(link["reason"], "reference_conflict", "{id} {link}");
         assert_eq!(
-            link["candidate"]["document_id"],
-            invoice,
+            link["candidate"]["document_id"], invoice,
             "substituted a different document: {link}"
         );
     }
@@ -464,7 +495,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         }),
     )
     .await;
-    assert_eq!(by_client(&repeated, "lens")["candidate"]["document_id"], lens_dup);
+    assert_eq!(
+        by_client(&repeated, "lens")["candidate"]["document_id"],
+        lens_dup
+    );
     assert_eq!(by_client(&repeated, "ads-dup")["status"], "no_match");
     assert_eq!(by_client(&repeated, "ads-dup")["label"], "No match");
 
@@ -498,7 +532,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     .await;
     let bare_link = by_client(&unattributed, "bare");
     assert_eq!(bare_link["status"], "needs_review", "{bare_link}");
-    assert_eq!(bare_link["reason"], "no_customer_attribution", "{bare_link}");
+    assert_eq!(
+        bare_link["reason"], "no_customer_attribution",
+        "{bare_link}"
+    );
     assert!(bare_link["candidate"].is_null(), "{bare_link}");
     let found = ok(
         &app,
@@ -632,13 +669,12 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         "100",
     )
     .await;
-    let linked_customer_before: Option<Uuid> = sqlx::query_scalar(
-        "SELECT customer_organization_id FROM direct_expenses WHERE id = $1",
-    )
-    .bind(Uuid::parse_str(&linked_null).unwrap())
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let linked_customer_before: Option<Uuid> =
+        sqlx::query_scalar("SELECT customer_organization_id FROM direct_expenses WHERE id = $1")
+            .bind(Uuid::parse_str(&linked_null).unwrap())
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     assert!(linked_customer_before.is_none());
     let linked_allocations = tally(&migrator, company).await.allocations;
     let linked_preview = preview_rows(
@@ -652,12 +688,18 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     let linked_link = by_client(&linked_preview, "linked-null");
     assert_eq!(linked_link["status"], "already_linked", "{linked_link}");
     assert_eq!(linked_link["label"], "Already linked", "{linked_link}");
-    assert_eq!(linked_link["candidate"]["document_id"], linked_null, "{linked_link}");
+    assert_eq!(
+        linked_link["candidate"]["document_id"], linked_null,
+        "{linked_link}"
+    );
     assert!(
         linked_link["candidate"]["customer_organization_id"].is_null(),
         "{linked_link}"
     );
-    assert_eq!(tally(&migrator, company).await.allocations, linked_allocations);
+    assert_eq!(
+        tally(&migrator, company).await.allocations,
+        linked_allocations
+    );
     let linked_confirm = line_confirm(
         &job_id,
         "linked-null",
@@ -668,18 +710,24 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         "100",
         false,
     );
-    let (linked_status, linked_body) = confirm(&app, &admin, company, &job_id, &linked_confirm).await;
+    let (linked_status, linked_body) =
+        confirm(&app, &admin, company, &job_id, &linked_confirm).await;
     assert_eq!(linked_status, StatusCode::OK, "{linked_body}");
-    assert_eq!(linked_body["results"][0]["status"], "already_linked", "{linked_body}");
+    assert_eq!(
+        linked_body["results"][0]["status"], "already_linked",
+        "{linked_body}"
+    );
     assert_eq!(linked_body["results"][0]["applied"], false, "{linked_body}");
-    assert_eq!(tally(&migrator, company).await.allocations, linked_allocations);
-    let linked_customer_after: Option<Uuid> = sqlx::query_scalar(
-        "SELECT customer_organization_id FROM direct_expenses WHERE id = $1",
-    )
-    .bind(Uuid::parse_str(&linked_null).unwrap())
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    assert_eq!(
+        tally(&migrator, company).await.allocations,
+        linked_allocations
+    );
+    let linked_customer_after: Option<Uuid> =
+        sqlx::query_scalar("SELECT customer_organization_id FROM direct_expenses WHERE id = $1")
+            .bind(Uuid::parse_str(&linked_null).unwrap())
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     assert!(linked_customer_after.is_none());
 
     let open_null = posted_expense(
@@ -706,7 +754,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     .await;
     let open_link = by_client(&open_preview, "open-null");
     assert_eq!(open_link["status"], "needs_review", "{open_link}");
-    assert_eq!(open_link["reason"], "no_customer_attribution", "{open_link}");
+    assert_eq!(
+        open_link["reason"], "no_customer_attribution",
+        "{open_link}"
+    );
     assert!(open_link["candidate"].is_null(), "{open_link}");
     let (open_status, open_body) = confirm(
         &app,
@@ -724,14 +775,16 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     )
     .await;
     assert_eq!(open_status, StatusCode::BAD_REQUEST, "{open_body}");
-    assert_eq!(tally(&migrator, company).await.allocations, open_allocations);
-    let open_customer: Option<Uuid> = sqlx::query_scalar(
-        "SELECT customer_organization_id FROM direct_expenses WHERE id = $1",
-    )
-    .bind(Uuid::parse_str(&open_null).unwrap())
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    assert_eq!(
+        tally(&migrator, company).await.allocations,
+        open_allocations
+    );
+    let open_customer: Option<Uuid> =
+        sqlx::query_scalar("SELECT customer_organization_id FROM direct_expenses WHERE id = $1")
+            .bind(Uuid::parse_str(&open_null).unwrap())
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     assert!(open_customer.is_none());
 
     let header_bill = draft_bill(
@@ -795,12 +848,16 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     let (part_status, part_body) = confirm(&app, &admin, company, &job_id, &part_confirm).await;
     assert_eq!(part_status, StatusCode::CONFLICT, "{part_body}");
     assert_eq!(part_body["error"], "document_has_job", "{part_body}");
-    assert_eq!(tally(&migrator, company).await.allocations, allocations_before_partial);
-    let header_job: Option<Uuid> = sqlx::query_scalar("SELECT job_id FROM supplier_bills WHERE id = $1")
-        .bind(Uuid::parse_str(&header_bill.id).unwrap())
-        .fetch_one(&migrator)
-        .await
-        .unwrap();
+    assert_eq!(
+        tally(&migrator, company).await.allocations,
+        allocations_before_partial
+    );
+    let header_job: Option<Uuid> =
+        sqlx::query_scalar("SELECT job_id FROM supplier_bills WHERE id = $1")
+            .bind(Uuid::parse_str(&header_bill.id).unwrap())
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     assert_eq!(header_job, Some(Uuid::parse_str(&job_id).unwrap()));
 
     let split = draft_bill_lines(
@@ -824,7 +881,16 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         None,
     )
     .await;
-    issue_draft(&app, &admin, company, "bills", &split.id, &split.version, "split-post").await;
+    issue_draft(
+        &app,
+        &admin,
+        company,
+        "bills",
+        &split.id,
+        &split.version,
+        "split-post",
+    )
+    .await;
     let split_preview = preview_rows(
         &app,
         &admin,
@@ -865,7 +931,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         &json!({"rows": [row("odd", "supplier_bill", "ODD-300", "", "2026-05-06", "300.000", "100.000", "Lens Studio", "MIT")]}),
     )
     .await;
-    assert_eq!(by_client(&odd_preview, "odd")["reason"], "percent_not_exact");
+    assert_eq!(
+        by_client(&odd_preview, "odd")["reason"],
+        "percent_not_exact"
+    );
     let _ = odd;
 
     let shared = posted_bill(
@@ -893,8 +962,26 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         .as_str()
         .unwrap()
         .to_owned();
-    allocate(&app, &admin, company, &job_id, "bill_line", &shared_line, "60").await;
-    allocate(&app, &admin, company, &other_id, "bill_line", &shared_line, "40").await;
+    allocate(
+        &app,
+        &admin,
+        company,
+        &job_id,
+        "bill_line",
+        &shared_line,
+        "60",
+    )
+    .await;
+    allocate(
+        &app,
+        &admin,
+        company,
+        &other_id,
+        "bill_line",
+        &shared_line,
+        "40",
+    )
+    .await;
     let shared_preview = preview_rows(
         &app,
         &admin,
@@ -908,26 +995,73 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         }),
     )
     .await;
-    assert_eq!(by_client(&shared_preview, "same")["status"], "already_linked");
+    assert_eq!(
+        by_client(&shared_preview, "same")["status"],
+        "already_linked"
+    );
     assert_eq!(by_client(&shared_preview, "diff")["status"], "needs_review");
-    let same_confirm = line_confirm(&job_id, "same", "supplier_bill", &shared, "bill_line", &shared_line, "60", false);
+    let same_confirm = line_confirm(
+        &job_id,
+        "same",
+        "supplier_bill",
+        &shared,
+        "bill_line",
+        &shared_line,
+        "60",
+        false,
+    );
     let (same_status, same_body) = confirm(&app, &admin, company, &job_id, &same_confirm).await;
     assert_eq!(same_status, StatusCode::OK, "{same_body}");
     assert_eq!(same_body["results"][0]["applied"], false, "{same_body}");
-    let diff_confirm = line_confirm(&job_id, "diff", "supplier_bill", &shared, "bill_line", &shared_line, "50", false);
+    let diff_confirm = line_confirm(
+        &job_id,
+        "diff",
+        "supplier_bill",
+        &shared,
+        "bill_line",
+        &shared_line,
+        "50",
+        false,
+    );
     let active_before = active_percents(&migrator, &shared_line).await;
     let (diff_status, diff_body) = confirm(&app, &admin, company, &job_id, &diff_confirm).await;
     assert_eq!(diff_status, StatusCode::CONFLICT, "{diff_body}");
     assert_eq!(diff_body["error"], "allocation_exists", "{diff_body}");
-    assert_eq!(active_percents(&migrator, &shared_line).await, active_before);
-    let replace_confirm = line_confirm(&job_id, "diff", "supplier_bill", &shared, "bill_line", &shared_line, "50", true);
-    let (replace_status, replace_body) = confirm(&app, &admin, company, &job_id, &replace_confirm).await;
+    assert_eq!(
+        active_percents(&migrator, &shared_line).await,
+        active_before
+    );
+    let replace_confirm = line_confirm(
+        &job_id,
+        "diff",
+        "supplier_bill",
+        &shared,
+        "bill_line",
+        &shared_line,
+        "50",
+        true,
+    );
+    let (replace_status, replace_body) =
+        confirm(&app, &admin, company, &job_id, &replace_confirm).await;
     assert_eq!(replace_status, StatusCode::OK, "{replace_body}");
-    assert_eq!(replace_body["results"][0]["changed"], true, "{replace_body}");
+    assert_eq!(
+        replace_body["results"][0]["changed"], true,
+        "{replace_body}"
+    );
     let replaced = active_percents(&migrator, &shared_line).await;
     assert_eq!(replaced.len(), 2, "{replaced:?}");
-    assert!(replaced.iter().any(|(_, percent)| percent == "50" || percent.starts_with("50.")), "{replaced:?}");
-    assert!(replaced.iter().any(|(_, percent)| percent == "40" || percent.starts_with("40.")), "{replaced:?}");
+    assert!(
+        replaced
+            .iter()
+            .any(|(_, percent)| percent == "50" || percent.starts_with("50.")),
+        "{replaced:?}"
+    );
+    assert!(
+        replaced
+            .iter()
+            .any(|(_, percent)| percent == "40" || percent.starts_with("40.")),
+        "{replaced:?}"
+    );
 
     let missing = preview_rows(
         &app,
@@ -972,7 +1106,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     .await;
     let page_link = by_client(&paged, "page");
     assert_eq!(page_link["status"], "ready_to_link", "{page_link}");
-    assert_eq!(page_link["candidate"]["document_id"], first_page, "{page_link}");
+    assert_eq!(
+        page_link["candidate"]["document_id"], first_page,
+        "{page_link}"
+    );
 
     let draft = draft_bill(
         &app,
@@ -1007,11 +1144,17 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
     let draft_link = by_client(&draft_preview, "draft");
     assert_eq!(draft_link["status"], "needs_review", "{draft_link}");
     assert_eq!(draft_link["reason"], "draft_excluded", "{draft_link}");
-    assert_eq!(draft_link["candidate"]["counts_in_profit"], false, "{draft_link}");
+    assert_eq!(
+        draft_link["candidate"]["counts_in_profit"], false,
+        "{draft_link}"
+    );
     let draft_source = ok(
         &app,
         "GET",
-        &format!("/companies/{company}/job-sources/supplier_bill/{}", draft.id),
+        &format!(
+            "/companies/{company}/job-sources/supplier_bill/{}",
+            draft.id
+        ),
         &admin,
         None,
     )
@@ -1051,7 +1194,11 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         &json!({"rows": [row("hidden", "sales_invoice", "ALLOC-3000", "", "2026-04-01", "3000.000", "3000.000", "", "MIT")]}),
     )
     .await;
-    assert_eq!(by_client(&hidden_doc, "hidden")["status"], "no_match", "{hidden_doc}");
+    assert_eq!(
+        by_client(&hidden_doc, "hidden")["status"],
+        "no_match",
+        "{hidden_doc}"
+    );
     let hidden_find = ok(
         &app,
         "GET",
@@ -1060,7 +1207,10 @@ async fn project_allocation_import_matches_and_confirms_without_new_documents() 
         None,
     )
     .await;
-    assert!(hidden_find["documents"].as_array().unwrap().is_empty(), "{hidden_find}");
+    assert!(
+        hidden_find["documents"].as_array().unwrap().is_empty(),
+        "{hidden_find}"
+    );
     let (missing_doc, missing_body) = confirm(
         &app,
         &limited,
@@ -1076,9 +1226,23 @@ document_type,original_reference,document_date,currency,payee,customer,amount,am
 supplier_bill,ADW-ALLOC,2026-04-03,BHD,AdWorks Media,MIT,500.000,unspecified
 supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_document
 ";
-    let role_preview = preview_file(&app, &admin, company, &job_id, "K_amount_column.csv", role_csv).await;
-    assert_eq!(by_reference(&role_preview, "ADW-ALLOC")["reason"], "amount_role_required");
-    assert_eq!(by_reference(&role_preview, "LENS-ALLOC")["status"], "already_linked");
+    let role_preview = preview_file(
+        &app,
+        &admin,
+        company,
+        &job_id,
+        "K_amount_column.csv",
+        role_csv,
+    )
+    .await;
+    assert_eq!(
+        by_reference(&role_preview, "ADW-ALLOC")["reason"],
+        "amount_role_required"
+    );
+    assert_eq!(
+        by_reference(&role_preview, "LENS-ALLOC")["status"],
+        "already_linked"
+    );
 
     let fresh = issue_invoice(
         &app,
@@ -1109,7 +1273,16 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
     .unwrap();
     assert_eq!(whole_origin, 1);
 
-    let race = issue_invoice(&app, &admin, company, &books, "2026-07-02", "RACE-100", "21.000").await;
+    let race = issue_invoice(
+        &app,
+        &admin,
+        company,
+        &books,
+        "2026-07-02",
+        "RACE-100",
+        "21.000",
+    )
+    .await;
     let race_source = ok(
         &app,
         "GET",
@@ -1122,8 +1295,26 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
         .as_str()
         .unwrap()
         .to_owned();
-    let first = line_confirm(&job_id, "race-a", "sales_invoice", &race, "invoice_line", &race_line, "60", false);
-    let second = line_confirm(&other_id, "race-b", "sales_invoice", &race, "invoice_line", &race_line, "60", false);
+    let first = line_confirm(
+        &job_id,
+        "race-a",
+        "sales_invoice",
+        &race,
+        "invoice_line",
+        &race_line,
+        "60",
+        false,
+    );
+    let second = line_confirm(
+        &other_id,
+        "race-b",
+        "sales_invoice",
+        &race,
+        "invoice_line",
+        &race_line,
+        "60",
+        false,
+    );
     let (left, right) = tokio::join!(
         confirm(&app, &admin, company, &job_id, &first),
         confirm(&app, &admin, company, &other_id, &second),
@@ -1133,7 +1324,11 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
         statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::UNPROCESSABLE_ENTITY),
         "{left:?} {right:?}"
     );
-    let over = if left.0 == StatusCode::UNPROCESSABLE_ENTITY { &left.1 } else { &right.1 };
+    let over = if left.0 == StatusCode::UNPROCESSABLE_ENTITY {
+        &left.1
+    } else {
+        &right.1
+    };
     assert_eq!(over["error"], "allocation_over_line", "{over}");
     assert!(over.get("remaining_percent").is_some(), "{over}");
     let race_rows: i64 = sqlx::query_scalar(
@@ -1145,8 +1340,26 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
     .unwrap();
     assert_eq!(race_rows, 1, "both racing confirms were stored");
 
-    let kept = issue_invoice(&app, &admin, company, &books, "2026-07-03", "BATCH-KEEP", "4.000").await;
-    let failed = issue_invoice(&app, &admin, company, &books, "2026-07-04", "BATCH-RETRY", "6.000").await;
+    let kept = issue_invoice(
+        &app,
+        &admin,
+        company,
+        &books,
+        "2026-07-03",
+        "BATCH-KEEP",
+        "4.000",
+    )
+    .await;
+    let failed = issue_invoice(
+        &app,
+        &admin,
+        company,
+        &books,
+        "2026-07-04",
+        "BATCH-RETRY",
+        "6.000",
+    )
+    .await;
     let failed_source = ok(
         &app,
         "GET",
@@ -1169,7 +1382,11 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
         "lines": [{"source_kind": "invoice_line", "source_line_id": failed_line, "percent": "150"}]
     }));
     let (batch_status, batch_body) = confirm(&app, &admin, company, &job_id, &batch).await;
-    assert_eq!(batch_status, StatusCode::UNPROCESSABLE_ENTITY, "{batch_body}");
+    assert_eq!(
+        batch_status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{batch_body}"
+    );
     let kept_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM job_allocations WHERE document_id = $1 AND released_at IS NULL",
     )
@@ -1177,7 +1394,10 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
     .fetch_one(&migrator)
     .await
     .unwrap();
-    assert_eq!(kept_rows, 1, "the first document of the interrupted batch was lost");
+    assert_eq!(
+        kept_rows, 1,
+        "the first document of the interrupted batch was lost"
+    );
     let failed_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM job_allocations WHERE document_id = $1 AND released_at IS NULL",
     )
@@ -1186,7 +1406,13 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
     .await
     .unwrap();
     assert_eq!(failed_rows, 0);
-    let mut retry = confirm_whole(&job_id, &[("keep", "sales_invoice", &kept), ("fail", "sales_invoice", &failed)]);
+    let mut retry = confirm_whole(
+        &job_id,
+        &[
+            ("keep", "sales_invoice", &kept),
+            ("fail", "sales_invoice", &failed),
+        ],
+    );
     let (retry_status, retry_body) = confirm(&app, &admin, company, &job_id, &retry).await;
     assert_eq!(retry_status, StatusCode::OK, "{retry_body}");
     assert_eq!(retry_body["results"][0]["applied"], false, "{retry_body}");
@@ -1237,7 +1463,16 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
     )
     .await;
     let pdf_invoice = pdf_draft["id"].as_str().unwrap().to_owned();
-    classify(&app, &admin, company, "sales_invoice", &pdf_invoice, None, Some(&job_id)).await;
+    classify(
+        &app,
+        &admin,
+        company,
+        "sales_invoice",
+        &pdf_invoice,
+        None,
+        Some(&job_id),
+    )
+    .await;
     let pdf_version = reload_version(&app, &admin, company, "invoices", &pdf_invoice).await;
     issue_draft(
         &app,
@@ -1261,15 +1496,26 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
     )
     .await;
     assert_eq!(pdf_preview["writes"], false, "{pdf_preview}");
-    assert_eq!(by_reference(&pdf_preview, "mit-invoice-one")["status"], "already_linked", "{pdf_preview}");
-    assert_eq!(tally(&migrator, company).await, pdf_counts, "pdf preview wrote");
+    assert_eq!(
+        by_reference(&pdf_preview, "mit-invoice-one")["status"],
+        "already_linked",
+        "{pdf_preview}"
+    );
+    assert_eq!(
+        tally(&migrator, company).await,
+        pdf_counts,
+        "pdf preview wrote"
+    );
 
     let no_client = ok(
         &app,
         "POST",
         &format!("/companies/{company}/jobs"),
         &admin,
-        Some(&json!({"code": "ALLOC-NONE", "name": "No client", "vertical_id": books.vertical}).to_string()),
+        Some(
+            &json!({"code": "ALLOC-NONE", "name": "No client", "vertical_id": books.vertical})
+                .to_string(),
+        ),
     )
     .await;
     let no_client_id = no_client["job"]["id"].as_str().unwrap();
@@ -1281,11 +1527,17 @@ supplier_bill,LENS-ALLOC,2026-04-02,BHD,Lens Studio,MIT,300.000,allocate_whole_d
         &json!({"rows": [row("x", "sales_invoice", "ALLOC-3000", "", "2026-04-01", "3000.000", "3000.000", "", "MIT")]}),
     )
     .await;
-    assert_eq!(by_client(&no_client_preview, "x")["reason"], "project_has_no_client");
+    assert_eq!(
+        by_client(&no_client_preview, "x")["reason"],
+        "project_has_no_client"
+    );
 
     cleanup(&migrator).await;
     let mit_after = mit_snapshot(&migrator).await;
-    assert_eq!(mit_after, mit_before, "Zoom Project Summary Test changed\n{mit_before}\n{mit_after}");
+    assert_eq!(
+        mit_after, mit_before,
+        "Zoom Project Summary Test changed\n{mit_before}\n{mit_after}"
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1406,23 +1658,69 @@ struct Books {
 }
 
 async fn setup_books(app: &axum::Router, admin: &str, migrator: &PgPool, company: Uuid) -> Books {
-    ok(app, "POST", &format!("/companies/{company}/accounting-settings"), admin, None).await;
+    ok(
+        app,
+        "POST",
+        &format!("/companies/{company}/accounting-settings"),
+        admin,
+        None,
+    )
+    .await;
     ok(
         app,
         "POST",
         &format!("/companies/{company}/fiscal-periods"),
         admin,
-        Some(&json!({"name": "2026", "starts_on": "2026-01-01", "ends_on": "2026-12-31"}).to_string()),
+        Some(
+            &json!({"name": "2026", "starts_on": "2026-01-01", "ends_on": "2026-12-31"})
+                .to_string(),
+        ),
     )
     .await;
     let cash = account(app, admin, company, "1200", "Cash", "asset", "asset").await;
     let receivable = account(app, admin, company, "1100", "Receivable", "asset", "asset").await;
     let input = account(app, admin, company, "1300", "Input VAT", "asset", "asset").await;
-    let payable = account(app, admin, company, "2000", "Payable", "liability", "liability").await;
-    let output = account(app, admin, company, "2100", "Output VAT", "liability", "liability").await;
-    let equity = account(app, admin, company, "3900", "Opening equity", "equity", "equity").await;
+    let payable = account(
+        app,
+        admin,
+        company,
+        "2000",
+        "Payable",
+        "liability",
+        "liability",
+    )
+    .await;
+    let output = account(
+        app,
+        admin,
+        company,
+        "2100",
+        "Output VAT",
+        "liability",
+        "liability",
+    )
+    .await;
+    let equity = account(
+        app,
+        admin,
+        company,
+        "3900",
+        "Opening equity",
+        "equity",
+        "equity",
+    )
+    .await;
     let revenue = account(app, admin, company, "4000", "Sales", "income", "revenue").await;
-    let expense = account(app, admin, company, "5000", "Event costs", "expense", "cost_of_sales").await;
+    let expense = account(
+        app,
+        admin,
+        company,
+        "5000",
+        "Event costs",
+        "expense",
+        "cost_of_sales",
+    )
+    .await;
     for (role, id) in [
         ("accounts_receivable", &receivable),
         ("accounts_payable", &payable),
@@ -1572,7 +1870,17 @@ async fn draft_bill(
     price: &str,
     number: &str,
 ) -> Draft {
-    draft_bill_lines(app, token, company, books, supplier, date, number, &[(price, number)]).await
+    draft_bill_lines(
+        app,
+        token,
+        company,
+        books,
+        supplier,
+        date,
+        number,
+        &[(price, number)],
+    )
+    .await
 }
 
 async fn draft_bill_lines(
@@ -1641,10 +1949,28 @@ async fn posted_bill(
 ) -> String {
     let draft = draft_bill(app, token, company, books, supplier, date, price, number).await;
     if customer.is_some() || job.is_some() {
-        classify(app, token, company, "supplier_bill", &draft.id, customer, job).await;
+        classify(
+            app,
+            token,
+            company,
+            "supplier_bill",
+            &draft.id,
+            customer,
+            job,
+        )
+        .await;
     }
     let version = reload_version(app, token, company, "bills", &draft.id).await;
-    issue_draft(app, token, company, "bills", &draft.id, &version, &format!("alloc-post-{number}")).await;
+    issue_draft(
+        app,
+        token,
+        company,
+        "bills",
+        &draft.id,
+        &version,
+        &format!("alloc-post-{number}"),
+    )
+    .await;
     draft.id
 }
 
@@ -1695,7 +2021,16 @@ async fn posted_expense(
     )
     .await;
     let id = created["id"].as_str().unwrap().to_owned();
-    issue_draft(app, token, company, "expenses", &id, &created["version"], &format!("alloc-post-{key}")).await;
+    issue_draft(
+        app,
+        token,
+        company,
+        "expenses",
+        &id,
+        &created["version"],
+        &format!("alloc-post-{key}"),
+    )
+    .await;
     id
 }
 
@@ -1737,7 +2072,11 @@ async fn issue_draft(
     version: &Value,
     key: &str,
 ) {
-    let action = if collection == "invoices" { "issue" } else { "post" };
+    let action = if collection == "invoices" {
+        "issue"
+    } else {
+        "post"
+    };
     ok(
         app,
         "POST",
@@ -1902,8 +2241,13 @@ async fn preview_bytes(
     body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
     let request = Request::builder()
         .method("POST")
-        .uri(format!("/companies/{company}/jobs/{job}/allocation-import/preview"))
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .uri(format!(
+            "/companies/{company}/jobs/{job}/allocation-import/preview"
+        ))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .header("authorization", format!("Bearer {token}"))
         .body(Body::from(body))
         .unwrap();
@@ -1964,7 +2308,9 @@ async fn active_percents(pool: &PgPool, line: &str) -> Vec<(Uuid, String)> {
 }
 
 fn party(name: &str, customer: bool, supplier: bool) -> String {
-    let number = name.bytes().fold(7u64, |hash, byte| (hash * 131 + u64::from(byte)) % 100_000_000);
+    let number = name.bytes().fold(7u64, |hash, byte| {
+        (hash * 131 + u64::from(byte)) % 100_000_000
+    });
     json!({
         "name": name,
         "is_customer": customer,
@@ -2025,7 +2371,11 @@ fn app(config: Config) -> axum::Router {
     api_router(zoom_accounting_backend::isolated_api_state(
         pool.clone(),
         config.auth,
-        Arc::new(PgProbe::new(pool, config.query_timeout, config.database.password().to_owned())),
+        Arc::new(PgProbe::new(
+            pool,
+            config.query_timeout,
+            config.database.password().to_owned(),
+        )),
     ))
 }
 
@@ -2134,7 +2484,11 @@ async fn call(
     }
     let response = app
         .clone()
-        .oneshot(request.body(Body::from(body.unwrap_or("").to_owned())).unwrap())
+        .oneshot(
+            request
+                .body(Body::from(body.unwrap_or("").to_owned()))
+                .unwrap(),
+        )
         .await
         .unwrap();
     let status = response.status();

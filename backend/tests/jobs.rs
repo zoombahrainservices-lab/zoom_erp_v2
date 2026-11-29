@@ -3082,7 +3082,13 @@ async fn invoice_project_summary_matches_the_job_and_the_ledger() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row["revenue"].is_null() && row["cost"].is_null()),
+            .all(|row| {
+                row["revenue"].is_null()
+                    && row["cost"].is_null()
+                    && row["margin"].is_null()
+                    && row["budget_cost"].is_null()
+                    && row["budget_revenue"].is_null()
+            }),
         "{list}"
     );
     for path in ["lines", "documents"] {
@@ -6410,13 +6416,12 @@ async fn project_reports_match_business_results_and_keep_clients_apart() {
         )
         .await,
     );
-    let round_line: String = sqlx::query_scalar(
-        "SELECT id::text FROM sales_invoice_lines WHERE invoice_id = $1::uuid",
-    )
-    .bind(&round_inv)
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let round_line: String =
+        sqlx::query_scalar("SELECT id::text FROM sales_invoice_lines WHERE invoice_id = $1::uuid")
+            .bind(&round_inv)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     allocate(
         &app,
         &admin,
@@ -6468,7 +6473,10 @@ async fn project_reports_match_business_results_and_keep_clients_apart() {
     assert_eq!(mit_row["operating_expenses"], "1000.000", "{mit_row}");
     assert_eq!(mit_row["operating_profit"], "2000.000", "{mit_row}");
     assert_eq!(mit_row["margin"], "66.67", "{mit_row}");
-    assert_eq!(mit_row["posted_income"], preview["summary"]["posted_income"]);
+    assert_eq!(
+        mit_row["posted_income"],
+        preview["summary"]["posted_income"]
+    );
     assert_eq!(
         mit_row["operating_expenses"],
         preview["summary"]["operating_expenses"]
@@ -6477,7 +6485,10 @@ async fn project_reports_match_business_results_and_keep_clients_apart() {
         mit_row["capital_purchases"],
         preview["summary"]["capital_purchases"]
     );
-    assert_eq!(mit_row["cash_received"], preview["summary"]["cash_received"]);
+    assert_eq!(
+        mit_row["cash_received"],
+        preview["summary"]["cash_received"]
+    );
     assert_eq!(mit_row["cash_paid"], preview["summary"]["cash_paid"]);
     assert_eq!(
         mit_row["receivables_outstanding"],
@@ -6522,7 +6533,10 @@ async fn project_reports_match_business_results_and_keep_clients_apart() {
     );
     let page = portfolio_of(format!("{range}&limit=2")).await;
     assert_eq!(page["projects"].as_array().unwrap().len(), 2, "{page}");
-    assert!(page["totals"]["project_count"].as_i64().unwrap() > 2, "{page}");
+    assert!(
+        page["totals"]["project_count"].as_i64().unwrap() > 2,
+        "{page}"
+    );
     assert_eq!(
         page["totals"]["posted_income"],
         portfolio["totals"]["posted_income"]
@@ -6533,7 +6547,10 @@ async fn project_reports_match_business_results_and_keep_clients_apart() {
     );
     assert_eq!(cap_row["operating_expenses"], "110.000", "{cap_row}");
     assert_eq!(cap_row["capital_purchases"], "500.000", "{cap_row}");
-    assert_eq!(cap_row["operating_expenses"], march["summary"]["operating_expenses"]);
+    assert_eq!(
+        cap_row["operating_expenses"],
+        march["summary"]["operating_expenses"]
+    );
     for (from, to, cost, capital) in [
         ("2026-03-01", "2026-03-15", "150.000", "500.000"),
         ("2026-03-16", "2026-03-31", "-40.000", "0.000"),
@@ -6699,15 +6716,405 @@ fn job_ids(body: &Value) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn posted_cost_stays_separate_from_budget_and_a_repeat_shipment_starts_empty() {
+    let _gate = GATE.acquire().await.unwrap();
+    let migrator = migrator_pool();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&migrator)
+            .await
+            .unwrap(),
+        "zoom_accounting_test"
+    );
+    reset(&migrator).await;
+    create_user(&migrator, "jobs.ship", "jobs-ship-pass", false)
+        .await
+        .unwrap();
+    create_user(&migrator, "jobs.ship.viewer", "jobs-ship-viewer", false)
+        .await
+        .unwrap();
+    create_company(&migrator, "Test Jobs Shipments")
+        .await
+        .unwrap();
+    grant_membership(
+        &migrator,
+        "jobs.ship",
+        "Test Jobs Shipments",
+        "company_administrator",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
+    grant_membership(
+        &migrator,
+        "jobs.ship.viewer",
+        "Test Jobs Shipments",
+        "viewer",
+        &VerticalGrant::All,
+    )
+    .await
+    .unwrap();
+    let app = app(test_config());
+    let admin = sign_in(&app, "jobs.ship", "jobs-ship-pass").await;
+    let company = company_id(&migrator, "Test Jobs Shipments").await;
+    let books = setup_books(&app, &admin, &migrator, company).await;
+    let features = ok(&app, "GET", "/companies", &admin, None).await;
+    assert_eq!(features["companies"][0]["features"]["logistics_shipment"], true);
+    assert_eq!(features["companies"][0]["features"]["recurring_project"], true);
+
+    let budget_only = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/jobs"),
+        &admin,
+        Some(
+            &json!({
+                "name": "Budget only",
+                "vertical_id": numbered_vertical(),
+                "budget_cost": "1000.000",
+                "stage": "planned",
+                "idempotency_key": "budget-only-1000"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let budget_id = budget_only["job"]["id"].as_str().unwrap();
+    assert_eq!(budget_only["job"]["budget_cost"], "1000.000");
+    let budget_job = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs/{budget_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(budget_job["profit"]["cost"], "0.000", "{budget_job}");
+    assert_eq!(budget_job["profit"]["revenue"], "0.000");
+    assert_eq!(budget_job["job"]["budget_cost"], "1000.000");
+    let summary = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs/reports/summary"),
+        &admin,
+        None,
+    )
+    .await;
+    let budget_row = summary["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == budget_id)
+        .unwrap();
+    assert_eq!(budget_row["operating_expenses"], "0.000", "{budget_row}");
+    assert_eq!(budget_row["posted_income"], "0.000");
+    assert_eq!(budget_row["budget_cost"], "1000.000");
+    let list = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs"),
+        &admin,
+        None,
+    )
+    .await;
+    let listed = list["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == budget_id)
+        .unwrap();
+    assert_eq!(listed["cost"], "0.000");
+    assert_eq!(listed["budget_cost"], "1000.000");
+
+    let viewer = sign_in(&app, "jobs.ship.viewer", "jobs-ship-viewer").await;
+    let hidden = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs/{budget_id}"),
+        &viewer,
+        None,
+    )
+    .await;
+    assert_eq!(hidden["costs_visible"], false);
+    assert!(hidden["profit"].is_null());
+    assert!(hidden["job"]["budget_cost"].is_null());
+    assert!(hidden["job"]["budget_revenue"].is_null());
+    let hidden_list = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs"),
+        &viewer,
+        None,
+    )
+    .await;
+    assert_eq!(hidden_list["costs_visible"], false);
+    assert!(hidden_list["jobs"][0]["cost"].is_null());
+    assert!(hidden_list["jobs"][0]["budget_cost"].is_null());
+    let denied = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs/reports/summary"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);
+
+    let first = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/jobs"),
+        &admin,
+        Some(
+            &json!({
+                "name": "Harbour run",
+                "kind": "logistics_shipment",
+                "vertical_id": numbered_vertical(),
+                "organization_id": books.customer,
+                "origin": "Muharraq",
+                "destination": "Riyadh",
+                "tracking_reference": "TRK-KEEP",
+                "budget_cost": "1000.000",
+                "stage": "in_progress",
+                "idempotency_key": "harbour-run-1"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let first_id = first["job"]["id"].as_str().unwrap().to_owned();
+    let first_code = first["job"]["code"].as_str().unwrap().to_owned();
+    assert!(first_code.contains("-OPS-"), "{first_code}");
+    let repeated = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/jobs/{first_id}/repeat-shipment"),
+        &admin,
+        Some(&json!({"idempotency_key": "harbour-repeat-1"}).to_string()),
+    )
+    .await;
+    let second_id = repeated["job"]["id"].as_str().unwrap().to_owned();
+    let second_code = repeated["job"]["code"].as_str().unwrap().to_owned();
+    assert_ne!(second_id, first_id);
+    assert_ne!(second_code, first_code);
+    assert!(second_code.contains("-OPS-"), "{second_code}");
+    assert_eq!(repeated["job"]["organization_id"], books.customer);
+    assert_eq!(repeated["job"]["origin"], "Muharraq");
+    assert_eq!(repeated["job"]["destination"], "Riyadh");
+    assert!(repeated["job"]["tracking_reference"].is_null());
+    assert_eq!(repeated["job"]["kind"], "logistics_shipment");
+    assert!(repeated["job"]["budget_cost"].is_null());
+    let replay = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/jobs/{first_id}/repeat-shipment"),
+        &admin,
+        Some(&json!({"idempotency_key": "harbour-repeat-1"}).to_string()),
+    )
+    .await;
+    assert_eq!(replay["job"]["id"], second_id);
+    let third = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/jobs/{first_id}/repeat-shipment"),
+        &admin,
+        Some(&json!({"idempotency_key": "harbour-repeat-2"}).to_string()),
+    )
+    .await;
+    assert_ne!(third["job"]["id"].as_str().unwrap(), second_id.as_str());
+    assert_ne!(third["job"]["code"].as_str().unwrap(), second_code.as_str());
+
+    let invoice_body = |job_id: &str, reference: &str| {
+        json!({
+            "organization_id": books.customer,
+            "vertical_id": numbered_vertical(),
+            "document_date": "2026-03-01",
+            "secondary_date": "2026-03-01",
+            "reference": reference,
+            "description": reference,
+            "operation_reference": reference,
+            "link_job": true,
+            "job_id": job_id,
+            "lines": [{
+                "description": reference,
+                "quantity": "1",
+                "unit_price": "10.000",
+                "discount_kind": "amount",
+                "discount_value": "0.000",
+                "tax_code_id": books.zero,
+                "revenue_account_id": books.revenue
+            }]
+        })
+        .to_string()
+    };
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        &admin,
+        Some(&invoice_body(&first_id, "ship-a-1")),
+    )
+    .await;
+    let second_invoice = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        Some(&admin),
+        Some(&invoice_body(&first_id, "ship-a-2")),
+    )
+    .await;
+    assert_eq!(second_invoice.0, StatusCode::CONFLICT, "{}", second_invoice.1);
+    assert!(
+        second_invoice.1.contains("one customer invoice"),
+        "{}",
+        second_invoice.1
+    );
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        &admin,
+        Some(&invoice_body(&second_id, "ship-b-1")),
+    )
+    .await;
+    let copy_again = call(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        Some(&admin),
+        Some(&invoice_body(&second_id, "ship-b-2")),
+    )
+    .await;
+    assert_eq!(copy_again.0, StatusCode::CONFLICT, "{}", copy_again.1);
+    for (price, number) in [("40.000", "COURIER-A"), ("25.000", "COURIER-B")] {
+        let bill = purchase(
+            &app,
+            &admin,
+            company,
+            &books,
+            &books.supplier,
+            "2026-03-03",
+            price,
+            "expense",
+            number,
+        )
+        .await;
+        let id = bill["id"].as_str().unwrap();
+        classify(
+            &app,
+            &admin,
+            company,
+            "supplier_bill",
+            id,
+            None,
+            None,
+            Some(&first_id),
+        )
+        .await;
+        issue_draft(
+            &app,
+            &admin,
+            company,
+            "bills",
+            id,
+            &bill["version"],
+            &format!("{number}-post"),
+        )
+        .await;
+    }
+    let costed = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs/{first_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(costed["profit"]["cost"], "65.000", "{costed}");
+    assert_eq!(costed["job"]["budget_cost"], "1000.000");
+    let copy_figures = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/jobs/{second_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(copy_figures["profit"]["cost"], "0.000", "{copy_figures}");
+    let copy_id = Uuid::parse_str(&second_id).unwrap();
+    let copy_invoices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sales_invoices
+         WHERE job_id = $1 AND state <> 'cancelled'",
+    )
+    .bind(copy_id)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    let copy_bills: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM supplier_bills WHERE job_id = $1)
+              + (SELECT COUNT(*) FROM job_allocations
+                 WHERE job_id = $1 AND released_at IS NULL AND source_kind = 'bill_line')",
+    )
+    .bind(copy_id)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(copy_invoices, 1, "the repeated shipment has its own invoice");
+    assert_eq!(copy_bills, 0, "courier bills were not copied");
+
+    let ordinary = ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/jobs"),
+        &admin,
+        Some(
+            &json!({
+                "name": "Ordinary two invoices",
+                "kind": "standard",
+                "vertical_id": numbered_vertical(),
+                "organization_id": books.customer,
+                "stage": "planned",
+                "idempotency_key": "ordinary-two-inv"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let ordinary_id = ordinary["job"]["id"].as_str().unwrap();
+    assert_eq!(ordinary["job"]["kind"], "standard");
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        &admin,
+        Some(&invoice_body(ordinary_id, "ord-1")),
+    )
+    .await;
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices"),
+        &admin,
+        Some(&invoice_body(ordinary_id, "ord-2")),
+    )
+    .await;
+}
+
 fn test_config() -> Config {
-    let config = Config::from_env().expect("runtime configuration");
+    let mut config = Config::from_env().expect("runtime configuration");
+    config.database.name = "zoom_accounting_test".to_owned();
     assert_eq!(config.database.name, "zoom_accounting_test");
+    assert_ne!(config.database.name, "zoom_accounting");
     config
 }
 
 fn migrator_pool() -> PgPool {
-    let config = Config::migrator_from_env().expect("migrator configuration");
+    let mut config = Config::migrator_from_env().expect("migrator configuration");
+    config.database.name = "zoom_accounting_test".to_owned();
     assert_eq!(config.database.name, "zoom_accounting_test");
+    assert_ne!(config.database.name, "zoom_accounting");
     lazy_pool(&config)
 }
 

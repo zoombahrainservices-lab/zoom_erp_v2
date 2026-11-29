@@ -51,6 +51,7 @@ mod purchases_http;
 mod receivables;
 mod record_notes;
 mod recurring_bills;
+mod recurring_projects;
 mod removal;
 mod removal_http;
 mod reports;
@@ -95,6 +96,24 @@ pub async fn run_due_reminders_on(pool: &sqlx::PgPool, today: CivilDate) -> Resu
 
 pub async fn run_due_obligations(pool: &sqlx::PgPool) -> Result<i64, String> {
     operations::process_due_obligations(pool)
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// Creates due recurring-project drafts and refreshes their reminders.
+/// Safe to repeat after a restart. Uses the company's business date.
+pub async fn run_recurring_billing(pool: &sqlx::PgPool) -> Result<i64, String> {
+    recurring_projects::process_due(pool)
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// Same billing run on an explicit company date. Tests use this for catch-up.
+pub async fn run_recurring_billing_on(
+    pool: &sqlx::PgPool,
+    today: CivilDate,
+) -> Result<i64, String> {
+    recurring_projects::process_on(pool, today)
         .await
         .map_err(|error| format!("{error:?}"))
 }
@@ -169,6 +188,9 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
             }
             if let Err(error) = operations::process_due_obligations(&reminders).await {
                 tracing::warn!(?error, "obligation reminder run failed");
+            }
+            if let Err(error) = recurring_projects::process_due(&reminders).await {
+                tracing::warn!(?error, "recurring project billing run failed");
             }
             tokio::time::sleep(Duration::from_secs(15 * 60)).await;
         }

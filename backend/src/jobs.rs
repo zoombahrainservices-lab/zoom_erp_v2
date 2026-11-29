@@ -23,6 +23,9 @@
 //! project active with no finish, and a date that has passed does not change
 //! the stage. Staff mark a project complete. A completed project can still
 //! take a late bill; that cost stays on the bill's accounting date.
+//!
+//! Posted cost is taken from the journals. A budget is a separate plan and is
+//! not shown as cost when no bill or expense has been posted.
 
 use std::str::FromStr;
 
@@ -104,6 +107,18 @@ pub fn routes() -> Router<ApiState> {
             get(get_link).put(save_link),
         )
         .route("/companies/{company_id}/people", get(people))
+        .route(
+            "/companies/{company_id}/recurring-project-preview",
+            post(preview_recurring),
+        )
+        .route(
+            "/companies/{company_id}/jobs/{job_id}/end-agreement",
+            post(end_agreement),
+        )
+        .route(
+            "/companies/{company_id}/jobs/{job_id}/repeat-shipment",
+            post(repeat_shipment),
+        )
 }
 
 /// Every posted line that can carry a job share, with its signed amounts, and
@@ -348,11 +363,13 @@ cash AS (
 "#;
 
 const JOB_COLUMNS: &str = r#"
-jb.id, jb.code, jb.name, jb.stage, jb.vertical_id, v.code AS vertical_code,
+jb.id, jb.code, jb.name, jb.stage, jb.kind, jb.vertical_id, v.code AS vertical_code,
 jb.organization_id, o.name AS customer_name,
 jb.responsible_user_id, u.username AS responsible,
 jb.start_date::text AS start_date, jb.end_date::text AS end_date,
-jb.budget_revenue::text AS budget_revenue, jb.budget_cost::text AS budget_cost,
+CASE WHEN jb.budget_revenue IS NULL THEN NULL ELSE round(jb.budget_revenue, 3)::text END AS budget_revenue,
+CASE WHEN jb.budget_cost IS NULL THEN NULL ELSE round(jb.budget_cost, 3)::text END AS budget_cost,
+jb.origin, jb.destination, jb.tracking_reference,
 jb.notes, jb.version,
 jb.default_activity_id, jb.default_expense_category_id,
 COALESCE(vcr.cr_number, ocr.cr_number)::text AS cr_number,
@@ -370,7 +387,27 @@ LEFT JOIN company_registrations vcr ON vcr.id = vb.registration_id
 LEFT JOIN company_registrations ocr ON ocr.id = o.owning_registration_id
 "#;
 
-const STAGES: [&str; 4] = ["planned", "in_progress", "done", "cancelled"];
+/// Project lifecycle codes and the labels staff see. The list, the summary,
+/// create, and edit all use this set. `done` is stored as completed work.
+pub(crate) const PROJECT_STAGES: &[(&str, &str)] = &[
+    ("pending", "Pending"),
+    ("planned", "Planned"),
+    ("in_progress", "In progress"),
+    ("done", "Completed"),
+    ("cancelled", "Cancelled"),
+];
+
+pub(crate) fn project_stage(stage: &str) -> bool {
+    PROJECT_STAGES.iter().any(|(code, _)| *code == stage)
+}
+
+pub(crate) fn project_stage_label(stage: &str) -> &'static str {
+    PROJECT_STAGES
+        .iter()
+        .find(|(code, _)| *code == stage)
+        .map(|(_, label)| *label)
+        .unwrap_or("Recorded")
+}
 
 #[derive(Serialize, sqlx::FromRow)]
 struct Job {
@@ -378,6 +415,7 @@ struct Job {
     code: String,
     name: String,
     stage: String,
+    kind: String,
     vertical_id: Option<Uuid>,
     vertical_code: Option<String>,
     organization_id: Option<Uuid>,
@@ -388,6 +426,9 @@ struct Job {
     end_date: Option<String>,
     budget_revenue: Option<String>,
     budget_cost: Option<String>,
+    origin: Option<String>,
+    destination: Option<String>,
+    tracking_reference: Option<String>,
     notes: String,
     version: i64,
     default_activity_id: Option<Uuid>,
@@ -446,7 +487,7 @@ async fn list_jobs(
         // Active projects are the ones staff have not finished or cancelled.
         Some("active") => Some("active".to_owned()),
         Some("completed") => Some("done".to_owned()),
-        Some(stage) if STAGES.contains(&stage) => Some(stage.to_owned()),
+        Some(stage) if project_stage(stage) => Some(stage.to_owned()),
         Some(_) => {
             return Err(ApiError::validation(
                 "job_stage",
@@ -496,7 +537,7 @@ async fn list_jobs(
            AND ($6::text IS NULL OR jb.code ILIKE $6 OR jb.name ILIKE $6 OR o.name ILIKE $6)
            AND (
                 $7::text IS NULL
-                OR ($7 = 'active' AND jb.stage IN ('planned', 'in_progress'))
+                OR ($7 = 'active' AND jb.stage IN ('pending', 'planned', 'in_progress'))
                 OR ($7 <> 'active' AND jb.stage = $7)
            )
            AND ($8::uuid IS NULL OR jb.responsible_user_id = $8)
@@ -541,6 +582,8 @@ async fn list_jobs(
             job.revenue = None;
             job.cost = None;
             job.margin = None;
+            job.job.budget_revenue = None;
+            job.job.budget_cost = None;
         }
         return Ok(Json(json!({
             "window": window.json(),
@@ -549,7 +592,7 @@ async fn list_jobs(
             "costs_visible": false,
             "totals": null,
             "unallocated": null,
-            "basis": "Revenue and cost by journal accounting date, ex VAT.",
+            "basis": "Revenue and posted cost by journal accounting date, ex VAT. Budget is separate from posted cost.",
         })));
     }
     // Unallocated totals describe the whole company, so only members who can
@@ -592,7 +635,7 @@ async fn list_jobs(
         "costs_visible": true,
         "totals": totals,
         "unallocated": unallocated,
-        "basis": "Revenue and cost by journal accounting date, ex VAT.",
+        "basis": "Revenue and posted cost by journal accounting date, ex VAT. Budget is separate from posted cost.",
     })))
 }
 
@@ -618,6 +661,12 @@ struct JobBody {
     #[serde(default)]
     budget_cost: Option<String>,
     #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default)]
+    tracking_reference: Option<String>,
+    #[serde(default)]
     notes: String,
     #[serde(default)]
     version: Option<i64>,
@@ -630,6 +679,10 @@ struct JobBody {
     group_numbering: bool,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    recurring: Option<crate::recurring_projects::AgreementInput>,
 }
 
 struct CleanJob {
@@ -643,6 +696,9 @@ struct CleanJob {
     end_date: Option<String>,
     budget_revenue: Option<String>,
     budget_cost: Option<String>,
+    origin: Option<String>,
+    destination: Option<String>,
+    tracking_reference: Option<String>,
     notes: String,
     default_activity_id: Option<Uuid>,
     default_expense_category_id: Option<Uuid>,
@@ -670,7 +726,7 @@ async fn clean_job(
         ));
     }
     let stage = body.stage.unwrap_or_else(|| "planned".to_owned());
-    if !STAGES.contains(&stage.as_str()) {
+    if !project_stage(&stage) {
         return Err(ApiError::validation(
             "job_stage",
             "Choose a stage from the list.",
@@ -688,6 +744,9 @@ async fn clean_job(
     }
     let budget_revenue = budget(body.budget_revenue.as_deref())?;
     let budget_cost = budget(body.budget_cost.as_deref())?;
+    let origin = route_text(body.origin.as_deref(), "origin")?;
+    let destination = route_text(body.destination.as_deref(), "destination")?;
+    let tracking_reference = route_text(body.tracking_reference.as_deref(), "tracking_reference")?;
     let notes = body.notes.trim().to_owned();
     if notes.chars().count() > 2000 {
         return Err(ApiError::validation(
@@ -755,10 +814,26 @@ async fn clean_job(
         end_date,
         budget_revenue,
         budget_cost,
+        origin,
+        destination,
+        tracking_reference,
         notes,
         default_activity_id: body.default_activity_id,
         default_expense_category_id: body.default_expense_category_id,
     })
+}
+
+fn route_text(value: Option<&str>, field: &'static str) -> Result<Option<String>, ApiError> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > 120 {
+        return Err(ApiError::validation(
+            field,
+            "Use 120 characters or fewer.",
+        ));
+    }
+    Ok(Some(text.to_owned()))
 }
 
 fn budget(value: Option<&str>) -> Result<Option<String>, ApiError> {
@@ -845,6 +920,57 @@ fn project_link_error(error: ApiError) -> LedgerError {
     }
 }
 
+async fn guard_project_invoice(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    job_id: Uuid,
+    job: &LockedJob,
+    invoice_id: Uuid,
+) -> Result<(), ApiError> {
+    if job.kind == "logistics_shipment" {
+        let others = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM sales_invoices
+             WHERE company_id = $1 AND job_id = $2 AND id <> $3 AND state <> 'cancelled'",
+        )
+        .bind(company_id)
+        .bind(job_id)
+        .bind(invoice_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if others > 0 {
+            return Err(ApiError::conflict(
+                "one_customer_invoice",
+                "A logistics shipment has one customer invoice. This project already has one.",
+            ));
+        }
+    }
+    if job.kind == "recurring" {
+        let clash = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM sales_invoices other
+                WHERE other.company_id = $1 AND other.job_id = $2 AND other.id <> $3
+                  AND other.state <> 'cancelled'
+                  AND other.invoice_date = (
+                      SELECT invoice_date FROM sales_invoices
+                      WHERE id = $3 AND company_id = $1
+                  )
+             )",
+        )
+        .bind(company_id)
+        .bind(job_id)
+        .bind(invoice_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if clash {
+            return Err(ApiError::conflict(
+                "one_invoice_per_period",
+                "This recurring project already has an invoice for that billing date.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Checks a draft invoice's customer and project by id. A project with no
 /// customer may be saved with the invoice customer; that does not change the
 /// project. Issued invoices keep the allocation workflow.
@@ -895,6 +1021,9 @@ pub(crate) async fn assign_invoice_job(
         )
         .await
         .map_err(project_link_error)?;
+        guard_project_invoice(tx, company_id, job_id, &job, invoice_id)
+            .await
+            .map_err(project_link_error)?;
     }
     if !link_job || job_id == current_job {
         return Ok(());
@@ -1027,7 +1156,7 @@ async fn allocate_project_code(
 
 fn project_fingerprint(job: &CleanJob, group_numbering: bool) -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         if job.code.is_empty() {
             ""
         } else {
@@ -1046,6 +1175,9 @@ fn project_fingerprint(job: &CleanJob, group_numbering: bool) -> String {
         job.end_date.as_deref().unwrap_or(""),
         job.budget_revenue.as_deref().unwrap_or(""),
         job.budget_cost.as_deref().unwrap_or(""),
+        job.origin.as_deref().unwrap_or(""),
+        job.destination.as_deref().unwrap_or(""),
+        job.tracking_reference.as_deref().unwrap_or(""),
         format!("{}:{}", group_numbering, job.notes),
         job.default_activity_id
             .map(|id| id.to_string())
@@ -1063,7 +1195,9 @@ async fn create_job(
     body: Result<Json<JobBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
-    let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    let Json(mut body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    let kind = crate::recurring_projects::normalize_kind(body.kind.as_deref())?;
+    let recurring_input = body.recurring.take();
     let assign_number = body.code.trim().is_empty();
     let group_numbering = body.group_numbering && assign_number;
     let idempotency_key = body.idempotency_key.clone();
@@ -1083,6 +1217,34 @@ async fn create_job(
         ));
     }
     let mut job = clean_job(&state.pool, company_id, body, assign_number).await?;
+    let agreement = if kind == "recurring" {
+        let input = recurring_input.ok_or(ApiError::validation(
+            "recurring_project",
+            "Enter the rent, billing dates, tax code, and income account.",
+        ))?;
+        let prepared = crate::recurring_projects::prepare(
+            &state.pool,
+            company_id,
+            job.organization_id,
+            job.responsible_user_id,
+            input,
+        )
+        .await?;
+        if job.start_date.is_none() {
+            job.start_date = Some(prepared.agreement_start.clone());
+        }
+        if job.end_date.is_none() {
+            job.end_date = prepared.contract_end.clone();
+        }
+        Some(prepared)
+    } else if recurring_input.is_some() {
+        return Err(ApiError::validation(
+            "recurring_project",
+            "Rent billing is only saved on a recurring project.",
+        ));
+    } else {
+        None
+    };
     let numbering_vertical = if group_numbering {
         None
     } else {
@@ -1103,7 +1265,13 @@ async fn create_job(
         .await
         .map_err(ledger_error)?;
     }
-    let fingerprint = project_fingerprint(&job, group_numbering);
+    let mut fingerprint = project_fingerprint(&job, group_numbering);
+    fingerprint.push('\n');
+    fingerprint.push_str(kind);
+    if let Some(agreement) = &agreement {
+        fingerprint.push('\n');
+        fingerprint.push_str(&crate::recurring_projects::agreement_fingerprint(agreement));
+    }
     let mut tx = state.pool.begin().await?;
     if let Some(key) = idempotency_key.as_deref() {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -1138,8 +1306,9 @@ async fn create_job(
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO jobs (company_id, vertical_id, code, name, organization_id, responsible_user_id,
                            stage, start_date, end_date, budget_revenue, budget_cost, notes, created_by,
-                           default_activity_id, default_expense_category_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::numeric, $11::numeric, $12, $13, $14, $15)
+                           default_activity_id, default_expense_category_id, kind,
+                           origin, destination, tracking_reference)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::numeric, $11::numeric, $12, $13, $14, $15, $16, $17, $18, $19)
          RETURNING id",
     )
     .bind(company_id)
@@ -1157,8 +1326,15 @@ async fn create_job(
     .bind(account.id)
     .bind(job.default_activity_id)
     .bind(job.default_expense_category_id)
+    .bind(kind)
+    .bind(job.origin.as_deref())
+    .bind(job.destination.as_deref())
+    .bind(job.tracking_reference.as_deref())
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(agreement) = &agreement {
+        crate::recurring_projects::save_agreement(&mut tx, company_id, id, agreement).await?;
+    }
     if let Some(key) = idempotency_key.as_deref() {
         sqlx::query(
             "INSERT INTO job_create_keys (company_id, idempotency_key, request_fingerprint, job_id)
@@ -1194,10 +1370,20 @@ async fn update_job(
 ) -> Result<Json<Value>, ApiError> {
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    let requested_kind = body.kind.clone();
     let version = body.version.ok_or(ApiError::InvalidRequest)?;
     let job = clean_job(&state.pool, company_id, body, false).await?;
     let mut tx = state.pool.begin().await?;
     let current = lock_job(&mut tx, company_id, job_id).await?;
+    if let Some(requested) = requested_kind.as_deref() {
+        let requested = crate::recurring_projects::normalize_kind(Some(requested))?;
+        if requested != current.kind {
+            return Err(ApiError::conflict(
+                "job_kind_locked",
+                "The project type cannot be changed.",
+            ));
+        }
+    }
     scope.require_visible(current.vertical_id)?;
     scope
         .require_writable(&state.pool, current.vertical_id)
@@ -1255,6 +1441,7 @@ async fn update_job(
                 responsible_user_id = $7, stage = $8, start_date = $9::date, end_date = $10::date,
                 budget_revenue = $11::numeric, budget_cost = $12::numeric, notes = $13,
                 default_activity_id = $14, default_expense_category_id = $15,
+                origin = $16, destination = $17, tracking_reference = $18,
                 version = version + 1, updated_at = now()
          WHERE id = $1 AND company_id = $2",
     )
@@ -1273,8 +1460,36 @@ async fn update_job(
     .bind(&job.notes)
     .bind(job.default_activity_id)
     .bind(job.default_expense_category_id)
+    .bind(job.origin.as_deref())
+    .bind(job.destination.as_deref())
+    .bind(job.tracking_reference.as_deref())
     .execute(&mut *tx)
     .await?;
+    if current.kind == "recurring" {
+        if let Some(end) = job.end_date.as_deref() {
+            let first = sqlx::query_scalar::<_, String>(
+                "SELECT first_billing_date::text FROM recurring_agreements
+                 WHERE company_id = $1 AND job_id = $2",
+            )
+            .bind(company_id)
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if first.as_deref().is_some_and(|first| end < first) {
+                return Err(ApiError::validation(
+                    "contract_end",
+                    "The contract end cannot be before the first billing date.",
+                ));
+            }
+        }
+        crate::recurring_projects::sync_contract_end(
+            &mut tx,
+            company_id,
+            job_id,
+            job.end_date.as_deref(),
+        )
+        .await?;
+    }
     let detail = if current.stage == job.stage {
         format!("{} {}", job.code, job.name)
     } else {
@@ -1302,6 +1517,7 @@ pub(crate) struct LockedJob {
     pub(crate) vertical_id: Option<Uuid>,
     pub(crate) organization_id: Option<Uuid>,
     pub(crate) stage: String,
+    pub(crate) kind: String,
     version: i64,
     pub(crate) code: String,
     pub(crate) name: String,
@@ -1312,8 +1528,19 @@ pub(crate) async fn lock_job(
     company_id: Uuid,
     job_id: Uuid,
 ) -> Result<LockedJob, ApiError> {
-    let row = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, String, i64, String, String)>(
-        "SELECT vertical_id, organization_id, stage, version, code, name FROM jobs
+    let row = sqlx::query_as::<
+        _,
+        (
+            Option<Uuid>,
+            Option<Uuid>,
+            String,
+            String,
+            i64,
+            String,
+            String,
+        ),
+    >(
+        "SELECT vertical_id, organization_id, stage, kind, version, code, name FROM jobs
          WHERE id = $1 AND company_id = $2 FOR UPDATE",
     )
     .bind(job_id)
@@ -1325,9 +1552,10 @@ pub(crate) async fn lock_job(
         vertical_id: row.0,
         organization_id: row.1,
         stage: row.2,
-        version: row.3,
-        code: row.4,
-        name: row.5,
+        kind: row.3,
+        version: row.4,
+        code: row.5,
+        name: row.6,
     })
 }
 
@@ -1451,10 +1679,14 @@ pub(crate) async fn document_owner(
 }
 
 /// The ownership rules between a project and a document attributed to it:
-/// the same company (every lookup is company scoped), the job's vertical,
-/// the job's client, and one Zoom CR. `whole_document` is false for a share
-/// of some lines of a cost document, which may serve several clients, so its
-/// customer attribution is not compared.
+/// the same company (every lookup is company scoped), the job's client, and
+/// one Zoom commercial registration. A document filed under another vertical
+/// is accepted when both sides resolve to that same registration. A project
+/// vertical with no registration of its own uses its client's registration,
+/// which is how a logistics project takes an invoice issued by the client's
+/// legal entity. Different registrations stay apart. `whole_document` is
+/// false for a share of some lines of a cost document, which may serve
+/// several clients, so its customer attribution is not compared.
 pub(crate) async fn check_project_owner(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1465,7 +1697,17 @@ pub(crate) async fn check_project_owner(
     if let Some(required) = job.vertical_id
         && document.vertical_id != Some(required)
     {
-        return Err(vertical_mismatch());
+        let job_registration = match vertical_cr(tx, company_id, job.vertical_id).await? {
+            Some(id) => Some(id),
+            None => client_cr(tx, company_id, job.organization_id).await?,
+        };
+        let document_registration = match vertical_cr(tx, company_id, document.vertical_id).await? {
+            Some(id) => Some(id),
+            None => client_cr(tx, company_id, document.organization_id).await?,
+        };
+        if job_registration.is_none() || job_registration != document_registration {
+            return Err(vertical_mismatch());
+        }
     }
     if let Some(client) = job.organization_id {
         let compare = document.sales || whole_document;
@@ -1668,6 +1910,155 @@ impl FigureWindow {
     }
 }
 
+async fn preview_recurring(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    body: Result<Json<crate::recurring_projects::PreviewInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    let today = crate::recurring_projects::company_today(&state.pool).await?;
+    Ok(Json(crate::recurring_projects::preview(&body, today)?))
+}
+
+async fn end_agreement(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, job_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let job = visible_job(&state, &scope, company_id, job_id).await?;
+    scope.require_writable(&state.pool, job.vertical_id).await?;
+    let recurring =
+        crate::recurring_projects::end_agreement(&state.pool, company_id, job_id).await?;
+    Ok(Json(json!({
+        "job": load_job(&state.pool, company_id, job_id).await?,
+        "recurring": recurring,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct RepeatBody {
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+/// A new logistics shipment with the same customer and route. The new project
+/// receives its own OPS number. Tracking references, invoices, supplier bills,
+/// and payments are not copied.
+async fn repeat_shipment(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path((company_id, job_id)): Path<(Uuid, Uuid)>,
+    body: Result<Json<RepeatBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = authorize(&state, &account, company_id, "write_journals").await?;
+    let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
+    let source = visible_job(&state, &scope, company_id, job_id).await?;
+    if source.kind == "recurring" {
+        return Err(ApiError::validation(
+            "repeat_shipment",
+            "A recurring agreement is not repeated as a shipment.",
+        ));
+    }
+    scope
+        .require_writable(&state.pool, source.vertical_id)
+        .await?;
+    if let Some(key) = body.idempotency_key.as_deref() {
+        crate::ledger::validate_key(key).map_err(ledger_error)?;
+    }
+    let group_numbering = source.vertical_id.is_none();
+    crate::numbering::ensure_series_if_absent(
+        &state.pool,
+        company_id,
+        &account.token_hash,
+        source.vertical_id,
+        group_numbering,
+        &["OPS"],
+    )
+    .await
+    .map_err(ledger_error)?;
+    let fingerprint = format!(
+        "repeat\n{}\n{}\n{}\n{}\n{}",
+        source.id,
+        source.name,
+        source.origin.as_deref().unwrap_or(""),
+        source.destination.as_deref().unwrap_or(""),
+        source
+            .organization_id
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+    );
+    let mut tx = state.pool.begin().await?;
+    if let Some(key) = body.idempotency_key.as_deref() {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("{company_id}:{key}"))
+            .execute(&mut *tx)
+            .await?;
+        let existing = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT job_id, request_fingerprint FROM job_create_keys
+             WHERE company_id = $1 AND idempotency_key = $2",
+        )
+        .bind(company_id)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((existing_id, stored)) = existing {
+            if stored != fingerprint {
+                return Err(ApiError::conflict(
+                    "idempotency_conflict",
+                    "This idempotency key was already used for a different project.",
+                ));
+            }
+            let saved = load_job(&state.pool, company_id, existing_id).await?;
+            tx.commit().await?;
+            return Ok(Json(json!({"job": saved})));
+        }
+    }
+    let code = allocate_project_code(
+        &mut tx,
+        company_id,
+        source.vertical_id,
+        group_numbering,
+    )
+    .await?;
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO jobs (
+            company_id, vertical_id, code, name, organization_id, stage, notes, created_by,
+            kind, origin, destination
+         )
+         VALUES ($1, $2, $3, $4, $5, 'planned', '', $6, 'logistics_shipment', $7, $8)
+         RETURNING id",
+    )
+    .bind(company_id)
+    .bind(source.vertical_id)
+    .bind(&code)
+    .bind(&source.name)
+    .bind(source.organization_id)
+    .bind(account.id)
+    .bind(source.origin.as_deref())
+    .bind(source.destination.as_deref())
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(key) = body.idempotency_key.as_deref() {
+        sqlx::query(
+            "INSERT INTO job_create_keys (company_id, idempotency_key, request_fingerprint, job_id)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(company_id)
+        .bind(key)
+        .bind(&fingerprint)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({
+        "job": load_job(&state.pool, company_id, id).await?,
+    })))
+}
+
 async fn get_job(
     State(state): State<ApiState>,
     CurrentAccount(account): CurrentAccount,
@@ -1675,13 +2066,21 @@ async fn get_job(
     Query(query): Query<FigureQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
-    let job = visible_job(&state, &scope, company_id, job_id).await?;
+    let mut job = visible_job(&state, &scope, company_id, job_id).await?;
+    let recurring = if job.kind == "recurring" {
+        crate::recurring_projects::billing_history(&state.pool, company_id, job_id).await?
+    } else {
+        Value::Null
+    };
     if !costs_visible(&scope) {
+        job.budget_revenue = None;
+        job.budget_cost = None;
         return Ok(Json(json!({
             "job": job,
             "costs_visible": false,
             "profit": null,
             "cash": null,
+            "recurring": recurring,
         })));
     }
     let window = FigureWindow::from_query(&state.pool, &query).await?;
@@ -1696,6 +2095,7 @@ async fn get_job(
     .await?;
     body["job"] = json!(job);
     body["costs_visible"] = json!(true);
+    body["recurring"] = recurring;
     Ok(Json(body))
 }
 
@@ -1713,18 +2113,29 @@ pub(crate) async fn job_figures(
     let to = window.to.as_deref();
     let as_of = window.as_of.as_str();
     let sql = format!(
-        "WITH {ATTRIBUTION}
-         SELECT round(COALESCE(SUM(job_revenue), 0), 3)::text,
-                round(COALESCE(SUM(job_cost), 0), 3)::text,
-                round(COALESCE(SUM(job_revenue), 0) - COALESCE(SUM(job_cost), 0), 3)::text,
-                CASE WHEN COALESCE(SUM(job_revenue), 0) = 0 THEN NULL
-                     ELSE round((SUM(job_revenue) - COALESCE(SUM(job_cost), 0)) * 100 / SUM(job_revenue), 2)::text
+        "WITH {ATTRIBUTION},
+         rolled AS (
+             SELECT COALESCE(SUM(job_revenue) FILTER (WHERE ($3::date IS NULL OR accounting_date >= $3::date) AND ($4::date IS NULL OR accounting_date <= $4::date)), 0) AS revenue,
+                    COALESCE(SUM(job_cost) FILTER (WHERE ($3::date IS NULL OR accounting_date >= $3::date) AND ($4::date IS NULL OR accounting_date <= $4::date)), 0) AS posted_cost,
+                    COUNT(*) FILTER (WHERE side = 'cost') AS cost_documents,
+                    COUNT(DISTINCT document_id) FILTER (WHERE ($3::date IS NULL OR accounting_date >= $3::date) AND ($4::date IS NULL OR accounting_date <= $4::date)) AS documents
+             FROM attributed
+             WHERE job_id = $2
+         ),
+         chosen AS (
+             SELECT revenue,
+                    posted_cost AS cost,
+                    documents
+             FROM rolled
+         )
+         SELECT round(revenue, 3)::text,
+                round(cost, 3)::text,
+                round(revenue - cost, 3)::text,
+                CASE WHEN revenue = 0 THEN NULL
+                     ELSE round((revenue - cost) * 100 / revenue, 2)::text
                 END,
-                COUNT(DISTINCT document_id)
-         FROM attributed
-         WHERE job_id = $2
-           AND ($3::date IS NULL OR accounting_date >= $3::date)
-           AND ($4::date IS NULL OR accounting_date <= $4::date)"
+                documents
+         FROM chosen"
     );
     let (revenue, cost, margin, margin_percent, documents) =
         sqlx::query_as::<_, (String, String, String, Option<String>, i64)>(AssertSqlSafe(sql))
@@ -2145,11 +2556,6 @@ async fn confirm_suggestion(
                 "document_not_eligible",
                 "A cancelled quotation cannot join a job.",
             ));
-        }
-        if let Some(required) = job.vertical_id
-            && vertical != Some(required)
-        {
-            return Err(vertical_mismatch());
         }
         still_suggested(
             &state.pool,

@@ -79,6 +79,7 @@ class JobWorkspace extends StatefulWidget {
     this.companyName,
     this.initialWindow = const ProjectWindow.lifetime(),
     this.reportRequest,
+    this.onRepeated,
     super.key,
   });
 
@@ -93,6 +94,7 @@ class JobWorkspace extends StatefulWidget {
   final String role;
   final String jobId;
   final VoidCallback onBack;
+  final ValueChanged<String>? onRepeated;
 
   @override
   State<JobWorkspace> createState() => _JobWorkspaceState();
@@ -216,6 +218,160 @@ class _JobWorkspaceState extends State<JobWorkspace> with RefreshOnChange {
           _busy = false;
           _error = error.message;
         });
+      }
+    }
+  }
+
+  Future<void> _endAgreement() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('End agreement'),
+        content: const Text(
+          'Later rent invoices stop. Unpaid issued invoices stay open for collection.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Back'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('End agreement'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    await _write(
+      () => widget.jobs.endAgreement(
+        widget.token,
+        widget.companyId,
+        widget.jobId,
+      ),
+      'The agreement has ended. Later billing has stopped.',
+    );
+  }
+
+  Widget _billingSection(Map raw) {
+    final recurring = raw is Map<String, dynamic>
+        ? raw
+        : raw.cast<String, dynamic>();
+    final history = JobsApi.rows(recurring['history']);
+    final currency = '${recurring['currency_code'] ?? 'BHD'}';
+    String money(Object? value) {
+      final text = '${value ?? ''}'.trim();
+      return text.isEmpty ? '—' : '$currency $text';
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Billing', style: ZoomType.sectionTitle),
+        const SizedBox(height: 8),
+        if ('${recurring['agreement_start'] ?? ''}'.isNotEmpty)
+          Text('Agreement start ${recurring['agreement_start']}'),
+        if ('${recurring['first_billing_date'] ?? ''}'.isNotEmpty)
+          Text('Start ERP billing from ${recurring['first_billing_date']}'),
+        Text(
+          'Next billing date ${recurring['next_billing_date'] ?? '—'}',
+          key: const Key('job-next-billing'),
+        ),
+        Text(
+          'Next payment due date ${recurring['next_payment_due_date'] ?? '—'}',
+          key: const Key('job-next-due'),
+        ),
+        if ('${recurring['contract_end'] ?? ''}'.isNotEmpty)
+          Text('Contract end ${recurring['contract_end']}'),
+        if (_canWrite && recurring['status'] == 'active')
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const Key('job-end-agreement'),
+              onPressed: _busy ? null : _endAgreement,
+              child: const Text('End agreement'),
+            ),
+          ),
+        const SizedBox(height: 8),
+        ZoomListView<Map<String, dynamic>>(
+          key: const Key('job-billing-history'),
+          columns: [
+            ZoomColumn(
+              id: 'period',
+              label: 'Period',
+              text: (row) => '${row['period_label'] ?? row['period'] ?? ''}',
+              width: 140,
+            ),
+            ZoomColumn(
+              id: 'invoice',
+              label: 'Invoice',
+              text: (row) => '${row['invoice_number'] ?? 'Draft'}',
+              width: 180,
+            ),
+            ZoomColumn(
+              id: 'billed',
+              label: 'Billed',
+              text: (row) => money(row['billed']),
+              numeric: true,
+              width: 120,
+            ),
+            ZoomColumn(
+              id: 'collected',
+              label: 'Collected',
+              text: (row) => money(row['collected']),
+              numeric: true,
+              width: 120,
+            ),
+            ZoomColumn(
+              id: 'outstanding',
+              label: 'Outstanding',
+              text: (row) => money(row['outstanding']),
+              numeric: true,
+              width: 130,
+            ),
+          ],
+          rows: history,
+          rowKey: (row) => '${row['invoice_id']}',
+          onOpen: (row) => openJobSource(
+            context,
+            'sales_invoice',
+            '${row['invoice_id']}',
+          ),
+          empty: 'No billing periods yet.',
+        ),
+      ],
+    );
+  }
+
+  Future<void> _repeatShipment() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final saved = await widget.jobs.repeatShipment(
+        widget.token,
+        widget.companyId,
+        widget.jobId,
+        'repeat${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}',
+      );
+      final job = saved['job'];
+      final id = job is Map ? job['id'] as String? : null;
+      if (!mounted || id == null) {
+        return;
+      }
+      final open = widget.onRepeated;
+      if (open != null) {
+        open(id);
+      }
+    } on LedgerException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
       }
     }
   }
@@ -371,6 +527,7 @@ class _JobWorkspaceState extends State<JobWorkspace> with RefreshOnChange {
       kind: 'Job',
       statusBar: ZoomStatusBar(
         states: const [
+          ZoomWorkflowState('pending', 'Pending'),
           ZoomWorkflowState('planned', 'Planned'),
           ZoomWorkflowState('in_progress', 'In progress'),
           ZoomWorkflowState('done', 'Completed'),
@@ -387,6 +544,18 @@ class _JobWorkspaceState extends State<JobWorkspace> with RefreshOnChange {
             label: 'Edit',
             onPressed: _busy ? null : _edit,
           ),
+          if (widget.jobs.sales.logisticsShipment && _job['kind'] != 'recurring')
+            ZoomOutlineButton(
+              key: const Key('job-repeat-shipment'),
+              label: 'Repeat Shipment Project',
+              onPressed: _busy ? null : _repeatShipment,
+            ),
+          if (stage == 'pending')
+            ZoomOutlineButton(
+              key: const Key('job-plan'),
+              label: 'Plan',
+              onPressed: _busy ? null : () => _setStage('planned'),
+            ),
           if (stage == 'planned')
             ZoomOutlineButton(
               key: const Key('job-start'),
@@ -552,6 +721,29 @@ class _JobWorkspaceState extends State<JobWorkspace> with RefreshOnChange {
               ZoomField.text('Code', text(job['code'])),
               ZoomField.text('Name', text(job['name'])),
               ZoomField.text('Customer', text(job['customer_name'])),
+              if (widget.jobs.sales.logisticsShipment ||
+                  '${job['origin'] ?? ''}'.isNotEmpty ||
+                  '${job['destination'] ?? ''}'.isNotEmpty)
+                ZoomField.text(
+                  'Origin',
+                  text(job['origin']),
+                  key: const Key('job-origin-value'),
+                ),
+              if (widget.jobs.sales.logisticsShipment ||
+                  '${job['origin'] ?? ''}'.isNotEmpty ||
+                  '${job['destination'] ?? ''}'.isNotEmpty)
+                ZoomField.text(
+                  'Destination',
+                  text(job['destination']),
+                  key: const Key('job-destination-value'),
+                ),
+              if (widget.jobs.sales.logisticsShipment ||
+                  '${job['tracking_reference'] ?? ''}'.isNotEmpty)
+                ZoomField.text(
+                  'Tracking reference',
+                  text(job['tracking_reference']),
+                  key: const Key('job-tracking-value'),
+                ),
               ZoomField.text('Responsible', text(job['responsible'])),
               ZoomField.text('Business line', text(job['vertical_code'])),
               ZoomField.text('Start date', text(job['start_date'])),
@@ -577,7 +769,7 @@ class _JobWorkspaceState extends State<JobWorkspace> with RefreshOnChange {
                       key: const Key('job-revenue'),
                     ),
                     ZoomField.text(
-                      'Cost',
+                      'Posted cost',
                       'BHD ${profit['cost'] ?? '0.000'}',
                       key: const Key('job-cost'),
                     ),
@@ -638,6 +830,10 @@ class _JobWorkspaceState extends State<JobWorkspace> with RefreshOnChange {
           Text('Notes', style: ZoomType.sectionTitle),
           const SizedBox(height: 4),
           Text('${job['notes']}', style: ZoomType.body),
+        ],
+        if (_detail?['recurring'] is Map) ...[
+          const SizedBox(height: 16),
+          _billingSection(_detail!['recurring'] as Map),
         ],
         const SizedBox(height: 16),
         Text('Suggested links', style: ZoomType.sectionTitle),

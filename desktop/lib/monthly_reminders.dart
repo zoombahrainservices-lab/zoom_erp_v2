@@ -209,11 +209,21 @@ String reminderDestination(Map<String, dynamic> row) {
   final role = row['reminder_role'];
   final bill = row['linked_bill_id'];
   final expense = row['linked_expense_id'];
+  final invoice = row['linked_invoice_id'];
+  final project = row['job_id'];
   if (role == 'payment' && bill is String && bill.isNotEmpty) {
     return 'bill:$bill';
   }
   if (role == 'payment' && expense is String && expense.isNotEmpty) {
     return 'expense:$expense';
+  }
+  if ((role == 'payment' || role == 'review') &&
+      invoice is String &&
+      invoice.isNotEmpty) {
+    return 'invoice:$invoice';
+  }
+  if (role == 'renewal' && project is String && project.isNotEmpty) {
+    return 'project:$project';
   }
   if (role == 'choice') {
     return 'choice:${row['id']}';

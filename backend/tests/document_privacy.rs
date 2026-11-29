@@ -22,7 +22,8 @@ const STAFF_NAME: &str = "Sara South";
 #[ignore = "requires zoom_privacy_test on 127.0.0.1:5433"]
 async fn personal_document_visibility_is_one_decision() {
     let config = privacy_config(Config::from_env().expect("runtime configuration"));
-    let migrator_config = privacy_config(Config::migrator_from_env().expect("migrator configuration"));
+    let migrator_config =
+        privacy_config(Config::migrator_from_env().expect("migrator configuration"));
     let pool = lazy_pool(&migrator_config);
     let (cluster, port, database): (String, i32, String) = sqlx::query_as(
         "SELECT current_setting('cluster_name'), inet_server_port()::int, current_database()",
@@ -40,8 +41,12 @@ async fn personal_document_visibility_is_one_decision() {
     for username in users() {
         create_user(&pool, username, PASSWORD, false).await.unwrap();
     }
-    create_vertical(&pool, "Privacy ACC02", "NORTH", "North").await.unwrap();
-    create_vertical(&pool, "Privacy ACC02", "SOUTH", "South").await.unwrap();
+    create_vertical(&pool, "Privacy ACC02", "NORTH", "North")
+        .await
+        .unwrap();
+    create_vertical(&pool, "Privacy ACC02", "SOUTH", "South")
+        .await
+        .unwrap();
     grant_membership(
         &pool,
         "privacy.admin",
@@ -126,14 +131,47 @@ async fn personal_document_visibility_is_one_decision() {
     .await;
     let attachment = insert_bytes(&pool, company, admin_id, passport).await;
     insert_reading(&pool, company, admin_id, passport).await;
-    let ordinary = insert_import(&pool, company, admin_id, north, "expenses.xlsx", "xlsx", "a").await;
-    let unknown = insert_import(&pool, company, admin_id, north, "scan-unknown.pdf", "pdf", "b").await;
+    let ordinary = insert_import(
+        &pool,
+        company,
+        admin_id,
+        north,
+        "expenses.xlsx",
+        "xlsx",
+        "a",
+    )
+    .await;
+    let unknown = insert_import(
+        &pool,
+        company,
+        admin_id,
+        north,
+        "scan-unknown.pdf",
+        "pdf",
+        "b",
+    )
+    .await;
     let sensitive = insert_import(&pool, company, admin_id, north, "scan-id.pdf", "pdf", "c").await;
     link_reading(&pool, company, "c", Some(passport), "passport").await;
     link_reading(&pool, company, "b", None, "unknown").await;
-    write_import(&config.attachments.directory, company, ordinary.0, b"expenses-sheet");
-    write_import(&config.attachments.directory, company, unknown.0, b"unknown-sheet");
-    write_import(&config.attachments.directory, company, sensitive.0, b"passport-bytes");
+    write_import(
+        &config.attachments.directory,
+        company,
+        ordinary.0,
+        b"expenses-sheet",
+    );
+    write_import(
+        &config.attachments.directory,
+        company,
+        unknown.0,
+        b"unknown-sheet",
+    );
+    write_import(
+        &config.attachments.directory,
+        company,
+        sensitive.0,
+        b"passport-bytes",
+    );
     sqlx::query(
         "INSERT INTO asset_requirement_rules (
             company_id, code, document_type_id, applies_to, nationality_class, source_note
@@ -154,37 +192,119 @@ async fn personal_document_visibility_is_one_decision() {
     let viewer = sign_in(&app, "privacy.viewer").await;
     let owner = sign_in(&app, "privacy.owner").await;
 
-    let admin_staff = call(&app, "GET", &format!("/companies/{company}/staff/{staff}"), &admin, None).await;
+    let admin_staff = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/staff/{staff}"),
+        &admin,
+        None,
+    )
+    .await;
     assert_eq!(admin_staff.0, StatusCode::OK, "{}", admin_staff.1);
-    assert!(checklist_has(&admin_staff.1, "passport"), "admin checklist: {}", admin_staff.1);
-    let owner_staff = call(&app, "GET", &format!("/companies/{company}/staff/{staff}"), &owner, None).await;
+    assert!(
+        checklist_has(&admin_staff.1, "passport"),
+        "admin checklist: {}",
+        admin_staff.1
+    );
+    let owner_staff = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/staff/{staff}"),
+        &owner,
+        None,
+    )
+    .await;
     assert_eq!(owner_staff.0, StatusCode::OK, "{}", owner_staff.1);
-    assert!(checklist_has(&owner_staff.1, "passport"), "owner checklist: {}", owner_staff.1);
-    let north_staff = call(&app, "GET", &format!("/companies/{company}/staff/{staff}"), &north_user, None).await;
+    assert!(
+        checklist_has(&owner_staff.1, "passport"),
+        "owner checklist: {}",
+        owner_staff.1
+    );
+    let north_staff = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/staff/{staff}"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_staff.0, StatusCode::NOT_FOUND, "{}", north_staff.1);
     assert!(!north_staff.1.contains(STAFF_NAME));
     assert!(!north_staff.1.contains(SECRET_TITLE));
-    let viewer_staff = call(&app, "GET", &format!("/companies/{company}/staff/{staff}"), &viewer, None).await;
+    let viewer_staff = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/staff/{staff}"),
+        &viewer,
+        None,
+    )
+    .await;
     assert_eq!(viewer_staff.0, StatusCode::OK, "{}", viewer_staff.1);
-    assert!(!checklist_has(&viewer_staff.1, "passport"), "viewer checklist: {}", viewer_staff.1);
+    assert!(
+        !checklist_has(&viewer_staff.1, "passport"),
+        "viewer checklist: {}",
+        viewer_staff.1
+    );
     assert!(!viewer_staff.1.contains(SECRET_TITLE));
 
-    let admin_doc = call(&app, "GET", &format!("/companies/{company}/asset-documents/{passport}"), &admin, None).await;
+    let admin_doc = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-documents/{passport}"),
+        &admin,
+        None,
+    )
+    .await;
     assert_eq!(admin_doc.0, StatusCode::OK, "{}", admin_doc.1);
     assert!(admin_doc.1.contains(SECRET_TITLE));
-    let owner_doc = call(&app, "GET", &format!("/companies/{company}/asset-documents/{passport}"), &owner, None).await;
+    let owner_doc = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-documents/{passport}"),
+        &owner,
+        None,
+    )
+    .await;
     assert_eq!(owner_doc.0, StatusCode::OK, "{}", owner_doc.1);
-    let north_doc = call(&app, "GET", &format!("/companies/{company}/asset-documents/{passport}"), &north_user, None).await;
+    let north_doc = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-documents/{passport}"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_doc.0, StatusCode::NOT_FOUND, "{}", north_doc.1);
     assert!(!north_doc.1.contains(SECRET_TITLE));
-    let viewer_doc = call(&app, "GET", &format!("/companies/{company}/asset-documents/{passport}"), &viewer, None).await;
+    let viewer_doc = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-documents/{passport}"),
+        &viewer,
+        None,
+    )
+    .await;
     assert_eq!(viewer_doc.0, StatusCode::NOT_FOUND, "{}", viewer_doc.1);
 
-    let north_list = call(&app, "GET", &format!("/companies/{company}/asset-documents?search=ref-secret"), &north_user, None).await;
+    let north_list = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-documents?search=ref-secret"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_list.0, StatusCode::OK, "{}", north_list.1);
     assert!(!north_list.1.contains("REF-SECRET-SOUTH"));
     assert!(!north_list.1.contains(SECRET_TITLE));
-    let north_vehicle = call(&app, "GET", &format!("/companies/{company}/asset-documents/{vehicle}"), &north_user, None).await;
+    let north_vehicle = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-documents/{vehicle}"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_vehicle.0, StatusCode::OK, "{}", north_vehicle.1);
     assert!(north_vehicle.1.contains("NORTH-VAN-REG"));
 
@@ -208,51 +328,147 @@ async fn personal_document_visibility_is_one_decision() {
     )
     .await;
     assert_eq!(owner_records.0, StatusCode::OK, "{}", owner_records.1);
-    assert!(owner_records.1.contains(SECRET_TITLE), "{}", owner_records.1);
+    assert!(
+        owner_records.1.contains(SECRET_TITLE),
+        "{}",
+        owner_records.1
+    );
 
     let reading = reading_id(&pool, company).await;
-    let north_ocr = call(&app, "GET", &format!("/companies/{company}/document-readings/{reading}"), &north_user, None).await;
+    let north_ocr = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/document-readings/{reading}"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_ocr.0, StatusCode::NOT_FOUND, "{}", north_ocr.1);
     assert!(!north_ocr.1.contains(SECRET_TEXT));
-    let viewer_ocr = call(&app, "GET", &format!("/companies/{company}/document-readings/{reading}"), &viewer, None).await;
+    let viewer_ocr = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/document-readings/{reading}"),
+        &viewer,
+        None,
+    )
+    .await;
     assert_ne!(viewer_ocr.0, StatusCode::OK, "{}", viewer_ocr.1);
     assert!(!viewer_ocr.1.contains(SECRET_TEXT));
-    let admin_ocr = call(&app, "GET", &format!("/companies/{company}/document-readings/{reading}"), &admin, None).await;
+    let admin_ocr = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/document-readings/{reading}"),
+        &admin,
+        None,
+    )
+    .await;
     assert_eq!(admin_ocr.0, StatusCode::OK, "{}", admin_ocr.1);
     assert!(admin_ocr.1.contains(SECRET_TEXT));
-    let owner_ocr = call(&app, "GET", &format!("/companies/{company}/document-readings/{reading}"), &owner, None).await;
+    let owner_ocr = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/document-readings/{reading}"),
+        &owner,
+        None,
+    )
+    .await;
     assert_eq!(owner_ocr.0, StatusCode::OK, "{}", owner_ocr.1);
     assert!(owner_ocr.1.contains(SECRET_TEXT));
 
-    let north_file = call(&app, "GET", &format!("/companies/{company}/attachments/{attachment}/content"), &north_user, None).await;
+    let north_file = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/attachments/{attachment}/content"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_file.0, StatusCode::NOT_FOUND, "{}", north_file.1);
     assert!(!north_file.1.contains(SECRET_BYTES));
-    let viewer_file = call(&app, "GET", &format!("/companies/{company}/attachments/{attachment}/content"), &viewer, None).await;
+    let viewer_file = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/attachments/{attachment}/content"),
+        &viewer,
+        None,
+    )
+    .await;
     assert_ne!(viewer_file.0, StatusCode::OK, "{}", viewer_file.1);
     assert!(!viewer_file.1.contains(SECRET_BYTES));
-    let owner_file = call(&app, "GET", &format!("/companies/{company}/attachments/{attachment}/content"), &owner, None).await;
+    let owner_file = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/attachments/{attachment}/content"),
+        &owner,
+        None,
+    )
+    .await;
     assert_eq!(owner_file.0, StatusCode::OK, "{}", owner_file.1);
     assert!(owner_file.1.contains(SECRET_BYTES));
-    let admin_file = call(&app, "GET", &format!("/companies/{company}/attachments/{attachment}/content"), &admin, None).await;
+    let admin_file = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/attachments/{attachment}/content"),
+        &admin,
+        None,
+    )
+    .await;
     assert_eq!(admin_file.0, StatusCode::OK, "{}", admin_file.1);
     assert!(admin_file.1.contains(SECRET_BYTES));
 
-    let north_activities = call(&app, "GET", &format!("/companies/{company}/activities?assigned=all"), &north_user, None).await;
+    let north_activities = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/activities?assigned=all"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_activities.0, StatusCode::OK, "{}", north_activities.1);
-    assert!(north_activities.1.contains("North Van"), "{}", north_activities.1);
-    assert!(!north_activities.1.contains(SECRET_TITLE), "{}", north_activities.1);
-    assert!(!north_activities.1.contains(STAFF_NAME), "{}", north_activities.1);
-    assert!(!north_activities.1.contains("Passport"), "{}", north_activities.1);
-    let viewer_activities = call(&app, "GET", &format!("/companies/{company}/activities?assigned=all"), &viewer, None).await;
-    assert_eq!(viewer_activities.0, StatusCode::OK, "{}", viewer_activities.1);
+    assert!(
+        north_activities.1.contains("North Van"),
+        "{}",
+        north_activities.1
+    );
+    assert!(
+        !north_activities.1.contains(SECRET_TITLE),
+        "{}",
+        north_activities.1
+    );
+    assert!(
+        !north_activities.1.contains(STAFF_NAME),
+        "{}",
+        north_activities.1
+    );
+    assert!(
+        !north_activities.1.contains("Passport"),
+        "{}",
+        north_activities.1
+    );
+    let viewer_activities = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/activities?assigned=all"),
+        &viewer,
+        None,
+    )
+    .await;
+    assert_eq!(
+        viewer_activities.0,
+        StatusCode::OK,
+        "{}",
+        viewer_activities.1
+    );
     assert!(!viewer_activities.1.contains(SECRET_TITLE));
     assert!(!viewer_activities.1.contains("Passport"));
 
-    let version_before: i64 = sqlx::query_scalar("SELECT version FROM asset_documents WHERE id = $1")
-        .bind(passport)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let version_before: i64 =
+        sqlx::query_scalar("SELECT version FROM asset_documents WHERE id = $1")
+            .bind(passport)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let north_review = call(
         &app,
         "POST",
@@ -262,11 +478,12 @@ async fn personal_document_visibility_is_one_decision() {
     )
     .await;
     assert_eq!(north_review.0, StatusCode::NOT_FOUND, "{}", north_review.1);
-    let version_after: i64 = sqlx::query_scalar("SELECT version FROM asset_documents WHERE id = $1")
-        .bind(passport)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let version_after: i64 =
+        sqlx::query_scalar("SELECT version FROM asset_documents WHERE id = $1")
+            .bind(passport)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(version_before, version_after);
     let owner_review = call(
         &app,
@@ -336,32 +553,106 @@ async fn personal_document_visibility_is_one_decision() {
     assert!(admin_export.1.contains(SECRET_BYTES));
     assert!(!admin_export.1.contains(SECRET_TITLE));
 
-    let admin_report = json_body(&call(&app, "GET", &format!("/companies/{company}/asset-reports"), &admin, None).await);
-    let north_report = json_body(&call(&app, "GET", &format!("/companies/{company}/asset-reports"), &north_user, None).await);
-    let viewer_report = json_body(&call(&app, "GET", &format!("/companies/{company}/asset-reports"), &viewer, None).await);
+    let admin_report = json_body(
+        &call(
+            &app,
+            "GET",
+            &format!("/companies/{company}/asset-reports"),
+            &admin,
+            None,
+        )
+        .await,
+    );
+    let north_report = json_body(
+        &call(
+            &app,
+            "GET",
+            &format!("/companies/{company}/asset-reports"),
+            &north_user,
+            None,
+        )
+        .await,
+    );
+    let viewer_report = json_body(
+        &call(
+            &app,
+            "GET",
+            &format!("/companies/{company}/asset-reports"),
+            &viewer,
+            None,
+        )
+        .await,
+    );
     assert_eq!(due_soon(&admin_report), 2, "{admin_report}");
     assert_eq!(due_soon(&north_report), 1, "{north_report}");
     assert_eq!(due_soon(&viewer_report), 1, "{viewer_report}");
     assert_eq!(status_total(&admin_report), 2, "{admin_report}");
     assert_eq!(status_total(&north_report), 1, "{north_report}");
-    let north_renewals = call(&app, "GET", &format!("/companies/{company}/asset-renewals?bucket=due_soon"), &north_user, None).await;
+    let north_renewals = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/asset-renewals?bucket=due_soon"),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(north_renewals.0, StatusCode::OK, "{}", north_renewals.1);
     assert!(!north_renewals.1.contains("passport"));
     assert!(!north_renewals.1.contains(SECRET_TITLE));
     assert!(north_renewals.1.contains("vehicle_insurance"));
 
-    let ordinary_north = call(&app, "GET", &format!("/companies/{company}/imports/{}/original", ordinary.1), &north_user, None).await;
+    let ordinary_north = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/imports/{}/original", ordinary.1),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(ordinary_north.0, StatusCode::OK, "{}", ordinary_north.1);
     assert!(ordinary_north.1.contains("expenses-sheet"));
-    let unknown_north = call(&app, "GET", &format!("/companies/{company}/imports/{}/original", unknown.1), &north_user, None).await;
+    let unknown_north = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/imports/{}/original", unknown.1),
+        &north_user,
+        None,
+    )
+    .await;
     assert_eq!(unknown_north.0, StatusCode::OK, "{}", unknown_north.1);
-    let sensitive_north = call(&app, "GET", &format!("/companies/{company}/imports/{}/original", sensitive.1), &north_user, None).await;
-    assert_eq!(sensitive_north.0, StatusCode::NOT_FOUND, "{}", sensitive_north.1);
+    let sensitive_north = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/imports/{}/original", sensitive.1),
+        &north_user,
+        None,
+    )
+    .await;
+    assert_eq!(
+        sensitive_north.0,
+        StatusCode::NOT_FOUND,
+        "{}",
+        sensitive_north.1
+    );
     assert!(!sensitive_north.1.contains("passport-bytes"));
-    let sensitive_admin = call(&app, "GET", &format!("/companies/{company}/imports/{}/original", sensitive.1), &admin, None).await;
+    let sensitive_admin = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/imports/{}/original", sensitive.1),
+        &admin,
+        None,
+    )
+    .await;
     assert_eq!(sensitive_admin.0, StatusCode::OK, "{}", sensitive_admin.1);
     assert!(sensitive_admin.1.contains("passport-bytes"));
-    let sensitive_owner = call(&app, "GET", &format!("/companies/{company}/imports/{}/original", sensitive.1), &owner, None).await;
+    let sensitive_owner = call(
+        &app,
+        "GET",
+        &format!("/companies/{company}/imports/{}/original", sensitive.1),
+        &owner,
+        None,
+    )
+    .await;
     assert_eq!(sensitive_owner.0, StatusCode::OK, "{}", sensitive_owner.1);
 
     let type_id: Uuid = sqlx::query_scalar(
@@ -394,27 +685,41 @@ async fn personal_document_visibility_is_one_decision() {
         .unwrap()
         .parse::<Uuid>()
         .unwrap();
-    let stored_vertical: Option<Uuid> = sqlx::query_scalar(
-        "SELECT vertical_id FROM asset_documents WHERE id = $1",
-    )
-    .bind(created_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let stored_vertical: Option<Uuid> =
+        sqlx::query_scalar("SELECT vertical_id FROM asset_documents WHERE id = $1")
+            .bind(created_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(stored_vertical, Some(south));
 
     reset(&pool).await;
 }
 
 fn users() -> [&'static str; 4] {
-    ["privacy.admin", "privacy.north", "privacy.viewer", "privacy.owner"]
+    [
+        "privacy.admin",
+        "privacy.north",
+        "privacy.viewer",
+        "privacy.owner",
+    ]
 }
 
 fn privacy_config(config: Config) -> Config {
     assert_eq!(config.database.host, "127.0.0.1");
-    assert_eq!(config.database.port, 5433, "refusing a database that is not on port 5433");
-    assert_eq!(config.database.name, "zoom_privacy_test", "refusing a database other than zoom_privacy_test");
-    let directory = config.attachments.directory.to_string_lossy().to_lowercase();
+    assert_eq!(
+        config.database.port, 5433,
+        "refusing a database that is not on port 5433"
+    );
+    assert_eq!(
+        config.database.name, "zoom_privacy_test",
+        "refusing a database other than zoom_privacy_test"
+    );
+    let directory = config
+        .attachments
+        .directory
+        .to_string_lossy()
+        .to_lowercase();
     assert!(directory.contains("attachments-privacy"), "{directory}");
     assert!(!directory.contains("zoomaccounting"), "{directory}");
     config
@@ -482,14 +787,12 @@ async fn user_id(pool: &PgPool, username: &str) -> Uuid {
 }
 
 async fn vertical_id(pool: &PgPool, company: Uuid, code: &str) -> Uuid {
-    sqlx::query_scalar(
-        "SELECT id FROM business_verticals WHERE company_id = $1 AND code = $2",
-    )
-    .bind(company)
-    .bind(code)
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT id FROM business_verticals WHERE company_id = $1 AND code = $2")
+        .bind(company)
+        .bind(code)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn insert_staff(pool: &PgPool, company: Uuid, vertical: Uuid, user: Uuid) -> Uuid {
@@ -507,7 +810,13 @@ async fn insert_staff(pool: &PgPool, company: Uuid, vertical: Uuid, user: Uuid) 
     .unwrap()
 }
 
-async fn insert_asset(pool: &PgPool, company: Uuid, vertical: Uuid, reference: &str, name: &str) -> Uuid {
+async fn insert_asset(
+    pool: &PgPool,
+    company: Uuid,
+    vertical: Uuid,
+    reference: &str,
+    name: &str,
+) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO assets (company_id, vertical_id, category_id, reference, name)
          SELECT $1, $2, id, $3, $4
@@ -649,7 +958,13 @@ async fn insert_import(
     .bind(name)
     .bind(format)
     .bind(mark.repeat(64))
-    .bind(if mark == "a" { 14 } else if mark == "b" { 13 } else { 14 })
+    .bind(if mark == "a" {
+        14
+    } else if mark == "b" {
+        13
+    } else {
+        14
+    })
     .bind(actor)
     .execute(pool)
     .await
@@ -680,11 +995,16 @@ async fn link_reading(
 }
 
 fn write_import(root: &std::path::Path, company: Uuid, file: Uuid, bytes: &[u8]) {
-    let path = root.join("imports").join(company.to_string()).join(file.to_string());
+    let path = root
+        .join("imports")
+        .join(company.to_string())
+        .join(file.to_string());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, bytes).unwrap();
     assert!(
-        path.to_string_lossy().to_lowercase().contains("attachments-privacy"),
+        path.to_string_lossy()
+            .to_lowercase()
+            .contains("attachments-privacy"),
         "{}",
         path.display()
     );

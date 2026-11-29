@@ -1191,12 +1191,12 @@ pub async fn update_document(
     .bind(session_id)
     .bind(document_id)
     .bind(action)
-        .bind(saved_payload.to_string())
+    .bind(saved_payload.to_string())
     .bind(replace_target)
     .bind(target_id)
-        .execute(pool)
-        .await
-        .map_err(|_| unavailable())?;
+    .execute(pool)
+    .await
+    .map_err(|_| unavailable())?;
     if let Some(source) = party_source.as_deref() {
         let field = flags
             .get("party_field")
@@ -1249,7 +1249,10 @@ pub async fn update_document(
     session_body(pool, company_id, session_id).await
 }
 
-fn party_decision_source(fields: &Map<String, Value>, flags: &Map<String, Value>) -> Option<String> {
+fn party_decision_source(
+    fields: &Map<String, Value>,
+    flags: &Map<String, Value>,
+) -> Option<String> {
     let decision = flags.get("party_decision").and_then(Value::as_str)?;
     if !matches!(decision, "use" | "create") {
         return None;
@@ -1264,7 +1267,11 @@ fn party_decision_source(fields: &Map<String, Value>, flags: &Map<String, Value>
         .unwrap_or("")
         .trim()
         .to_owned();
-    if source.is_empty() { None } else { Some(source) }
+    if source.is_empty() {
+        None
+    } else {
+        Some(source)
+    }
 }
 
 fn flags_field(payload: &Map<String, Value>, key: &str) -> Option<String> {
@@ -1278,7 +1285,11 @@ fn flags_field(payload: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn stamp_party_link(payload: &mut Map<String, Value>, flags: &Map<String, Value>, source: Option<&str>) {
+fn stamp_party_link(
+    payload: &mut Map<String, Value>,
+    flags: &Map<String, Value>,
+    source: Option<&str>,
+) {
     let Some(decision) = flags.get("party_decision").and_then(Value::as_str) else {
         return;
     };
@@ -1764,7 +1775,15 @@ pub async fn commit_session(
                     }
                     already += 1;
                     processed += 1;
-                    let _ = set_progress(pool, scope.company_id, session_id, processed, total, "saving").await;
+                    let _ = set_progress(
+                        pool,
+                        scope.company_id,
+                        session_id,
+                        processed,
+                        total,
+                        "saving",
+                    )
+                    .await;
                     continue;
                 }
                 crate::import_analyze::ExpenseHold::LeaveOut => {
@@ -1773,7 +1792,15 @@ pub async fn commit_session(
                         .execute(pool)
                         .await;
                     processed += 1;
-                    let _ = set_progress(pool, scope.company_id, session_id, processed, total, "saving").await;
+                    let _ = set_progress(
+                        pool,
+                        scope.company_id,
+                        session_id,
+                        processed,
+                        total,
+                        "saving",
+                    )
+                    .await;
                     continue;
                 }
                 crate::import_analyze::ExpenseHold::PendingReview => {
@@ -1785,7 +1812,15 @@ pub async fn commit_session(
                     .await;
                     pending += 1;
                     processed += 1;
-                    let _ = set_progress(pool, scope.company_id, session_id, processed, total, "saving").await;
+                    let _ = set_progress(
+                        pool,
+                        scope.company_id,
+                        session_id,
+                        processed,
+                        total,
+                        "saving",
+                    )
+                    .await;
                     continue;
                 }
                 crate::import_analyze::ExpenseHold::Write => {}
@@ -2662,16 +2697,7 @@ async fn check_lines(
     line_total: &mut Option<String>,
     extras: &mut Vec<Value>,
 ) -> Result<(), ImportError> {
-    party_link_issue(
-        pool,
-        scope,
-        session,
-        document,
-        fields,
-        &mut *issues,
-        extras,
-    )
-    .await?;
+    party_link_issue(pool, scope, session, document, fields, &mut *issues, extras).await?;
     if session.import_type == "expenses" {
         match crate::import_analyze::expense_payee_rule(&text_field(fields, "settlement")) {
             "choose_settlement" => {
@@ -2965,8 +2991,16 @@ async fn check_lines(
         Err(_) => {}
     }
     if session.import_type == "expenses" {
-        note_expense_total(pool, scope.company_id, fields, &lines, issues, line_total, extras)
-            .await?;
+        note_expense_total(
+            pool,
+            scope.company_id,
+            fields,
+            &lines,
+            issues,
+            line_total,
+            extras,
+        )
+        .await?;
     }
     if !repeat_allowed(document) {
         if session.import_type == "expenses" {
@@ -3227,16 +3261,7 @@ async fn check_posting(
         ));
     }
     let mut ignored = Vec::new();
-    party_link_issue(
-        pool,
-        scope,
-        session,
-        document,
-        fields,
-        issues,
-        &mut ignored,
-    )
-    .await?;
+    party_link_issue(pool, scope, session, document, fields, issues, &mut ignored).await?;
     if session.import_type == "party_openings" {
         if let Some(cutoff) = session.cutoff_date.as_deref() {
             let name = text_field(fields, "party_name");
@@ -3386,7 +3411,9 @@ async fn note_expense_total(
     if sourced.is_empty() {
         return Ok(());
     }
-    let total = sourced.iter().fold(Decimal::ZERO, |sum, (_, amount)| sum + *amount);
+    let total = sourced
+        .iter()
+        .fold(Decimal::ZERO, |sum, (_, amount)| sum + *amount);
     let calculated = format_money(total);
     *line_total = Some(calculated.clone());
     if header == total {
@@ -3564,8 +3591,11 @@ async fn review_expense_field(
     extras: &mut Vec<Value>,
 ) -> Result<(), ImportError> {
     let name = text_field(fields, field);
-    let party_decision = party_link_map(&document.payload, field)
-        .and_then(|link| link.get("decision").and_then(Value::as_str).map(str::to_owned));
+    let party_decision = party_link_map(&document.payload, field).and_then(|link| {
+        link.get("decision")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
     if name.trim().is_empty() {
         if role != "customer"
             && crate::import_analyze::blank_payee_review_open(
@@ -3597,7 +3627,10 @@ async fn review_expense_field(
     }
     let wrap_note = text_field(fields, "party_wrap_note");
     let wrap_open = role != "customer"
-        && crate::import_analyze::wrapped_party_needs_decision(&wrap_note, party_decision.as_deref());
+        && crate::import_analyze::wrapped_party_needs_decision(
+            &wrap_note,
+            party_decision.as_deref(),
+        );
     if wrap_open {
         let source = expense_evidence(fields, &document.payload);
         issues.push(err_tuple(
@@ -3616,11 +3649,19 @@ async fn review_expense_field(
             "source_line": source,
         }));
     }
-    let noun = if role == "customer" { "project customer" } else { "payee" };
+    let noun = if role == "customer" {
+        "project customer"
+    } else {
+        "payee"
+    };
     if let Some(link) = party_link_map(&document.payload, field) {
         let decision = link.get("decision").and_then(Value::as_str).unwrap_or("");
         if decision == "use" {
-            if let Some(id) = link.get("id").and_then(Value::as_str).and_then(|value| Uuid::parse_str(value).ok()) {
+            if let Some(id) = link
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|value| Uuid::parse_str(value).ok())
+            {
                 let visible = crate::contacts::client_is_visible(pool, scope, id)
                     .await
                     .unwrap_or(false);
@@ -3634,7 +3675,11 @@ async fn review_expense_field(
                         pool,
                         scope.company_id,
                         session,
-                        if role == "customer" { "customer_attribution" } else { "party_name" },
+                        if role == "customer" {
+                            "customer_attribution"
+                        } else {
+                            "party_name"
+                        },
                         "organization",
                         &source.to_lowercase(),
                         id,
@@ -3650,7 +3695,15 @@ async fn review_expense_field(
                     field,
                     &name,
                 ));
-                push_party_extra(extras, "owning_cr_conflict", field, &name, json!([{"inaccessible": true}]), false, json!({}));
+                push_party_extra(
+                    extras,
+                    "owning_cr_conflict",
+                    field,
+                    &name,
+                    json!([{"inaccessible": true}]),
+                    false,
+                    json!({}),
+                );
                 return Ok(());
             }
         }
@@ -3659,7 +3712,11 @@ async fn review_expense_field(
         pool,
         scope.company_id,
         &session.source_system,
-        if role == "customer" { "customer_attribution" } else { "party_name" },
+        if role == "customer" {
+            "customer_attribution"
+        } else {
+            "party_name"
+        },
         &name.to_lowercase(),
     )
     .await?
@@ -3693,7 +3750,15 @@ async fn review_expense_field(
                 field,
                 &name,
             ));
-            push_party_extra(extras, "owning_cr_conflict", field, &name, json!([{"inaccessible": true}]), false, json!({}));
+            push_party_extra(
+                extras,
+                "owning_cr_conflict",
+                field,
+                &name,
+                json!([{"inaccessible": true}]),
+                false,
+                json!({}),
+            );
             return Ok(());
         }
     }
@@ -3719,7 +3784,15 @@ async fn review_expense_field(
             field,
             &name,
         ));
-        push_party_extra(extras, "owning_cr_conflict", field, &name, json!([{"inaccessible": true}]), false, json!({}));
+        push_party_extra(
+            extras,
+            "owning_cr_conflict",
+            field,
+            &name,
+            json!([{"inaccessible": true}]),
+            false,
+            json!({}),
+        );
         return Ok(());
     }
     if visible.is_empty() && party_fragment_name(&name) {
@@ -3731,7 +3804,15 @@ async fn review_expense_field(
             field,
             &name,
         ));
-        push_party_extra(extras, "party_fragment", field, &name, json!([]), true, json!({}));
+        push_party_extra(
+            extras,
+            "party_fragment",
+            field,
+            &name,
+            json!([]),
+            true,
+            json!({}),
+        );
         return Ok(());
     }
     if visible.len() > 1 {
@@ -3760,7 +3841,11 @@ async fn review_expense_field(
         return Ok(());
     }
     if let Some(party) = visible.first() {
-        let cr = if party.cr.is_empty() { "not recorded".to_owned() } else { party.cr.clone() };
+        let cr = if party.cr.is_empty() {
+            "not recorded".to_owned()
+        } else {
+            party.cr.clone()
+        };
         issues.push(err_tuple(
             "review",
             "party_link",
@@ -3780,7 +3865,11 @@ async fn review_expense_field(
         );
         return Ok(());
     }
-    let code = if role == "customer" { "customer_attribution" } else { "party" };
+    let code = if role == "customer" {
+        "customer_attribution"
+    } else {
+        "party"
+    };
     let detail = json!({
         "name": name,
         "cr": text_field(fields, "owning_cr"),
@@ -4963,7 +5052,11 @@ fn linked_party_id(payload: &Value, field: &str) -> Option<Uuid> {
         .and_then(|value| Uuid::parse_str(&value).ok())
         .filter(|_| {
             party_link_map(payload, field)
-                .and_then(|link| link.get("decision").and_then(Value::as_str).map(str::to_owned))
+                .and_then(|link| {
+                    link.get("decision")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
                 .is_some_and(|decision| decision == "use")
         })
 }
@@ -5007,7 +5100,10 @@ async fn create_confirmed_expense_parties(
             };
             if link.get("decision").and_then(Value::as_str) != Some("create")
                 || link.get("create_party") != Some(&Value::Bool(true))
-                || link.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                || link
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
             {
                 continue;
             }
@@ -5081,7 +5177,11 @@ async fn create_confirmed_expense_parties(
                 .filter(|character| character.is_ascii_alphanumeric())
                 .take(24)
                 .collect();
-            let slug = if slug.is_empty() { "party".to_owned() } else { slug };
+            let slug = if slug.is_empty() {
+                "party".to_owned()
+            } else {
+                slug
+            };
             let key = format!(
                 "i{}{}{slug}",
                 &session.id.simple().to_string()[..10],
@@ -5112,7 +5212,8 @@ async fn create_confirmed_expense_parties(
                     vertical_code: None,
                     idempotency_key: Some(&key),
                     duplicate_confirmed: false,
-                    owning_registration_id: registration_id(pool, scope.company_id, &owning).await?,
+                    owning_registration_id: registration_id(pool, scope.company_id, &owning)
+                        .await?,
                     source_system: &session.source_system,
                     external_id: "",
                 },
@@ -5123,7 +5224,7 @@ async fn create_confirmed_expense_parties(
                 company_setup::CreateParty::Created { organization, .. } => organization.id,
                 company_setup::CreateParty::Matches(matches) if matches.len() == 1 => matches[0].id,
                 company_setup::CreateParty::Matches(_) | company_setup::CreateParty::Blocked(_) => {
-                    continue
+                    continue;
                 }
             }
         } else {
@@ -5153,7 +5254,8 @@ async fn create_confirmed_expense_parties(
         .await
         .map_err(|_| unavailable())?;
         for (document_id, text) in rows {
-            let mut payload: Map<String, Value> = serde_json::from_str(&text).map_err(|_| unavailable())?;
+            let mut payload: Map<String, Value> =
+                serde_json::from_str(&text).map_err(|_| unavailable())?;
             let current = payload
                 .get("party_links")
                 .and_then(Value::as_object)
@@ -5214,8 +5316,11 @@ async fn write_expense(
             "Choose paid or employee before this expense is saved.",
         ));
     }
-    let decision = party_link_map(&document.payload, "party_name")
-        .and_then(|link| link.get("decision").and_then(Value::as_str).map(str::to_owned));
+    let decision = party_link_map(&document.payload, "party_name").and_then(|link| {
+        link.get("decision")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
     if crate::import_analyze::wrapped_party_needs_decision(
         &text_field(&fields, "party_wrap_note"),
         decision.as_deref(),

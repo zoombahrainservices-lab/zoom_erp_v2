@@ -1130,13 +1130,12 @@ async fn foreign_supplier_bill_credit_and_yen() {
     .await;
     expect_absent(&app, &admin, company, "2026-04-30", "4900").await;
     let paid_id = Uuid::parse_str(paid["id"].as_str().unwrap()).unwrap();
-    let paid_links: (Uuid, Option<Uuid>) = sqlx::query_as(
-        "SELECT journal_id, fx_journal_id FROM supplier_payments WHERE id = $1",
-    )
-    .bind(paid_id)
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let paid_links: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT journal_id, fx_journal_id FROM supplier_payments WHERE id = $1")
+            .bind(paid_id)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     let paid_fx = paid_links.1.expect("supplier payment exchange journal");
     let journals_before_blocked = posted_journals(&migrator, company).await;
     let blocked_cash = call(
@@ -1155,7 +1154,11 @@ async fn foreign_supplier_bill_credit_and_yen() {
     )
     .await;
     assert_eq!(blocked_cash.0, StatusCode::CONFLICT, "{}", blocked_cash.1);
-    assert!(blocked_cash.1.contains("settlement_journal_owned"), "{}", blocked_cash.1);
+    assert!(
+        blocked_cash.1.contains("settlement_journal_owned"),
+        "{}",
+        blocked_cash.1
+    );
     let blocked_fx = call(
         &app,
         "POST",
@@ -1172,10 +1175,35 @@ async fn foreign_supplier_bill_credit_and_yen() {
     )
     .await;
     assert_eq!(blocked_fx.0, StatusCode::CONFLICT, "{}", blocked_fx.1);
-    assert!(blocked_fx.1.contains("settlement_journal_owned"), "{}", blocked_fx.1);
-    assert_eq!(posted_journals(&migrator, company).await, journals_before_blocked);
-    expect_balance(&app, &admin, company, "2026-04-30", "1000", "0.000", "41.800").await;
-    expect_balance(&app, &admin, company, "2026-04-30", "6900", "0.440", "0.000").await;
+    assert!(
+        blocked_fx.1.contains("settlement_journal_owned"),
+        "{}",
+        blocked_fx.1
+    );
+    assert_eq!(
+        posted_journals(&migrator, company).await,
+        journals_before_blocked
+    );
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-04-30",
+        "1000",
+        "0.000",
+        "41.800",
+    )
+    .await;
+    expect_balance(
+        &app,
+        &admin,
+        company,
+        "2026-04-30",
+        "6900",
+        "0.440",
+        "0.000",
+    )
+    .await;
     let journals_before_reverse = posted_journals(&migrator, company).await;
     let reversed = ok(
         &app,
@@ -1541,18 +1569,25 @@ async fn foreign_supplier_bill_credit_and_yen() {
     )
     .await;
     let expense_id = Uuid::parse_str(expense["id"].as_str().unwrap()).unwrap();
-    let expense_links: (Uuid, Option<Uuid>) = sqlx::query_as(
-        "SELECT journal_id, fx_journal_id FROM direct_expenses WHERE id = $1",
-    )
-    .bind(expense_id)
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let expense_links: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT journal_id, fx_journal_id FROM direct_expenses WHERE id = $1")
+            .bind(expense_id)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     let expense_fx = expense_links.1.expect("expense exchange journal");
     let journals_before_expense_block = posted_journals(&migrator, company).await;
     for (journal, key, reason) in [
-        (expense_links.0, "usd-block-exp-cash", "Generic reverse of the expense cash journal"),
-        (expense_fx, "usd-block-exp-fx", "Generic reverse of the expense exchange journal"),
+        (
+            expense_links.0,
+            "usd-block-exp-cash",
+            "Generic reverse of the expense cash journal",
+        ),
+        (
+            expense_fx,
+            "usd-block-exp-fx",
+            "Generic reverse of the expense exchange journal",
+        ),
     ] {
         let blocked = call(
             &app,
@@ -1570,9 +1605,16 @@ async fn foreign_supplier_bill_credit_and_yen() {
         )
         .await;
         assert_eq!(blocked.0, StatusCode::CONFLICT, "{}", blocked.1);
-        assert!(blocked.1.contains("settlement_journal_owned"), "{}", blocked.1);
+        assert!(
+            blocked.1.contains("settlement_journal_owned"),
+            "{}",
+            blocked.1
+        );
     }
-    assert_eq!(posted_journals(&migrator, company).await, journals_before_expense_block);
+    assert_eq!(
+        posted_journals(&migrator, company).await,
+        journals_before_expense_block
+    );
     let final_report = trial(&app, &admin, company, "2026-04-30").await;
     assert_eq!(final_report["debit_total"], final_report["credit_total"]);
     assert_eq!(final_report["debit_total"], "41.750");
@@ -1743,13 +1785,12 @@ async fn foreign_supplier_bill_credit_and_yen() {
     .await;
     let first_part_id = Uuid::parse_str(first_part["id"].as_str().unwrap()).unwrap();
     let second_part_id = Uuid::parse_str(second_part["id"].as_str().unwrap()).unwrap();
-    let first_part_links: (Uuid, Option<Uuid>) = sqlx::query_as(
-        "SELECT journal_id, fx_journal_id FROM supplier_payments WHERE id = $1",
-    )
-    .bind(first_part_id)
-    .fetch_one(&migrator)
-    .await
-    .unwrap();
+    let first_part_links: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT journal_id, fx_journal_id FROM supplier_payments WHERE id = $1")
+            .bind(first_part_id)
+            .fetch_one(&migrator)
+            .await
+            .unwrap();
     let journals_before_part_block = posted_journals(&migrator, company).await;
     let blocked_part = call(
         &app,
@@ -1770,7 +1811,10 @@ async fn foreign_supplier_bill_credit_and_yen() {
     )
     .await;
     assert_eq!(blocked_part.0, StatusCode::CONFLICT, "{}", blocked_part.1);
-    assert_eq!(posted_journals(&migrator, company).await, journals_before_part_block);
+    assert_eq!(
+        posted_journals(&migrator, company).await,
+        journals_before_part_block
+    );
     let journals_before_part_reverse = posted_journals(&migrator, company).await;
     let reversed_part = ok(
         &app,
@@ -1851,7 +1895,10 @@ async fn foreign_supplier_bill_credit_and_yen() {
         part_bill_journal,
         first_part_links.0,
         first_part_links.1.unwrap(),
-        second_part["journal_id"].as_str().and_then(|value| Uuid::parse_str(value).ok()).unwrap(),
+        second_part["journal_id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .unwrap(),
         second_part_fx.unwrap(),
     ])
     .fetch_all(&migrator)

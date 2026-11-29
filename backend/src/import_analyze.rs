@@ -800,10 +800,7 @@ fn attach_expense_items_by_date_and_category(
     }
     let close = Decimal::new(2, 2);
     for (key, expense_slots) in &groups {
-        let candidates = grouped_items
-            .get(key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+        let candidates = grouped_items.get(key).map(Vec::as_slice).unwrap_or(&[]);
         if candidates.is_empty() {
             continue;
         }
@@ -2027,7 +2024,8 @@ pub fn party_from_wrap_note(note: &str) -> Option<&str> {
 
 pub fn wrapped_party_needs_decision(note: &str, decision: Option<&str>) -> bool {
     note.lines().any(|line| {
-        line.contains("was joined from wrapped lines") && party_from_wrap_note(line.trim()).is_some()
+        line.contains("was joined from wrapped lines")
+            && party_from_wrap_note(line.trim()).is_some()
     }) && !matches!(decision, Some("use") | Some("create"))
 }
 
@@ -3327,10 +3325,19 @@ mod tests {
     #[test]
     fn expense_import_review_keeps_blank_payees_wraps_and_reports_the_rest() {
         assert!(paid_expense_needs_payee_review(
-            "paid", "", "FIL-BLANK", "", "1.000"
+            "paid",
+            "",
+            "FIL-BLANK",
+            "",
+            "1.000"
         ));
         assert!(blank_payee_review_open(
-            "paid", "", "FIL-BLANK", "Fuel", "0", None
+            "paid",
+            "",
+            "FIL-BLANK",
+            "Fuel",
+            "0",
+            None
         ));
         assert!(!blank_payee_review_open(
             "paid",
@@ -3343,7 +3350,11 @@ mod tests {
         assert!(!paid_expense_needs_payee_review("paid", "", "", "", "0"));
         assert!(!paid_expense_needs_payee_review("paid", "", "", "", ""));
         assert!(!paid_expense_needs_payee_review(
-            "employee", "", "FIL-BLANK", "Fuel", "1.000"
+            "employee",
+            "",
+            "FIL-BLANK",
+            "Fuel",
+            "1.000"
         ));
         assert!(!paid_expense_needs_payee_review(
             "paid", "Lama", "FIL-1", "Fuel", "1.000"
@@ -3353,7 +3364,8 @@ mod tests {
             "Extracted line: 2026-01-04 · FIL-BLANK · Paper · 5.000 · paid"
         );
 
-        let note = "Page 4: Cold Store was joined from wrapped lines. Review this supplier before import.";
+        let note =
+            "Page 4: Cold Store was joined from wrapped lines. Review this supplier before import.";
         assert_eq!(party_from_wrap_note(note), Some("Cold Store"));
         assert!(wrapped_party_needs_decision(note, None));
         assert!(wrapped_party_needs_decision(note, Some("none")));
@@ -3374,10 +3386,22 @@ mod tests {
                         "Description",
                     ],
                 ),
-                text_row(2, &["03/01/2026", "1", "Cold Store", "2.000", "Paid", "Ice"]),
-                text_row(3, &["04/01/2026", "2", "Cold Store", "3.000", "Paid", "Ice"]),
-                text_row(4, &["05/01/2026", "3", "Gulf Press", "4.000", "Paid", "Print"]),
-                text_row(5, &["06/01/2026", "FIL-BLANK", "", "5.000", "Paid", "Paper"]),
+                text_row(
+                    2,
+                    &["03/01/2026", "1", "Cold Store", "2.000", "Paid", "Ice"],
+                ),
+                text_row(
+                    3,
+                    &["04/01/2026", "2", "Cold Store", "3.000", "Paid", "Ice"],
+                ),
+                text_row(
+                    4,
+                    &["05/01/2026", "3", "Gulf Press", "4.000", "Paid", "Print"],
+                ),
+                text_row(
+                    5,
+                    &["06/01/2026", "FIL-BLANK", "", "5.000", "Paid", "Paper"],
+                ),
             ],
         );
         report.notes.push(note.to_owned());
@@ -3391,7 +3415,9 @@ mod tests {
         .unwrap();
         let wrapped: Vec<_> = documents
             .iter()
-            .filter(|document| field_str(&document.fields, "party_wrap_note").contains("Cold Store"))
+            .filter(|document| {
+                field_str(&document.fields, "party_wrap_note").contains("Cold Store")
+            })
             .collect();
         assert_eq!(wrapped.len(), 2);
         assert_eq!(
@@ -3966,11 +3992,7 @@ mod tests {
         assert_eq!(field_str(&blank.fields, "party_name"), "");
         assert_eq!(expense_payee_rule("paid"), "review");
         assert!(paid_expense_needs_payee_review(
-            "paid",
-            "",
-            "",
-            "Paper",
-            "5.000"
+            "paid", "", "", "Paper", "5.000"
         ));
         assert_eq!(field_str(&blank.fields, "document_key"), "");
         assert!(
@@ -4365,9 +4387,12 @@ mod tests {
             field_str(&expense.fields, "description"),
             "kallath office work"
         );
-        assert!(expense.lines.iter().all(|line| {
-            line_text(line, "line_description") != "kallath office work"
-        }));
+        assert!(
+            expense
+                .lines
+                .iter()
+                .all(|line| { line_text(line, "line_description") != "kallath office work" })
+        );
     }
 
     #[test]
@@ -4389,14 +4414,7 @@ mod tests {
                     ),
                     text_row(
                         2,
-                        &[
-                            "02/01/2026",
-                            "",
-                            "Gulf",
-                            "Petrol",
-                            "4.000",
-                            "Fuel stop",
-                        ],
+                        &["02/01/2026", "", "Gulf", "Petrol", "4.000", "Fuel stop"],
                     ),
                 ],
             ),
@@ -4404,13 +4422,7 @@ mod tests {
                 "Item Details",
                 vec![text_row(
                     1,
-                    &[
-                        "Date",
-                        "Order No.",
-                        "Item Name",
-                        "Quantity",
-                        "UnitPrice",
-                    ],
+                    &["Date", "Order No.", "Item Name", "Quantity", "UnitPrice"],
                 )],
             ),
         ];
@@ -4466,10 +4478,7 @@ mod tests {
                             "office work",
                         ],
                     ),
-                    text_row(
-                        3,
-                        &["13/04/2026", "", "Gulf", "Petrol", "4", "fuel run"],
-                    ),
+                    text_row(3, &["13/04/2026", "", "Gulf", "Petrol", "4", "fuel run"]),
                 ],
             ),
             sheet(
@@ -4499,10 +4508,7 @@ mod tests {
                             "33",
                         ],
                     ),
-                    text_row(
-                        3,
-                        &["13/04/2026", "", "Petrol", "Fuel", "1", "4", "4"],
-                    ),
+                    text_row(3, &["13/04/2026", "", "Petrol", "Fuel", "1", "4", "4"]),
                 ],
             ),
         ];
@@ -4517,7 +4523,9 @@ mod tests {
         assert_eq!(expenses.len(), 2);
         let office = expenses
             .iter()
-            .find(|document| field_str(&document.fields, "expense_category") == "Office Maintenance")
+            .find(|document| {
+                field_str(&document.fields, "expense_category") == "Office Maintenance"
+            })
             .unwrap();
         let petrol = expenses
             .iter()
@@ -4633,17 +4641,26 @@ mod tests {
             line_text(&expense.lines[0], "line_description"),
             "electric service sitra"
         );
-        assert_eq!(line_text(&expense.lines[1], "line_description"), "site measure");
+        assert_eq!(
+            line_text(&expense.lines[1], "line_description"),
+            "site measure"
+        );
         assert_eq!(
             line_text(&expense.lines[2], "line_description"),
             "painting work with material"
         );
-        assert!(expense.lines.iter().all(|line| {
-            line_text(line, "line_description") != "kallath office work"
-        }));
-        assert!(expense.issues.iter().any(|issue| {
-            issue.severity == "review" && issue.code == "line_amount"
-        }));
+        assert!(
+            expense
+                .lines
+                .iter()
+                .all(|line| { line_text(line, "line_description") != "kallath office work" })
+        );
+        assert!(
+            expense
+                .issues
+                .iter()
+                .any(|issue| { issue.severity == "review" && issue.code == "line_amount" })
+        );
     }
 
     #[test]

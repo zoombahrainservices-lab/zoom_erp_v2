@@ -58,6 +58,22 @@ impl CivilDate {
         Self { year, month, day }
     }
 
+    /// A real calendar day. A day past the end of the month uses that month's last day.
+    pub fn clamped(year: i32, month: u8, day: u8) -> Option<Self> {
+        if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+            return None;
+        }
+        let last = days_in_month(year, month);
+        if last == 0 {
+            return None;
+        }
+        Some(Self {
+            year,
+            month,
+            day: day.clamp(1, last),
+        })
+    }
+
     fn to_epoch_days(self) -> i64 {
         days_from_civil(self.year, u32::from(self.month), u32::from(self.day))
     }

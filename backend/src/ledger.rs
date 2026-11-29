@@ -1803,6 +1803,14 @@ pub(crate) fn database(error: sqlx::Error) -> LedgerError {
                 "cheque_fields",
                 "Check the cheque number, direction, amount, and status note. A cheque register entry does not post to the ledger.",
             ),
+            "one_customer_invoice" => LedgerError::Conflict(
+                "one_customer_invoice",
+                "A logistics shipment has one customer invoice. This project already has one.",
+            ),
+            "one_invoice_per_period" => LedgerError::Conflict(
+                "one_invoice_per_period",
+                "This recurring project already has an invoice for that billing date.",
+            ),
             "company_wide_required" => LedgerError::Validation(
                 "company_wide_required",
                 "A complete bank statement needs access to every vertical. This filtered view is not a company reconciliation.",

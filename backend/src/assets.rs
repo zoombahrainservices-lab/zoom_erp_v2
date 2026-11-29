@@ -2918,7 +2918,17 @@ async fn reading_text(
     Path((company_id, reading_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, ApiError> {
     let scope = authorize(&state, &account, company_id, "read_ledger").await?;
-    let row = sqlx::query_as::<_, (String, String, String, Option<String>, Option<Uuid>, Option<Uuid>)>(
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<Uuid>,
+            Option<Uuid>,
+        ),
+    >(
         "SELECT detected_kind, file_name, extracted_text, corrected_kind, document_id, created_by
          FROM document_readings WHERE id = $1 AND company_id = $2",
     )
@@ -2941,7 +2951,7 @@ async fn reading_text(
         Ok(()) => {}
         Err(crate::document_access::ReadTextError::NotFound) => return Err(ApiError::NotFound),
         Err(crate::document_access::ReadTextError::Unavailable) => {
-            return Err(ApiError::Unavailable)
+            return Err(ApiError::Unavailable);
         }
         Err(crate::document_access::ReadTextError::DownloadDenied) => {
             return Err(ApiError::Denied {

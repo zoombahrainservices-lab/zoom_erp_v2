@@ -8,6 +8,35 @@ import 'ledger_api.dart';
 import 'local_files_types.dart';
 import 'sales_api.dart';
 
+/// Lifecycle statuses shared by the project list, All Projects Summary,
+/// and project create/edit. Codes are what the API stores.
+const projectStatuses = <(String, String)>[
+  ('pending', 'Pending'),
+  ('planned', 'Planned'),
+  ('in_progress', 'In progress'),
+  ('done', 'Completed'),
+  ('cancelled', 'Cancelled'),
+];
+
+String projectStatusLabel(String stage) {
+  for (final status in projectStatuses) {
+    if (status.$1 == stage) {
+      return status.$2;
+    }
+  }
+  return stage;
+}
+
+/// A confirmed amount is shown as the server sent it, including 0.000.
+/// A missing figure is not turned into zero.
+String postedFigure(Object? value) {
+  if (value == null) {
+    return '—';
+  }
+  final text = '$value'.trim();
+  return text.isEmpty ? '—' : text;
+}
+
 /// The dates project figures cover. Lifetime counts every posted line with
 /// cash as of today; As of counts lines up to one date with cash on that date;
 /// Period counts lines from a start to an end date with cash at the end.
@@ -88,6 +117,37 @@ class JobsApi {
     return sales.get(
       token,
       'companies/$companyId/jobs/$jobId${_query(window.query)}',
+    );
+  }
+
+  Future<Map<String, dynamic>> previewRecurring(
+    String token,
+    String companyId,
+    Map<String, Object?> body,
+  ) {
+    return sales.command(token, companyId, 'recurring-project-preview', body);
+  }
+
+  Future<Map<String, dynamic>> endAgreement(
+    String token,
+    String companyId,
+    String jobId,
+  ) {
+    return sales.command(token, companyId, 'jobs/$jobId/end-agreement', const {});
+  }
+
+  /// Copies the customer and route into a new shipment with a new OPS number.
+  Future<Map<String, dynamic>> repeatShipment(
+    String token,
+    String companyId,
+    String jobId,
+    String idempotencyKey,
+  ) {
+    return sales.command(
+      token,
+      companyId,
+      'jobs/$jobId/repeat-shipment',
+      {'idempotency_key': idempotencyKey},
     );
   }
 
@@ -551,15 +611,7 @@ class JobsApi {
   }) {
     return sales.get(
       token,
-      'companies/$companyId/jobs/reports/summary${_query({
-        'from': from,
-        'to': to,
-        'search': search,
-        'stage': stage,
-        if (offset != null) 'offset': '$offset',
-        if (limit != null) 'limit': '$limit',
-        if (export) 'export': 'true',
-      })}',
+      'companies/$companyId/jobs/reports/summary${_query({'from': from, 'to': to, 'search': search, 'stage': stage, if (offset != null) 'offset': '$offset', if (limit != null) 'limit': '$limit', if (export) 'export': 'true'})}',
     );
   }
 
@@ -578,14 +630,7 @@ class JobsApi {
   }) {
     return sales.get(
       token,
-      'companies/$companyId/jobs/$jobId/reports/complete${_query({
-        'from': from,
-        'to': to,
-        if (export) 'export': 'true',
-        'section': section,
-        if (offset != null) 'offset': '$offset',
-        if (limit != null) 'limit': '$limit',
-      })}',
+      'companies/$companyId/jobs/$jobId/reports/complete${_query({'from': from, 'to': to, if (export) 'export': 'true', 'section': section, if (offset != null) 'offset': '$offset', if (limit != null) 'limit': '$limit'})}',
     );
   }
 

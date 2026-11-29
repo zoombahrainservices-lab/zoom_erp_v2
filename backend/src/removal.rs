@@ -540,7 +540,7 @@ async fn execute(
         ("job", "cancel") => {
             let updated = sqlx::query(
                 "UPDATE jobs SET stage = 'cancelled', updated_at = now(), version = version + 1
-                 WHERE id = $1 AND company_id = $2 AND stage IN ('planned', 'in_progress')",
+                 WHERE id = $1 AND company_id = $2 AND stage IN ('pending', 'planned', 'in_progress')",
             )
             .bind(id)
             .bind(company)

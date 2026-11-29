@@ -184,9 +184,11 @@ async fn remind_company(
         Option<Uuid>,
         i32,
         String,
+        String,
+        String,
     )> = sqlx::query_as(
         "SELECT id, title, next_due::text, responsible_user_id, escalation_user_id,
-                unnest(reminder_offsets), status
+                unnest(reminder_offsets), status, kind, reminder_role
          FROM company_obligations
          WHERE company_id = $1 AND status IN ('active', 'snoozed')",
     )
@@ -194,7 +196,16 @@ async fn remind_company(
     .fetch_all(pool)
     .await?;
     let mut created = 0_i64;
-    for (id, title, due_text, responsible, escalation, offset, status) in rows {
+    for (id, title, due_text, responsible, escalation, offset, status, kind, role) in rows {
+        // Rent collection stores days relative to the due date: -3, 0, +3.
+        // The notification table only allows -1 through 366, and its positive
+        // offsets mean days before the date. Home shows this one reminder.
+        if kind == "rent" && role == "payment" {
+            continue;
+        }
+        if !(-1..=366).contains(&offset) {
+            continue;
+        }
         if status == "snoozed" {
             let snooze: Option<String> = sqlx::query_scalar(
                 "SELECT snooze_until::text FROM company_obligations WHERE id = $1",
@@ -600,8 +611,8 @@ async fn load_staff(
     let Some(row) = rows.pop() else {
         return Err(ApiError::NotFound);
     };
-    let owner = row.user_id == Some(account)
-        && crate::password::allows(&scope.role, "view_own_staff");
+    let owner =
+        row.user_id == Some(account) && crate::password::allows(&scope.role, "view_own_staff");
     if !scope.can_see(row.vertical_id) && !owner {
         return Err(ApiError::NotFound);
     }
@@ -938,7 +949,9 @@ async fn list_obligations(
             'check_date', check_date::text, 'payment_due', payment_due::text,
             'payment_due_state', payment_due_state,
             'outstanding_amount', outstanding_amount::text,
-            'recurring_account_id', recurring_account_id, 'account_reference', account_reference
+            'recurring_account_id', recurring_account_id, 'account_reference', account_reference,
+            'linked_invoice_id', linked_invoice_id, 'job_id', job_id,
+            'reminder_offsets', reminder_offsets
          )
          FROM company_obligations
          WHERE company_id = $1
@@ -1764,7 +1777,19 @@ async fn fetch_staff_rules(
     pool: &PgPool,
     company_id: Uuid,
 ) -> Result<Vec<StaffRequirement>, ApiError> {
-    let rows = sqlx::query_as::<_, (String, String, String, String, String, String, String, String)>(
+    let rows = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ),
+    >(
         "SELECT r.code, t.code, t.name, r.nationality_class, r.residence_basis, r.role_match,
                 r.when_status, t.sensitivity
          FROM asset_requirement_rules r
@@ -2808,19 +2833,14 @@ async fn export_documents(
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut manifest = Vec::new();
     for document_id in body.document_ids {
-        let material = match crate::document_access::load(
-            &state.pool,
-            scope.company_id,
-            document_id,
-        )
-        .await
-        {
-            Ok(material) => material,
-            Err(_) => {
-                manifest.push(json!({"document_id": document_id, "status": "missing"}));
-                continue;
-            }
-        };
+        let material =
+            match crate::document_access::load(&state.pool, scope.company_id, document_id).await {
+                Ok(material) => material,
+                Err(_) => {
+                    manifest.push(json!({"document_id": document_id, "status": "missing"}));
+                    continue;
+                }
+            };
         let Some(material) = material else {
             manifest.push(json!({"document_id": document_id, "status": "missing"}));
             continue;

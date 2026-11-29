@@ -102,9 +102,7 @@ pub async fn assess(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let labelled_kind = text(&fields, "document_kind")
-        .trim()
-        .to_ascii_lowercase();
+    let labelled_kind = text(&fields, "document_kind").trim().to_ascii_lowercase();
     if non_trading_heading(&heading) || non_trading_heading(&labelled_kind) {
         decision.issues.push(issue(
             "error",

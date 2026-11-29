@@ -71,7 +71,9 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
   var _busy = false;
   var _epoch = 0;
   late Map<String, dynamic>? _report = widget.cached;
-  late List<Map<String, dynamic>> _rows = JobsApi.rows(widget.cached?['projects']);
+  late List<Map<String, dynamic>> _rows = JobsApi.rows(
+    widget.cached?['projects'],
+  );
 
   @override
   void dispose() {
@@ -114,6 +116,26 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
     _remember(clear: true);
   }
 
+  /// Status changes drop any in-flight summary, keep the dates, and load
+  /// the first page again. A later response from the previous status is ignored.
+  void _setStage(String value) {
+    if (value == _stage) {
+      return;
+    }
+    _epoch += 1;
+    setState(() {
+      _stage = value;
+      _report = null;
+      _rows = const [];
+      _periodError = null;
+      _error = null;
+      _notice = null;
+      _busy = false;
+    });
+    _remember(clear: true);
+    _view();
+  }
+
   void _show(Map<String, dynamic> report, {bool append = false}) {
     final rows = JobsApi.rows(report['projects']);
     setState(() {
@@ -127,7 +149,10 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
   /// Loads the dates captured for this attempt. A response from an earlier
   /// attempt is dropped, so it cannot replace the range now on screen or be
   /// saved under that older range.
-  Future<Map<String, dynamic>?> _load({int offset = 0, bool export = false}) async {
+  Future<Map<String, dynamic>?> _load({
+    int offset = 0,
+    bool export = false,
+  }) async {
     final epoch = _epoch;
     final from = _fromValue;
     final to = _toValue;
@@ -224,11 +249,14 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
     final totals = report?['totals'] is Map
         ? (report!['totals'] as Map).cast<String, dynamic>()
         : const <String, dynamic>{};
-    final totalRows = (report?['paging'] is Map
-            ? (report!['paging'] as Map)['total_rows']
-            : null)
-        as num?;
-    final period = report?['period'] is Map ? report!['period'] as Map : const {};
+    final totalRows =
+        (report?['paging'] is Map
+                ? (report!['paging'] as Map)['total_rows']
+                : null)
+            as num?;
+    final period = report?['period'] is Map
+        ? report!['period'] as Map
+        : const {};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -289,20 +317,20 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
                   labelText: 'Status',
                   isDense: true,
                 ),
-                items: const [
-                  DropdownMenuItem(value: 'all', child: Text('All')),
-                  DropdownMenuItem(value: 'active', child: Text('Active')),
-                  DropdownMenuItem(value: 'completed', child: Text('Completed')),
+                items: [
+                  const DropdownMenuItem(
+                    value: 'all',
+                    child: Text('All statuses'),
+                  ),
+                  for (final status in projectStatuses)
+                    DropdownMenuItem(value: status.$1, child: Text(status.$2)),
                 ],
-                onChanged: _busy
-                    ? null
-                    : (value) {
-                        if (value == null) {
-                          return;
-                        }
-                        setState(() => _stage = value);
-                        _periodChanged();
-                      },
+                onChanged: (value) {
+                  if (value == null) {
+                    return;
+                  }
+                  _setStage(value);
+                },
               ),
             ),
             SizedBox(
@@ -387,11 +415,14 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
                 id: 'status',
                 label: 'Status',
                 width: 120,
-                text: (row) => '${row['status'] ?? row['stage'] ?? ''}',
+                text: (row) => projectStatusLabel(
+                  '${row['status'] ?? row['stage'] ?? ''}',
+                ),
               ),
               for (final (id, label) in const [
                 ('posted_income', 'Income'),
-                ('operating_expenses', 'Expenses'),
+                ('operating_expenses', 'Posted cost'),
+                ('budget_cost', 'Budget'),
                 ('operating_profit', 'Profit'),
                 ('margin', 'Margin %'),
                 ('capital_purchases', 'Capital'),
@@ -405,7 +436,7 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
                   label: label,
                   numeric: true,
                   width: 120,
-                  text: (row) => '${row[id] ?? ''}',
+                  text: (row) => postedFigure(row[id]),
                 ),
             ],
             rows: _rows,
@@ -418,7 +449,9 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
                 '${period['to'] ?? _toValue}',
               );
             },
-            empty: 'No projects match.',
+            empty: _stage == 'all' && _search.text.trim().isEmpty
+                ? 'No projects yet.'
+                : 'No projects match.',
             totals: {
               'code': 'Total',
               'name': '${totals['project_count'] ?? _rows.length} projects',
@@ -433,7 +466,7 @@ class _ProjectPortfolioPanelState extends State<ProjectPortfolioPanel> {
                 'receivables_outstanding',
                 'payables_outstanding',
               ])
-                id: '${totals[id] ?? ''}',
+                id: postedFigure(totals[id]),
             },
           ),
           if (totalRows != null && _rows.length < totalRows)

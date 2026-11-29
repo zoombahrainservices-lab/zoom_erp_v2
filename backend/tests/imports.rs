@@ -1804,16 +1804,7 @@ async fn expense_total_mismatch_reports_difference_and_line() {
     let fixture = PartyImport::open("Test Expense Total Gap", "expense.total.gap").await;
     let body = fixture
         .preview(&[expense_line(
-            "FIL-GAP",
-            "Batelco",
-            "Sugar",
-            "1",
-            "1.001",
-            "0.000",
-            "",
-            "1.001",
-            "1.000",
-            "",
+            "FIL-GAP", "Batelco", "Sugar", "1", "1.001", "0.000", "", "1.001", "1.000", "",
         )])
         .await;
     let issue = issue_named(&body, "total_difference");
@@ -1869,16 +1860,7 @@ async fn explained_source_amounts_do_not_raise_file_total() {
             "",
         ),
         expense_line(
-            "FIL-SIGN",
-            "Batelco",
-            "Goods",
-            "1",
-            "10.000",
-            "0.000",
-            "",
-            "10.000",
-            "9.850",
-            "",
+            "FIL-SIGN", "Batelco", "Goods", "1", "10.000", "0.000", "", "10.000", "9.850", "",
         ),
         expense_line(
             "FIL-SIGN",
@@ -1913,28 +1895,10 @@ async fn a_one_fil_review_stays_pending_while_another_expense_imports() {
     let body = fixture
         .preview(&[
             expense_line(
-                "FIL-OK",
-                "Batelco",
-                "Matched",
-                "1",
-                "2.000",
-                "0.000",
-                "",
-                "2.000",
-                "2.000",
-                "",
+                "FIL-OK", "Batelco", "Matched", "1", "2.000", "0.000", "", "2.000", "2.000", "",
             ),
             expense_line(
-                "FIL-GAP",
-                "Batelco",
-                "Sugar",
-                "1",
-                "1.001",
-                "0.000",
-                "",
-                "1.001",
-                "1.000",
-                "",
+                "FIL-GAP", "Batelco", "Sugar", "1", "1.001", "0.000", "", "1.001", "1.000", "",
             ),
         ])
         .await;
@@ -2027,11 +1991,15 @@ async fn repeated_party_name_resolves_with_one_confirmation() {
     let committed = fixture.commit(false, false).await;
     assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
     assert_eq!(
-        expense_party(&fixture.pool, fixture.company, "FIL-A").await.0,
+        expense_party(&fixture.pool, fixture.company, "FIL-A")
+            .await
+            .0,
         Some(Uuid::parse_str(&batelco).unwrap())
     );
     assert_eq!(
-        expense_party(&fixture.pool, fixture.company, "FIL-B").await.0,
+        expense_party(&fixture.pool, fixture.company, "FIL-B")
+            .await
+            .0,
         Some(Uuid::parse_str(&batelco).unwrap())
     );
     fixture.close().await;
@@ -2132,7 +2100,14 @@ async fn verified_new_party_is_created_once_without_a_login() {
         0
     );
     fixture
-        .confirm_create(&body, "party_name", "supplier", "Harbour Paper", "Manama", true)
+        .confirm_create(
+            &body,
+            "party_name",
+            "supplier",
+            "Harbour Paper",
+            "Manama",
+            true,
+        )
         .await;
     let committed = fixture.commit(false, false).await;
     assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
@@ -2149,12 +2124,11 @@ async fn verified_new_party_is_created_once_without_a_login() {
         .await
         .unwrap();
     assert_eq!(users_after, users_before);
-    let logins: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM users WHERE lower(username) = 'harbour paper'",
-    )
-    .fetch_one(&fixture.pool)
-    .await
-    .unwrap();
+    let logins: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE lower(username) = 'harbour paper'")
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
     assert_eq!(logins, 0);
     let (first, _, _) = expense_party(&fixture.pool, fixture.company, "FIL-NEW-1").await;
     let (second, _, _) = expense_party(&fixture.pool, fixture.company, "FIL-NEW-2").await;
@@ -2166,7 +2140,8 @@ async fn verified_new_party_is_created_once_without_a_login() {
 #[tokio::test]
 #[ignore = "requires the migrated zoom_accounting_test database"]
 async fn ambiguous_party_match_stays_in_review_with_candidates() {
-    let fixture = PartyImport::open("Test Expense Ambiguous Party", "expense.ambiguous.party").await;
+    let fixture =
+        PartyImport::open("Test Expense Ambiguous Party", "expense.ambiguous.party").await;
     let first = fixture.supplier("Twin Supplies").await;
     let second = fixture.supplier("Twin Supplies Copy").await;
     sqlx::query(
@@ -2194,7 +2169,10 @@ async fn ambiguous_party_match_stays_in_review_with_candidates() {
     let text = format!("{} {}", issue["message"], issue["suggestion"]);
     assert!(text.contains("Manama"), "{text}");
     assert!(text.contains("Second Road"), "{text}");
-    assert!(text.contains(&first) || text.contains("Twin Supplies"), "{text}");
+    assert!(
+        text.contains(&first) || text.contains("Twin Supplies"),
+        "{text}"
+    );
     assert!(!text.to_ascii_lowercase().contains("external id"), "{text}");
     let committed = fixture.commit(false, false).await;
     assert_eq!(expense_count(&fixture.pool, fixture.company).await, 0);
@@ -2222,7 +2200,10 @@ async fn fragment_and_marketing_is_not_offered_as_a_new_party() {
         .await;
     let issue = issue_named(&body, "party_fragment");
     let text = format!("{} {}", issue["message"], issue["suggestion"]);
-    assert!(!text.to_ascii_lowercase().contains("approve creating"), "{text}");
+    assert!(
+        !text.to_ascii_lowercase().contains("approve creating"),
+        "{text}"
+    );
     assert!(!text.contains("Create supplier"), "{text}");
     assert!(!text.contains("Create customer"), "{text}");
     assert_eq!(
@@ -2236,14 +2217,9 @@ async fn fragment_and_marketing_is_not_offered_as_a_new_party() {
 #[ignore = "requires the migrated zoom_accounting_test database"]
 async fn inaccessible_party_details_stay_out_of_the_issue() {
     let fixture = PartyImport::open("Test Expense Hidden Party", "expense.hidden.admin").await;
-    let events = create_vertical(
-        &fixture.pool,
-        "Test Expense Hidden Party",
-        "EVN",
-        "Events",
-    )
-    .await
-    .unwrap();
+    let events = create_vertical(&fixture.pool, "Test Expense Hidden Party", "EVN", "Events")
+        .await
+        .unwrap();
     let hidden_cr: Uuid = sqlx::query_scalar(
         "INSERT INTO company_registrations (company_id, cr_number, legal_name)
          VALUES ($1, 'CR-HIDE-77', 'Hidden CR Legal') RETURNING id",
@@ -2321,10 +2297,7 @@ async fn inaccessible_party_details_stay_out_of_the_issue() {
     ok(
         &fixture.app,
         "POST",
-        &format!(
-            "/companies/{}/imports/{session}/mapping",
-            fixture.company
-        ),
+        &format!("/companies/{}/imports/{session}/mapping", fixture.company),
         &limited,
         Some(&party_expense_mapping()),
     )
@@ -2332,10 +2305,7 @@ async fn inaccessible_party_details_stay_out_of_the_issue() {
     let preview = ok(
         &fixture.app,
         "POST",
-        &format!(
-            "/companies/{}/imports/{session}/validate",
-            fixture.company
-        ),
+        &format!("/companies/{}/imports/{session}/validate", fixture.company),
         &limited,
         Some("{}"),
     )
@@ -2393,16 +2363,7 @@ async fn blank_project_customer_is_not_written_into_the_payee() {
                 "",
             ),
             expense_line(
-                "FIL-MIT",
-                "Batelco",
-                "Project",
-                "1",
-                "9.000",
-                "0.000",
-                "",
-                "9.000",
-                "9.000",
-                "MIT",
+                "FIL-MIT", "Batelco", "Project", "1", "9.000", "0.000", "", "9.000", "9.000", "MIT",
             ),
         ])
         .await;
@@ -2779,7 +2740,12 @@ fn expense_grid(rows: &[ExpenseLine]) -> Vec<u8> {
         "Customer",
         "Project",
     ];
-    let mut owned = vec![headers.iter().map(|cell| (*cell).to_owned()).collect::<Vec<_>>()];
+    let mut owned = vec![
+        headers
+            .iter()
+            .map(|cell| (*cell).to_owned())
+            .collect::<Vec<_>>(),
+    ];
     for row in rows {
         owned.push(vec![
             row.number.to_owned(),

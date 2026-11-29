@@ -153,6 +153,14 @@ impl From<sqlx::Error> for ApiError {
                 "numbering_context_required",
                 "Choose a business vertical with a registered code, or an explicit group reference. A missing vertical is not numbered as the group.",
             ),
+            Some("23514") if message.contains("one_customer_invoice") => Self::conflict(
+                "one_customer_invoice",
+                "A logistics shipment has one customer invoice. This project already has one.",
+            ),
+            Some("23514") if message.contains("one_invoice_per_period") => Self::conflict(
+                "one_invoice_per_period",
+                "This recurring project already has an invoice for that billing date.",
+            ),
             Some("23514") if message.contains("job_locked") => Self::conflict(
                 "job_locked",
                 "The job, salesperson, and service date are fixed once the document is posted. Allocate its lines to a job instead.",

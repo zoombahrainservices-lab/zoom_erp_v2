@@ -12,12 +12,18 @@ class SalesApi {
     required this.baseUri,
     this.timeout = const Duration(seconds: 10),
     this.scope = const ApiScope(),
+    this.logisticsShipment = false,
+    this.recurringProject = false,
   });
 
   final http.Client client;
   final Uri baseUri;
   final Duration timeout;
   final ApiScope scope;
+
+  /// True only when the signed-in company response advertises the feature.
+  final bool logisticsShipment;
+  final bool recurringProject;
 
   Future<List<Map<String, dynamic>>> taxCodes(
     String token,

@@ -513,17 +513,19 @@ async fn issue_invoice(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     writable(&state, &scope, DocumentKind::Invoice, invoice_id).await?;
-    Ok(Json(
-        sales::issue_invoice(
-            &state.pool,
-            company_id,
-            &account.token_hash,
-            invoice_id,
-            body.version,
-            &body.idempotency_key,
-        )
-        .await?,
-    ))
+    let invoice = sales::issue_invoice(
+        &state.pool,
+        company_id,
+        &account.token_hash,
+        invoice_id,
+        body.version,
+        &body.idempotency_key,
+    )
+    .await?;
+    if let Err(error) = crate::recurring_projects::sync_company(&state.pool, company_id).await {
+        tracing::warn!(?error, "rent reminder sync failed");
+    }
+    Ok(Json(invoice))
 }
 
 async fn cancel_invoice(
@@ -658,9 +660,12 @@ async fn post_receipt(
     scope
         .require_writable(&state.pool, input.vertical_id)
         .await?;
-    Ok(Json(
-        sales::post_receipt(&state.pool, company_id, &account.token_hash, &key, input).await?,
-    ))
+    let receipt =
+        sales::post_receipt(&state.pool, company_id, &account.token_hash, &key, input).await?;
+    if let Err(error) = crate::recurring_projects::sync_company(&state.pool, company_id).await {
+        tracing::warn!(?error, "rent reminder sync failed");
+    }
+    Ok(Json(receipt))
 }
 
 async fn get_receipt(
@@ -683,21 +688,23 @@ async fn allocate_receipt(
     let scope = authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
     writable(&state, &scope, DocumentKind::Receipt, receipt_id).await?;
-    Ok(Json(
-        sales::allocate_receipt(
-            &state.pool,
-            company_id,
-            &account.token_hash,
-            receipt_id,
-            &body.idempotency_key,
-            &body.allocation_date,
-            body.allocations
-                .into_iter()
-                .map(AllocationBody::into_input)
-                .collect(),
-        )
-        .await?,
-    ))
+    let receipt = sales::allocate_receipt(
+        &state.pool,
+        company_id,
+        &account.token_hash,
+        receipt_id,
+        &body.idempotency_key,
+        &body.allocation_date,
+        body.allocations
+            .into_iter()
+            .map(AllocationBody::into_input)
+            .collect(),
+    )
+    .await?;
+    if let Err(error) = crate::recurring_projects::sync_company(&state.pool, company_id).await {
+        tracing::warn!(?error, "rent reminder sync failed");
+    }
+    Ok(Json(receipt))
 }
 
 async fn reverse_receipt(

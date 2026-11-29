@@ -319,6 +319,8 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
     client: widget.api.client,
     baseUri: widget.api.baseUri,
     scope: widget.scope?.api ?? const ApiScope(),
+    logisticsShipment: widget.company.logisticsShipment,
+    recurringProject: widget.company.recurringProject,
   );
 
   /// Reads follow the selected vertical, the same as [_sales].
@@ -412,6 +414,14 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
   }
 
   void _dashboardAction(String action) {
+    if (action.startsWith('invoice:')) {
+      _open('invoices', ZoomOpenArgs(recordId: action.substring(8)));
+      return;
+    }
+    if (action.startsWith('project:')) {
+      _open('jobs', ZoomOpenArgs(recordId: action.substring(8)));
+      return;
+    }
     if (action.startsWith('bill:')) {
       _open('bills', ZoomOpenArgs(recordId: action.substring(5)));
       return;

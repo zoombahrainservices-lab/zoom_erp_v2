@@ -1477,6 +1477,15 @@ pub async fn invoice(
     load_invoice(&mut conn, company_id, invoice_id, &today).await
 }
 
+pub async fn insert_draft(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: Uuid,
+    input: &DocumentInput,
+) -> Result<Uuid, LedgerError> {
+    ops::insert_invoice(tx, company_id, actor, None, input).await
+}
+
 pub async fn create_invoice(
     pool: &PgPool,
     company_id: Uuid,

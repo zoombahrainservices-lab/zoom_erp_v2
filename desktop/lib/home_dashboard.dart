@@ -63,6 +63,22 @@ bool _homeReminderDue(Map<String, dynamic> row, String todayText) {
   if (row['reminder_role'] == 'expiry') {
     return true;
   }
+  // One rent collection reminder, noticed 3 days before the due date, on it,
+  // and 3 days after. It stays visible from 3 days before while a balance remains.
+  if (row['kind'] == 'rent' && row['reminder_role'] == 'payment') {
+    final due = '${row['payment_due'] ?? row['next_due'] ?? ''}'.trim();
+    if (due.isEmpty) {
+      return false;
+    }
+    final showFrom = DateTime.parse(due).subtract(const Duration(days: 3));
+    final today = DateTime.parse(todayText);
+    final start = DateTime(showFrom.year, showFrom.month, showFrom.day);
+    return !today.isBefore(start);
+  }
+  if (row['kind'] == 'rent' && row['reminder_role'] == 'renewal') {
+    final due = '${row['next_due'] ?? ''}'.trim();
+    return due.isNotEmpty && due.compareTo(todayText) <= 0;
+  }
   final due = '${row['next_due'] ?? ''}'.trim();
   if (due.isEmpty) {
     return false;
@@ -124,6 +140,7 @@ String _reminderKind(Object? kind) {
     'ewa' => 'EWA',
     'echannel' => 'eChannel',
     'expense' => 'Expense',
+    'rent' => 'Rent',
     'other' => 'Other',
     _ => '$kind',
   };
@@ -464,9 +481,14 @@ class _HomeDashboardState extends State<HomeDashboard> with RefreshOnChange {
     final calendar = calendarReminderTone(row, DateTime.now());
     final review = row['payment_due_state'] == 'needs_review';
     final outstanding = '${row['outstanding_amount'] ?? ''}'.trim();
+    final rentBalance = row['kind'] == 'rent' &&
+            row['reminder_role'] == 'payment' &&
+            outstanding.isNotEmpty
+        ? ' · Outstanding BHD $outstanding'
+        : (outstanding.isEmpty ? '' : ' · $outstanding');
     final detail = review
         ? '${_reminderKind(row['kind'])} · Due date needs review'
-        : '${_reminderKind(row['kind'])} · ${row['next_due'] ?? ''} · ${_attentionLabel(attention)}${outstanding.isEmpty ? '' : ' · $outstanding'}';
+        : '${_reminderKind(row['kind'])} · ${row['next_due'] ?? ''} · ${_attentionLabel(attention)}$rentBalance';
     final Color? ink =
         calendar == 'red' ||
             calendar == 'orange' ||

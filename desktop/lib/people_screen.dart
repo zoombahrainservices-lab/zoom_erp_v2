@@ -362,6 +362,18 @@ class _PeopleScreenState extends State<PeopleScreen> {
       }
       return;
     }
+    if (destination.startsWith('invoice:') ||
+        destination.startsWith('project:')) {
+      final nav = ZoomNav.maybeOf(context);
+      if (nav != null) {
+        final id = destination.substring(destination.indexOf(':') + 1);
+        nav.open(
+          destination.startsWith('invoice:') ? 'invoices' : 'jobs',
+          ZoomOpenArgs(recordId: id),
+        );
+        return;
+      }
+    }
     if (destination.startsWith('bill:') || destination.startsWith('expense:')) {
       final nav = ZoomNav.maybeOf(context);
       if (nav != null) {

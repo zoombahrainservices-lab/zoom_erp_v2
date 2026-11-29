@@ -25,10 +25,10 @@ use uuid::Uuid;
 use crate::access::{self, AccessError, ReportScope, RowFilter, Scope, View};
 use crate::api_error::{ApiError, like_pattern, optional_date};
 use crate::business_results::{self as results, Slice, dec, shown};
-use crate::project_finance::{self, FigureScope};
 use crate::extract::CurrentAccount;
 use crate::jobs::ATTRIBUTION;
 use crate::money::format_bhd;
+use crate::project_finance::{self, FigureScope};
 use crate::session::Account;
 use crate::state::ApiState;
 
@@ -577,9 +577,7 @@ fn report_stage(value: Option<&str>) -> Result<Option<String>, ApiError> {
     match value.map(str::trim) {
         None | Some("") | Some("all") => Ok(None),
         Some("active") | Some("completed") => Ok(Some(value.unwrap().trim().to_owned())),
-        Some("planned" | "in_progress" | "done" | "cancelled") => {
-            Ok(Some(value.unwrap().trim().to_owned()))
-        }
+        Some(stage) if crate::jobs::project_stage(stage) => Ok(Some(stage.to_owned())),
         Some(_) => Err(ApiError::validation(
             "job_stage",
             "Choose a stage from the list.",
@@ -587,7 +585,11 @@ fn report_stage(value: Option<&str>) -> Result<Option<String>, ApiError> {
     }
 }
 
-fn report_page(export: bool, limit: Option<i64>, offset: Option<i64>) -> Result<(Option<i64>, i64), ApiError> {
+fn report_page(
+    export: bool,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<(Option<i64>, i64), ApiError> {
     let offset = offset.unwrap_or(0);
     if offset < 0 || (!export && !(1..=PAGE_MAX).contains(&limit.unwrap_or(PREVIEW_ROWS))) {
         return Err(ApiError::validation(
@@ -686,20 +688,20 @@ async fn portfolio(
     figures.offset = offset;
     let mut tx = read_only(&state).await?;
     let company_name = issuer_name(&mut tx, company_id).await?;
-    let page = project_finance::load_figures(
-        &mut tx,
-        company_id,
-        period.start(),
-        &period.to,
-        &figures,
-    )
-    .await?;
+    let page =
+        project_finance::load_figures(&mut tx, company_id, period.start(), &period.to, &figures)
+            .await?;
     tx.commit().await?;
     let projects: Vec<Value> = page
         .rows
         .iter()
         .map(|row| {
-            project_finance::row_json(row, period.from.as_deref(), &period.to, &page.totals.opening_as_of)
+            project_finance::row_json(
+                row,
+                period.from.as_deref(),
+                &period.to,
+                &page.totals.opening_as_of,
+            )
         })
         .collect();
     Ok(Json(json!({
@@ -827,11 +829,18 @@ async fn complete_report(
         "created_on": profile.3,
         "customer_name": clients.iter().map(|(_, name)| name.clone()).collect::<Vec<_>>().join(", "),
     });
-    body["clients"] = json!(clients.iter().map(|(id, name)| json!({"organization_id": id, "name": name})).collect::<Vec<_>>());
+    body["clients"] = json!(
+        clients
+            .iter()
+            .map(|(id, name)| json!({"organization_id": id, "name": name}))
+            .collect::<Vec<_>>()
+    );
     body["documents"] = json!({"rows": documents, "total_rows": document_total});
     body["status_history"] = json!(history);
     body["milestones"] = json!([]);
-    body["milestones_note"] = json!("No separate milestone register is kept. Status changes recorded on the project are listed below when they exist.");
+    body["milestones_note"] = json!(
+        "No separate milestone register is kept. Status changes recorded on the project are listed below when they exist."
+    );
     Ok(Json(body))
 }
 
