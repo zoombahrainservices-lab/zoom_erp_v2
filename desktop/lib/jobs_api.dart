@@ -27,6 +27,46 @@ String projectStatusLabel(String stage) {
   return stage;
 }
 
+String _storedText(Object? value) {
+  if (value == null) return '';
+  return '$value'.trim();
+}
+
+/// Projects whose stored vertical matches the selection.
+///
+/// [verticalId] is the vertical chosen in the company list. `unassigned`
+/// keeps records that have no vertical. A project number is never read.
+List<Map<String, dynamic>> projectsMatchingVertical(
+  List<Map<String, dynamic>> rows, {
+  String? verticalId,
+  String? code,
+  bool unassigned = false,
+}) {
+  if (unassigned) {
+    return [
+      for (final row in rows)
+        if (_storedText(row['vertical_id']).isEmpty &&
+            _storedText(row['vertical_code']).isEmpty)
+          row,
+    ];
+  }
+  final id = _storedText(verticalId);
+  if (id.isNotEmpty) {
+    return [
+      for (final row in rows)
+        if (_storedText(row['vertical_id']) == id) row,
+    ];
+  }
+  final wanted = _storedText(code).toUpperCase();
+  if (wanted.isEmpty || wanted == 'ALL') {
+    return rows;
+  }
+  return [
+    for (final row in rows)
+      if (_storedText(row['vertical_code']).toUpperCase() == wanted) row,
+  ];
+}
+
 /// A confirmed amount is shown as the server sent it, including 0.000.
 /// A missing figure is not turned into zero.
 String postedFigure(Object? value) {
@@ -100,11 +140,12 @@ class JobsApi {
     String? responsible,
     String? organizationId,
     String? verticalCode,
+    String? verticalId,
     ProjectWindow? window,
   }) {
     return sales.get(
       token,
-      'companies/$companyId/jobs${_query({'search': search, 'stage': stage, 'responsible': responsible, 'organization_id': organizationId, 'vertical_code': verticalCode, ...?window?.query})}',
+      'companies/$companyId/jobs${_query({'search': search, 'stage': stage, 'responsible': responsible, 'organization_id': organizationId, 'vertical': verticalId, 'vertical_code': verticalCode, ...?window?.query})}',
     );
   }
 

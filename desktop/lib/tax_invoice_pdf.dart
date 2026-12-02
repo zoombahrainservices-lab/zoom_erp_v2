@@ -3,7 +3,23 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'invoice_word.dart';
+import 'pdf_images.dart';
 import 'tax_invoice_docx.dart';
+
+Future<Uint8List>? _letterheadPng;
+Future<Uint8List>? _footerPng;
+
+Future<Uint8List> _cachedLetterheadPng() {
+  return _letterheadPng ??= rootBundle
+      .load('assets/templates/letterhead.png')
+      .then((data) => data.buffer.asUint8List());
+}
+
+Future<Uint8List> _cachedFooterPng() {
+  return _footerPng ??= rootBundle
+      .load('assets/templates/footer.png')
+      .then((data) => data.buffer.asUint8List());
+}
 
 Future<Uint8List> buildTaxInvoicePdf(
   TaxInvoicePrint invoice, {
@@ -22,18 +38,93 @@ Future<Uint8List> buildTaxInvoicePdf(
   bool showBank = true,
   bool duplicateCopy = false,
 }) async {
-  final letterhead = (await rootBundle.load('assets/templates/letterhead.png'))
-      .buffer
-      .asUint8List();
-  final footer = (await rootBundle.load('assets/templates/footer.png')).buffer
-      .asUint8List();
+  final document = await _taxInvoiceDocument(
+    invoice,
+    logoPng: logoPng,
+    stampPng: stampPng,
+    signaturePng: signaturePng,
+    heading: heading,
+    thirdLabel: thirdLabel,
+    partyLabel: partyLabel,
+    addressLabel: addressLabel,
+    contactLabel: contactLabel,
+    referenceLabel: referenceLabel,
+    vatLabel: vatLabel,
+    descriptionLabel: descriptionLabel,
+    discount: discount,
+    showBank: showBank,
+    duplicateCopy: duplicateCopy,
+  );
+  return document.save();
+}
+
+/// Adds one complete tax invoice to [document]. A pack of invoices calls this
+/// once per invoice so each invoice keeps its own pages and page numbers.
+Future<pw.Document> addTaxInvoicePdf(
+  pw.Document document,
+  TaxInvoicePrint invoice, {
+  Uint8List? logoPng,
+  Uint8List? stampPng,
+  Uint8List? signaturePng,
+  String heading = 'TAX INVOICE',
+  String thirdLabel = 'Account ID:',
+  String partyLabel = 'Client / Company',
+  String addressLabel = 'Address',
+  String contactLabel = 'Contact',
+  String referenceLabel = 'Reference',
+  String vatLabel = 'Customer VAT No:',
+  String descriptionLabel = 'Invoice Description:',
+  String? discount,
+  bool showBank = true,
+  bool duplicateCopy = false,
+}) {
+  return _taxInvoiceDocument(
+    invoice,
+    document: document,
+    logoPng: logoPng,
+    stampPng: stampPng,
+    signaturePng: signaturePng,
+    heading: heading,
+    thirdLabel: thirdLabel,
+    partyLabel: partyLabel,
+    addressLabel: addressLabel,
+    contactLabel: contactLabel,
+    referenceLabel: referenceLabel,
+    vatLabel: vatLabel,
+    descriptionLabel: descriptionLabel,
+    discount: discount,
+    showBank: showBank,
+    duplicateCopy: duplicateCopy,
+  );
+}
+
+Future<pw.Document> _taxInvoiceDocument(
+  TaxInvoicePrint invoice, {
+  pw.Document? document,
+  Uint8List? logoPng,
+  Uint8List? stampPng,
+  Uint8List? signaturePng,
+  required String heading,
+  required String thirdLabel,
+  required String partyLabel,
+  required String addressLabel,
+  required String contactLabel,
+  required String referenceLabel,
+  required String vatLabel,
+  required String descriptionLabel,
+  String? discount,
+  required bool showBank,
+  required bool duplicateCopy,
+}) async {
+  final letterhead = await _cachedLetterheadPng();
+  final footer = await _cachedFooterPng();
   final stamp = stampPng;
   final signature = signaturePng;
   final navy = PdfColor.fromHex('#0E4F6B');
   final pale = PdfColor.fromHex('#F3F6F8');
   final line = PdfColor.fromHex('#D5DEE3');
-  final document = pw.Document();
-  document.addPage(
+  final target = document ?? pw.Document();
+  target.addPage(
     pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.fromLTRB(32, 18, 32, 14),
@@ -45,7 +136,7 @@ Future<Uint8List> buildTaxInvoicePdf(
             textAlign: pw.TextAlign.right,
           ),
           pw.SizedBox(height: 4),
-          pw.Image(pw.MemoryImage(footer), height: 36, fit: pw.BoxFit.fitWidth),
+          pw.Image(sharedPdfImage(footer), height: 36, fit: pw.BoxFit.fitWidth),
         ],
       ),
       build: (context) {
@@ -63,7 +154,7 @@ Future<Uint8List> buildTaxInvoicePdf(
                     child: pw.Align(
                       alignment: pw.Alignment.centerLeft,
                       child: pw.Image(
-                        pw.MemoryImage(letterhead),
+                        sharedPdfImage(letterhead),
                         height: 58,
                         fit: pw.BoxFit.contain,
                       ),
@@ -76,7 +167,7 @@ Future<Uint8List> buildTaxInvoicePdf(
                       child: logoPng == null
                           ? pw.SizedBox(height: 32)
                           : pw.Image(
-                              pw.MemoryImage(logoPng),
+                              sharedPdfImage(logoPng),
                               height: 32,
                               fit: pw.BoxFit.contain,
                             ),
@@ -332,7 +423,7 @@ Future<Uint8List> buildTaxInvoicePdf(
       },
     ),
   );
-  return document.save();
+  return target;
 }
 
 pw.Widget _marks(Uint8List? signature, Uint8List? stamp) {
@@ -344,13 +435,13 @@ pw.Widget _marks(Uint8List? signature, Uint8List? stamp) {
       children: [
         if (signature != null)
           pw.Image(
-            pw.MemoryImage(signature),
+            sharedPdfImage(signature),
             height: 42,
             fit: pw.BoxFit.contain,
           ),
         if (signature != null && stamp != null) pw.SizedBox(width: 8),
         if (stamp != null)
-          pw.Image(pw.MemoryImage(stamp), height: 88, fit: pw.BoxFit.contain),
+          pw.Image(sharedPdfImage(stamp), height: 88, fit: pw.BoxFit.contain),
       ],
     ),
   );

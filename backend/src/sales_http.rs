@@ -95,11 +95,15 @@ pub fn routes() -> Router<ApiState> {
             "/companies/{company_id}/invoices/{invoice_id}/record-payment",
             post(record_invoice_payment),
         )
-        .route(
+            .route(
             "/companies/{company_id}/invoices/{invoice_id}/pdf",
             get(invoice_pdf),
         )
         .route("/companies/{company_id}/invoices.csv", get(invoices_csv))
+        .route(
+            "/companies/{company_id}/invoices.pdfs.zip",
+            get(invoices_pdfs_zip),
+        )
         .route(
             "/companies/{company_id}/receipts",
             get(list_receipts).post(post_receipt),
@@ -610,6 +614,91 @@ async fn invoices_csv(
         return Err(export_too_large());
     }
     Ok(csv_response(sales::invoices_csv(&page), "invoices.csv"))
+}
+
+/// One zip of invoice PDFs for the current list filters. Built on the server so
+/// the browser does not fetch and render each branded PDF one by one.
+async fn invoices_pdfs_zip(
+    State(state): State<ApiState>,
+    CurrentAccount(account): CurrentAccount,
+    Path(company_id): Path<Uuid>,
+    Query(query): Query<ListQuery>,
+) -> Result<axum::response::Response, HttpError> {
+    use std::collections::HashSet;
+    use std::io::Write;
+
+    let scope = authorize(&state, &account, company_id, "read_ledger").await?;
+    let mut filter = query.into_filter(&scope)?;
+    filter.limit = 10_000;
+    let page = sales::list_invoices(&state.pool, company_id, filter).await?;
+    if page.next_cursor.is_some() {
+        return Err(export_too_large());
+    }
+    if page.invoices.is_empty() {
+        return Err(LedgerError::Validation(
+            "no_invoices",
+            "There are no invoices to download.",
+        )
+        .into());
+    }
+
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut used_names = HashSet::new();
+    for row in &page.invoices {
+        let document = sales::invoice(&state.pool, company_id, row.id).await?;
+        scope.require_visible(document.vertical_id)?;
+        let pdf = sales::invoice_pdf(&document);
+        let name = unique_invoice_pdf_name(
+            row.document_number.as_deref(),
+            row.id,
+            &mut used_names,
+        );
+        archive
+            .start_file(&name, options)
+            .map_err(|_| HttpError::Unavailable)?;
+        archive
+            .write_all(&pdf)
+            .map_err(|_| HttpError::Unavailable)?;
+    }
+    let cursor = archive.finish().map_err(|_| HttpError::Unavailable)?;
+    Ok(axum::response::Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"sales-invoices.zip\"",
+        )
+        .body(axum::body::Body::from(cursor.into_inner()))
+        .map_err(|_| HttpError::Unavailable)?)
+}
+
+fn unique_invoice_pdf_name(
+    document_number: Option<&str>,
+    id: Uuid,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let raw = document_number
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("");
+    let stem = if raw.is_empty() {
+        id.to_string()
+    } else {
+        raw.chars()
+            .map(|ch| match ch {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                _ => ch,
+            })
+            .collect::<String>()
+    };
+    let mut name = format!("{stem}.pdf");
+    let mut suffix = 2;
+    while !used.insert(name.clone()) {
+        name = format!("{stem}-{suffix}.pdf");
+        suffix += 1;
+    }
+    name
 }
 
 async fn list_payable_invoices(

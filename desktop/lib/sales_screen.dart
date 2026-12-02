@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 
 import 'attachments_panel.dart';
@@ -16,6 +17,7 @@ import 'document_marks_panel.dart';
 import 'field_error.dart';
 import 'file_drop.dart';
 import 'import_api.dart';
+import 'invoice_pack.dart';
 import 'invoice_payment_form.dart';
 import 'invoice_word.dart';
 import 'ledger_api.dart';
@@ -32,6 +34,7 @@ import 'party_prompt.dart';
 import 'party_search_field.dart';
 import 'proof_pdf_view.dart';
 import 'quotation_pdf.dart';
+import 'report_excel.dart';
 import 'sales_activity_panel.dart';
 import 'sales_api.dart';
 import 'sales_math.dart';
@@ -241,6 +244,8 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
 
   final _selectedRows = <String>{};
   var _selecting = false;
+  final _documentArtCache =
+      <String, Future<({Uint8List logo, Uint8List? stamp, Uint8List? signature})>>{};
 
   String? get _removalKind => switch (_area) {
     'invoices' => 'sales_invoice',
@@ -1301,6 +1306,414 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       setState(() {
         _listLoading = false;
         _listError = error.message;
+      });
+    }
+  }
+
+  /// Every invoice matching the list search and status, not only this page.
+  Future<List<Map<String, dynamic>>> _everyInvoiceRow() async {
+    final memory = _memory;
+    final rows = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    String? cursor;
+    while (rows.length < 10000) {
+      final parameters = <String, String>{
+        'limit': '100',
+        if (memory.search.isNotEmpty) 'search': memory.search,
+        'state': ?memory.filters['state'],
+        'cursor': ?cursor,
+      };
+      final collection = _pilot ? 'invoice-rows' : 'invoices';
+      final page = await widget.sales.get(
+        widget.token,
+        'companies/${widget.companyId}/$collection?${Uri(queryParameters: parameters).query}',
+      );
+      final batch = _rows(page['invoices']);
+      if (batch.isEmpty) {
+        break;
+      }
+      rows.addAll(batch);
+      final next = page['next_cursor'];
+      if (next is! String || next.isEmpty || !seen.add(next)) {
+        break;
+      }
+      cursor = next;
+    }
+    return rows;
+  }
+
+  String _invoiceStatus(Map<String, dynamic> row) {
+    if (row['overdue'] == true) {
+      return 'Overdue';
+    }
+    return settlementLabel('${row['settlement'] ?? row['state'] ?? ''}');
+  }
+
+  Future<void> _downloadInvoiceList({required bool pdf}) async {
+    if (_area != 'invoices' || _busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = pdf
+          ? 'Downloading invoice PDFs from the server...'
+          : 'Preparing the invoice list...';
+    });
+    try {
+      if (pdf) {
+        // Fast path: one list fetch, then many small server PDF downloads in
+        // parallel (branded client PDFs were too slow for hundreds of invoices).
+        await _downloadInvoicePdfsZip();
+        return;
+      }
+
+      final rows = await _everyInvoiceRow();
+      if (!mounted) {
+        return;
+      }
+      if (rows.isEmpty) {
+        setState(() {
+          _busy = false;
+          _error = 'There are no invoices to download.';
+        });
+        return;
+      }
+      final bytes = buildReportXlsx(
+        sheetName: 'Invoices',
+        title: 'Sales invoices',
+        headers: const [
+          'Invoice date',
+          'Number',
+          'Customer',
+          'Due date',
+          'Status',
+          'Total',
+          'Outstanding',
+        ],
+        amountFrom: 5,
+        rows: [
+          for (final row in rows)
+            [
+              _day(row['invoice_date']),
+              _numberOf(row),
+              '${row['customer_name'] ?? ''}',
+              _day(row['due_date']),
+              _invoiceStatus(row),
+              '${row['total'] ?? ''}',
+              '${row['outstanding'] ?? ''}',
+            ],
+        ],
+      );
+      final saved = await saveToDownloads('sales-invoices.xlsx', bytes);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = '$saved ${rows.length} invoices.';
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = 'The invoice download could not be saved.';
+      });
+    }
+  }
+
+  /// Prefers one server zip when available; otherwise downloads each server PDF
+  /// with a worker pool and zips locally.
+  Future<void> _downloadInvoicePdfsZip() async {
+    final memory = _memory;
+    final parameters = <String, String>{
+      'limit': '10000',
+      if (memory.search.isNotEmpty) 'search': memory.search,
+      'state': ?memory.filters['state'],
+    };
+    final query = Uri(queryParameters: parameters).query;
+    final bulkPath = query.isEmpty
+        ? 'companies/${widget.companyId}/invoices.pdfs.zip'
+        : 'companies/${widget.companyId}/invoices.pdfs.zip?$query';
+    try {
+      final zip = await widget.sales.download(
+        widget.token,
+        bulkPath,
+        timeout: const Duration(seconds: 120),
+      );
+      final saved = await saveToDownloads('sales-invoices.zip', zip);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = '$saved';
+      });
+      return;
+    } on LedgerException catch (error) {
+      if (error.statusCode != 404) {
+        rethrow;
+      }
+    }
+
+    final listPath = query.isEmpty
+        ? 'companies/${widget.companyId}/invoices?limit=10000'
+        : 'companies/${widget.companyId}/invoices?$query';
+    final page = await widget.sales.get(widget.token, listPath);
+    final rows = _rows(page['invoices']);
+    if (rows.isEmpty) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = 'There are no invoices to download.';
+      });
+      return;
+    }
+
+    const concurrency = 12;
+    final pdfs = List<Uint8List?>.filled(rows.length, null);
+    var nextIndex = 0;
+    var completed = 0;
+
+    Future<void> worker() async {
+      while (mounted) {
+        final index = nextIndex;
+        if (index >= rows.length) {
+          return;
+        }
+        nextIndex += 1;
+        final row = rows[index];
+        final id = '${row['id']}';
+        try {
+          final bytes = await widget.sales.download(
+            widget.token,
+            'companies/${widget.companyId}/invoices/$id/pdf',
+            timeout: const Duration(seconds: 30),
+          );
+          pdfs[index] = Uint8List.fromList(bytes);
+        } catch (_) {
+          pdfs[index] = null;
+        }
+        completed += 1;
+        if (mounted) {
+          setState(() {
+            _notice = 'Downloading invoice $completed of ${rows.length}...';
+          });
+        }
+      }
+    }
+
+    final workers = concurrency < rows.length ? concurrency : rows.length;
+    await Future.wait(List.generate(workers, (_) => worker()));
+    if (!mounted) {
+      return;
+    }
+
+    final archive = Archive();
+    final usedNames = <String>{};
+    var added = 0;
+    var failed = 0;
+    for (var index = 0; index < rows.length; index += 1) {
+      final pdf = pdfs[index];
+      if (pdf == null) {
+        failed += 1;
+        continue;
+      }
+      final row = rows[index];
+      final id = '${row['id']}';
+      final base = sanitizeDownloadName(
+        '${_numberOf(row).trim().isEmpty ? id : _numberOf(row)}.pdf',
+      );
+      var name = base;
+      var suffix = 2;
+      while (!usedNames.add(name)) {
+        final stem = base.endsWith('.pdf')
+            ? base.substring(0, base.length - 4)
+            : base;
+        name = '$stem-$suffix.pdf';
+        suffix += 1;
+      }
+      archive.addFile(ArchiveFile(name, pdf.length, pdf));
+      added += 1;
+    }
+    if (added == 0) {
+      setState(() {
+        _busy = false;
+        _error = 'None of the invoices could be prepared.';
+      });
+      return;
+    }
+    setState(() {
+      _notice = 'Packing $added invoice PDFs into a zip...';
+    });
+    await Future<void>.delayed(Duration.zero);
+    final zip = ZipEncoder().encode(archive);
+    final saved = await saveToDownloads('sales-invoices.zip', zip);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _notice = failed == 0
+          ? '$saved $added invoice PDFs.'
+          : '$saved $added invoice PDFs. $failed could not be included.';
+    });
+  }
+
+  Future<void> _downloadSelectedPdf() async {
+    if (_area != 'invoices' || _busy) {
+      return;
+    }
+    final selected = List<String>.of(_selectedRows);
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = 'Preparing the PDF...';
+    });
+    try {
+      final listed = await _everyInvoiceRow();
+      if (!mounted) {
+        return;
+      }
+      final listedIds = [for (final row in listed) '${row['id']}'];
+      final ids = selected.isEmpty
+          ? listedIds
+          : orderedSelectedIds(listedIds, selected);
+      if (ids.isEmpty) {
+        setState(() {
+          _busy = false;
+          _error = 'There are no invoices to download.';
+        });
+        return;
+      }
+      final rowsById = {for (final row in listed) '${row['id']}': row};
+      final customers = ids
+          .map((id) {
+            final name = '${rowsById[id]?['customer_name'] ?? ''}'.trim();
+            return name.isEmpty ? id : name;
+          })
+          .toSet();
+      if (invoicePackNeedsConfirm(customers)) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Download as one PDF'),
+            content: Text(invoicePackConfirmMessage(ids.length, customers.length)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Download'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) {
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _notice = null;
+            });
+          }
+          return;
+        }
+      }
+      final documents = <Map<String, dynamic>>[];
+      for (var index = 0; index < ids.length; index += 1) {
+        setState(() {
+          _notice = 'Opening invoice ${index + 1} of ${ids.length}...';
+        });
+        documents.add(
+          await widget.sales.document(
+            widget.token,
+            widget.companyId,
+            'invoices',
+            ids[index],
+          ),
+        );
+      }
+      if (!mounted) {
+        return;
+      }
+      final items = <InvoicePackItem>[];
+      for (var index = 0; index < documents.length; index += 1) {
+        final document = documents[index];
+        final vertical = _companyOn(document);
+        final art = await _documentArt(vertical);
+        setState(() {
+          _notice = 'Preparing invoice ${index + 1} of ${documents.length}...';
+        });
+        items.add(
+          InvoicePackItem(
+            invoice: _savedInvoice(document),
+            logistics: vertical.id == 'logistics',
+            logoPng: vertical.id == 'logistics'
+                ? await verticalLogoPng(vertical.logoAsset)
+                : art.logo,
+            stampPng: art.stamp,
+            signaturePng: art.signature,
+          ),
+        );
+      }
+      final bytes = await buildInvoicePack(
+        items,
+        onProgress: (message) {
+          if (mounted) {
+            setState(() => _notice = message);
+          }
+        },
+      );
+      final filename = invoicePackFileName(
+        count: items.length,
+        singleNumber: items.first.invoice.number,
+        utcNow: DateTime.now().toUtc(),
+      );
+      final saved = await saveToDownloads(filename, bytes);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = saved;
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = '${error.message} Nothing was downloaded.';
+      });
+    } on FormatException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = '${error.message} Nothing was downloaded.';
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = 'The invoices could not be prepared. Nothing was downloaded.';
       });
     }
   }
@@ -2680,6 +3093,29 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
           extraLabel: _canWrite && _area == 'invoices' ? 'Reset' : null,
           extraKey: const Key('sales-reset-invoices'),
           onExtra: _busy || _area != 'invoices' ? null : _resetImportedInvoices,
+          toolbarActions: [
+            if (_area == 'invoices') ...[
+              ZoomActionItem(
+                key: const Key('sales-download-excel'),
+                label: 'Download Excel',
+                onPressed: _busy
+                    ? null
+                    : () => _downloadInvoiceList(pdf: false),
+              ),
+              ZoomActionItem(
+                key: const Key('sales-download-pdf'),
+                label: 'Download invoice PDFs',
+                onPressed: _busy
+                    ? null
+                    : () => _downloadInvoiceList(pdf: true),
+              ),
+              ZoomActionItem(
+                key: const Key('sales-download-one-pdf'),
+                label: 'Download as one PDF',
+                onPressed: _busy ? null : _downloadSelectedPdf,
+              ),
+            ],
+          ],
           actions: [
             if (_area == 'invoices' && ZoomNav.maybeOf(context) != null)
               ZoomActionItem(
@@ -3977,7 +4413,12 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   }
 
   Future<({Uint8List logo, Uint8List? stamp, Uint8List? signature})>
-  _documentArt(Vertical vertical) async {
+  _documentArt(Vertical vertical) {
+    return _documentArtCache[vertical.id] ??= _loadDocumentArt(vertical);
+  }
+
+  Future<({Uint8List logo, Uint8List? stamp, Uint8List? signature})>
+  _loadDocumentArt(Vertical vertical) async {
     if (widget.invoiceListPilot) {
       await _ensureAppearance();
     }

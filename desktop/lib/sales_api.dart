@@ -367,8 +367,12 @@ class SalesApi {
     return _json('GET', path, token);
   }
 
-  Future<List<int>> download(String token, String path) async {
-    final response = await _send('GET', path, token);
+  Future<List<int>> download(
+    String token,
+    String path, {
+    Duration? timeout,
+  }) async {
+    final response = await _send('GET', path, token, timeout: timeout);
     if (response.statusCode == 200) {
       return response.bodyBytes;
     }

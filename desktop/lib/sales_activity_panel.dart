@@ -532,6 +532,64 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           style: statementActionStyle(),
           child: const Text('Refresh'),
         ),
+        if (_view == 'activity')
+          OutlinedButton(
+            key: const Key('sales-activity-download-csv'),
+            onPressed: _loading ? null : _downloadActivity,
+            child: const Text('Download CSV'),
+          ),
+        if (_view == 'statement') ...[
+          FilledButton(
+            key: const Key('sales-statement-print'),
+            onPressed: _statement == null
+                ? null
+                : () async {
+                    await _saveBytes(
+                      'customer-statement.pdf',
+                      await _preparedStatementPdf(_statement!),
+                      print: true,
+                    );
+                  },
+            child: const Text('Print statement'),
+          ),
+          OutlinedButton(
+            key: const Key('sales-statement-download-pdf'),
+            onPressed: _statement == null
+                ? null
+                : () async {
+                    await _saveBytes(
+                      'customer-statement.pdf',
+                      await _preparedStatementPdf(_statement!),
+                    );
+                  },
+            child: const Text('Download PDF'),
+          ),
+          OutlinedButton(
+            key: const Key('sales-statement-share'),
+            onPressed: _statement == null
+                ? null
+                : () async {
+                    await _shareBytes(
+                      'customer-statement.pdf',
+                      await _preparedStatementPdf(_statement!),
+                      recipient: '${_statement!['customer_name'] ?? ''}',
+                      message:
+                          'Customer statement ${_statement!['from']} to ${_statement!['to']}.',
+                    );
+                  },
+            child: const Text('WhatsApp / Share'),
+          ),
+          OutlinedButton(
+            key: const Key('sales-statement-download-excel'),
+            onPressed: _statement == null ? null : _downloadStatementExcel,
+            child: const Text('Download Excel'),
+          ),
+          OutlinedButton(
+            key: const Key('sales-statement-download-csv'),
+            onPressed: _statement == null ? null : _downloadStatementCsv,
+            child: const Text('Download CSV'),
+          ),
+        ],
       ],
     );
   }
@@ -736,10 +794,6 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
                     },
               child: const Text('Next'),
             ),
-            OutlinedButton(
-              onPressed: _loading ? null : _downloadActivity,
-              child: const Text('Download CSV'),
-            ),
           ],
         ),
       ],
@@ -830,50 +884,6 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
                 '${statement['opening_subledger_note']}',
                 style: ZoomType.muted,
               ),
-            const SizedBox(height: ZoomSpace.field),
-            ZoomButtonRow(
-              children: [
-                FilledButton(
-                  onPressed: () async {
-                    await _saveBytes(
-                      'customer-statement.pdf',
-                      await _preparedStatementPdf(statement),
-                      print: true,
-                    );
-                  },
-                  child: const Text('Print statement'),
-                ),
-                OutlinedButton(
-                  onPressed: () async {
-                    await _saveBytes(
-                      'customer-statement.pdf',
-                      await _preparedStatementPdf(statement),
-                    );
-                  },
-                  child: const Text('Download PDF'),
-                ),
-                OutlinedButton(
-                  onPressed: () async {
-                    await _shareBytes(
-                      'customer-statement.pdf',
-                      await _preparedStatementPdf(statement),
-                      recipient: '${statement['customer_name'] ?? ''}',
-                      message:
-                          'Customer statement ${statement['from']} to ${statement['to']}.',
-                    );
-                  },
-                  child: const Text('WhatsApp / Share'),
-                ),
-                OutlinedButton(
-                  onPressed: _downloadStatementExcel,
-                  child: const Text('Download Excel'),
-                ),
-                OutlinedButton(
-                  onPressed: _downloadStatementCsv,
-                  child: const Text('Download CSV'),
-                ),
-              ],
-            ),
           ],
         ),
         const SizedBox(height: ZoomSpace.section),

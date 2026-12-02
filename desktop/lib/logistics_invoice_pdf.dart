@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'invoice_word.dart';
+import 'pdf_images.dart';
 import 'tax_invoice_docx.dart';
 import 'verticals.dart';
 
@@ -60,11 +61,33 @@ Future<Uint8List> buildLogisticsInvoicePdf(
   Uint8List? signaturePng,
   LogisticsCargo cargo = const LogisticsCargo(),
   bool duplicateCopy = false,
-}) async {
+}) {
+  final document = pw.Document();
+  addLogisticsInvoicePdf(
+    document,
+    invoice,
+    logoPng: logoPng,
+    stampPng: stampPng,
+    signaturePng: signaturePng,
+    cargo: cargo,
+    duplicateCopy: duplicateCopy,
+  );
+  return document.save();
+}
+
+/// Adds one complete freight invoice to [document].
+void addLogisticsInvoicePdf(
+  pw.Document document,
+  TaxInvoicePrint invoice, {
+  Uint8List? logoPng,
+  Uint8List? stampPng,
+  Uint8List? signaturePng,
+  LogisticsCargo cargo = const LogisticsCargo(),
+  bool duplicateCopy = false,
+}) {
   final yourRef = cargo.yourRef.trim().isNotEmpty
       ? cargo.yourRef.trim()
       : invoice.reference.trim();
-  final document = pw.Document();
   final margin = const pw.EdgeInsets.fromLTRB(28, 22, 28, 22);
   final body = <pw.Widget>[
     _letterhead(logoPng),
@@ -101,14 +124,14 @@ Future<Uint8List> buildLogisticsInvoicePdf(
           children: [
             if (signaturePng != null)
               pw.Image(
-                pw.MemoryImage(signaturePng),
+                sharedPdfImage(signaturePng),
                 height: 42,
                 fit: pw.BoxFit.contain,
               ),
             if (signaturePng != null && stampPng != null) pw.SizedBox(width: 8),
             if (stampPng != null)
               pw.Image(
-                pw.MemoryImage(stampPng),
+                sharedPdfImage(stampPng),
                 height: 88,
                 fit: pw.BoxFit.contain,
               ),
@@ -145,7 +168,6 @@ Future<Uint8List> buildLogisticsInvoicePdf(
       ),
     );
   }
-  return document.save();
 }
 
 pw.Widget _letterhead(Uint8List? logoPng) {
@@ -159,7 +181,7 @@ pw.Widget _letterhead(Uint8List? logoPng) {
       logoPng == null
           ? pw.SizedBox(width: 220, height: 34)
           : pw.Image(
-              pw.MemoryImage(logoPng),
+              sharedPdfImage(logoPng),
               width: 220,
               height: 34,
               fit: pw.BoxFit.contain,

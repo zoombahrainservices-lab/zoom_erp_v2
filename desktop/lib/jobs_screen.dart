@@ -72,6 +72,8 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
   final _generation = LoadGeneration();
   ProjectWindow? _window;
   List<Map<String, dynamic>> _rows = const [];
+  List<Map<String, dynamic>> _verticals = const [];
+  var _unassignedVisible = false;
   Map<String, dynamic> _page = const {};
   var _loading = false;
   String? _error;
@@ -124,20 +126,27 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
       _error = null;
     });
     try {
+      final verticalsFuture = _readVerticals();
       final page = await _jobs.jobs(
         widget.token,
         widget.companyId,
         search: memory.search,
         stage: _stageQuery(memory),
         responsible: memory.filters['responsible'],
+        verticalId: _verticalQuery(memory),
         window: _window,
       );
+      final verticals = await verticalsFuture;
       if (!mounted || !_generation.current(generation)) {
         return;
       }
       setState(() {
         _page = page;
         _rows = JobsApi.rows(page['jobs']);
+        if (verticals != null) {
+          _verticals = JobsApi.rows(verticals['verticals']);
+          _unassignedVisible = verticals['unassigned_visible'] == true;
+        }
         _loading = false;
       });
     } on LedgerException catch (error) {
@@ -149,6 +158,115 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
         _error = error.message;
       });
     }
+  }
+
+  Future<Map<String, dynamic>?> _readVerticals() async {
+    try {
+      return await _jobs.sales.get(
+        widget.token,
+        'companies/${widget.companyId}/verticals',
+      );
+    } on LedgerException {
+      return null;
+    }
+  }
+
+  /// The workspace vertical, or the vertical chosen in Filters.
+  /// Whole company sends nothing. The project number is not consulted.
+  String? _verticalQuery(ListState memory) {
+    final scoped = widget.sales.scope.verticalId;
+    if (scoped != null && scoped.isNotEmpty) {
+      return null;
+    }
+    if (widget.sales.scope.query == 'unassigned') {
+      return null;
+    }
+    final chosen = memory.filters['vertical'];
+    if (chosen == null || chosen.isEmpty || chosen == 'all') {
+      return null;
+    }
+    if (chosen == 'unassigned') {
+      return _unassignedVisible ? 'unassigned' : null;
+    }
+    for (final vertical in _verticals) {
+      if ('${vertical['code']}'.trim().toUpperCase() ==
+          chosen.trim().toUpperCase()) {
+        return '${vertical['id']}';
+      }
+    }
+    return null;
+  }
+
+  ({String? verticalId, String? code, bool unassigned}) _verticalSelection(
+    ListState memory,
+  ) {
+    final scoped = widget.sales.scope.verticalId;
+    if (scoped != null && scoped.isNotEmpty) {
+      return (verticalId: scoped, code: null, unassigned: false);
+    }
+    if (widget.sales.scope.query == 'unassigned') {
+      return (verticalId: null, code: null, unassigned: true);
+    }
+    final chosen = memory.filters['vertical'];
+    if (chosen == null || chosen.isEmpty || chosen == 'all') {
+      return (verticalId: null, code: null, unassigned: false);
+    }
+    if (chosen == 'unassigned') {
+      return (verticalId: null, code: null, unassigned: _unassignedVisible);
+    }
+    for (final vertical in _verticals) {
+      if ('${vertical['code']}'.trim().toUpperCase() ==
+          chosen.trim().toUpperCase()) {
+        return (
+          verticalId: '${vertical['id']}',
+          code: null,
+          unassigned: false,
+        );
+      }
+    }
+    return (verticalId: null, code: chosen, unassigned: false);
+  }
+
+  List<Map<String, dynamic>> _shownRows(ListState memory) {
+    final selection = _verticalSelection(memory);
+    return projectsMatchingVertical(
+      _rows,
+      verticalId: selection.verticalId,
+      code: selection.code,
+      unassigned: selection.unassigned,
+    );
+  }
+
+  String? _verticalFacet(ListState memory) {
+    final selection = _verticalSelection(memory);
+    if (widget.sales.scope.verticalId?.isNotEmpty == true ||
+        widget.sales.scope.query == 'unassigned') {
+      return null;
+    }
+    if (selection.unassigned) {
+      return 'Unassigned';
+    }
+    final id = selection.verticalId;
+    if (id == null || id.isEmpty) {
+      return null;
+    }
+    for (final vertical in _verticals) {
+      if ('${vertical['id']}' == id) {
+        return '${vertical['code']} · ${vertical['name']}';
+      }
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> _menuVerticals() {
+    final scoped = widget.sales.scope.verticalId;
+    if (scoped == null || scoped.isEmpty) {
+      return _verticals;
+    }
+    return [
+      for (final vertical in _verticals)
+        if ('${vertical['id']}' == scoped) vertical,
+    ];
   }
 
   /// No status is sent until the person chooses one. All statuses is the default.
@@ -163,7 +281,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
     return null;
   }
 
-  void _setFilter(String key, String? value) {
+  void _setFilter(String key, String? value, {bool reload = true}) {
     final memory = _memory;
     setState(() {
       if (value == null || value.isEmpty || value == 'all') {
@@ -171,11 +289,15 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
       } else {
         memory.filters[key] = value;
       }
-      _rows = const [];
-      _page = const {};
-      _error = null;
+      if (reload) {
+        _rows = const [];
+        _page = const {};
+        _error = null;
+      }
     });
-    _load();
+    if (reload) {
+      _load();
+    }
   }
 
   Future<void> _edit([Map<String, dynamic>? job]) async {
@@ -285,6 +407,11 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
         : (memory.filters['view'] ?? 'list');
     final stage = _stageQuery(memory);
     final mine = memory.filters['responsible'] == 'me';
+    final shown = _shownRows(memory);
+    final verticalLabel = _verticalFacet(memory);
+    final menuVerticals = _menuVerticals();
+    final verticalSelection = _verticalSelection(memory);
+    final workspaceVertical = widget.sales.scope.verticalId?.isNotEmpty == true;
     final unallocated = _page['unallocated'];
     final totals = _page['totals'] is Map ? _page['totals'] as Map : const {};
     return Column(
@@ -329,26 +456,58 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
                   value: 'Me',
                   onRemove: () => _setFilter('responsible', null),
                 ),
+              if (verticalLabel != null)
+                ZoomFacet(
+                  label: 'Vertical',
+                  value: verticalLabel,
+                  onRemove: () => _setFilter('vertical', null),
+                ),
             ],
+            filterLabel: 'Vertical',
+            filterIcon: Icons.account_tree_outlined,
+            filterMenuKey: const Key('vertical-menu'),
             filters: [
+              if (!workspaceVertical)
+                ZoomMenuOption(
+                  id: 'vertical:all',
+                  label: 'All verticals',
+                  selected:
+                      !verticalSelection.unassigned &&
+                      (verticalSelection.verticalId == null ||
+                          verticalSelection.verticalId!.isEmpty),
+                ),
+              for (final vertical in menuVerticals)
+                ZoomMenuOption(
+                  id: 'vertical:${vertical['code']}',
+                  label: '${vertical['code']} · ${vertical['name']}',
+                  selected:
+                      verticalSelection.verticalId == '${vertical['id']}',
+                ),
+              if (_unassignedVisible && !workspaceVertical)
+                ZoomMenuOption(
+                  id: 'vertical:unassigned',
+                  label: 'Unassigned',
+                  selected: verticalSelection.unassigned,
+                ),
+            ],
+            altFilterLabel: 'Status',
+            altFilterMenuKey: const Key('status-menu'),
+            altFilters: [
               ZoomMenuOption(
                 id: 'stage:all',
                 label: 'All statuses',
                 selected: stage == null,
-                group: 'Status',
               ),
               for (final status in projectStatuses)
                 ZoomMenuOption(
                   id: 'stage:${status.$1}',
                   label: status.$2,
                   selected: stage == status.$1,
-                  group: 'Status',
                 ),
               ZoomMenuOption(
                 id: 'responsible:me',
                 label: 'My projects',
                 selected: mine,
-                group: 'Responsible',
               ),
             ],
             onFilter: (id) {
@@ -357,6 +516,17 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
                 _ => ('', ''),
               };
               if (key.isEmpty) {
+                return;
+              }
+              if (key == 'vertical') {
+                if (workspaceVertical) {
+                  return;
+                }
+                if (value == 'all' || memory.filters[key] == value) {
+                  _setFilter('vertical', null);
+                  return;
+                }
+                _setFilter('vertical', value);
                 return;
               }
               if (key == 'stage' &&
@@ -491,13 +661,17 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
                 ),
               ],
             ],
-            rows: _rows,
+            rows: shown,
             rowKey: (row) => '${row['id']}',
             onOpen: (row) => setState(() => _openJobId = '${row['id']}'),
             loading: _loading && _rows.isEmpty,
             error: _error,
             onRetry: _load,
-            empty: memory.search.isNotEmpty || stage != null || mine
+            empty: memory.search.isNotEmpty ||
+                    stage != null ||
+                    mine ||
+                    verticalSelection.unassigned ||
+                    (verticalSelection.verticalId?.isNotEmpty ?? false)
                 ? 'No projects match.'
                 : 'No projects yet.',
             emptyHint: _canWrite
@@ -508,7 +682,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
               if (totals['cost'] != null) 'cost': '${totals['cost']}',
               if (totals['margin'] != null) 'margin': '${totals['margin']}',
             },
-            totalsLabel: 'Total of ${_page['total'] ?? _rows.length}',
+            totalsLabel: 'Total of ${shown.length}',
           ),
         const SizedBox(height: 8),
         Text('${_page['basis'] ?? ''}', style: ZoomType.muted),
@@ -517,7 +691,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
   }
 
   Widget _profitChart(Map totals, Map unallocated) {
-    final ranked = [..._rows]
+    final ranked = [..._shownRows(_memory)]
       ..sort(
         (left, right) =>
             reportAmount(right['margin'])
@@ -529,7 +703,7 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
         '${unallocated['revenue'] ?? '0.000'}' != '0.000' ||
         '${unallocated['cost'] ?? '0.000'}' != '0.000';
     return ReportChart(
-      subtitle: shown.length < _rows.length
+      subtitle: shown.length < _shownRows(_memory).length
           ? 'Revenue, cost, and job profit for the largest jobs. The list below has the jobs in this view. Lines with no job are shown as Not on a job.'
           : 'Revenue, cost, and job profit for each job in this view. Lines with no job are shown as Not on a job.',
       kpis: [
@@ -582,14 +756,52 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
     return reportBhdDifference(revenue, cost);
   }
 
+  /// Search, vertical, or "My projects" is on, apart from a chosen status.
+  bool _projectsFiltered(ListState memory) {
+    return memory.search.trim().isNotEmpty ||
+        memory.filters['responsible'] == 'me' ||
+        _verticalFacet(memory) != null;
+  }
+
+  /// A chosen status is the only column. Any other filter keeps the statuses
+  /// that still have a project. With no filter, every status stays visible.
+  List<(String, String)> _visibleBoardColumns(
+    ListState memory,
+    List<Map<String, dynamic>> rows,
+  ) {
+    final stage = _stageQuery(memory);
+    if (stage != null) {
+      return [
+        for (final column in jobStages)
+          if (column.$1 == stage) column,
+      ];
+    }
+    if (!_projectsFiltered(memory)) {
+      return jobStages;
+    }
+    return [
+      for (final column in jobStages)
+        if (rows.any((row) => '${row['stage']}' == column.$1)) column,
+    ];
+  }
+
   Widget _board() {
     if (_error != null) {
       return ZoomNotice(_error!, tone: ZoomTone.danger);
     }
+    final memory = _memory;
+    final rows = _shownRows(memory);
+    final columns = _visibleBoardColumns(memory, rows);
+    if (columns.isEmpty) {
+      return const ZoomNotice(
+        'No projects match this filter.',
+        key: Key('jobs-board-empty'),
+      );
+    }
     return ZoomKanban<Map<String, dynamic>>(
       key: const Key('jobs-board'),
-      columns: jobStages,
-      items: _rows,
+      columns: columns,
+      items: rows,
       columnOf: (row) => '${row['stage']}',
       card: (row) => ZoomKanbanCard(
         key: Key('job-card-${row['id']}'),
@@ -771,7 +983,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
             } else if (_verticalCode != null && _verticalCode != 'ZGC') {
               for (final row in rows) {
                 if ('${row['code']}'.toUpperCase() ==
-                    _verticalCode!.toUpperCase()) {
+                    _verticalCode.toUpperCase()) {
                   chosen = '${row['id']}';
                   break;
                 }

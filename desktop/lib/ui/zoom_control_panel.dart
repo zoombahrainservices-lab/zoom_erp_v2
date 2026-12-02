@@ -145,6 +145,7 @@ class ZoomControlPanel extends StatelessWidget {
     this.extraLabel,
     this.onExtra,
     this.extraKey,
+    this.toolbarActions = const [],
     this.actions = const [],
     this.search,
     this.pager,
@@ -166,6 +167,9 @@ class ZoomControlPanel extends StatelessWidget {
   final String? extraLabel;
   final VoidCallback? onExtra;
   final Key? extraKey;
+
+  /// Always-visible outline buttons in the top row (for example downloads).
+  final List<ZoomActionItem> toolbarActions;
   final List<ZoomActionItem> actions;
   final ZoomSearchBar? search;
   final ZoomPager? pager;
@@ -203,6 +207,18 @@ class ZoomControlPanel extends StatelessWidget {
             style: zoomOutlineButtonStyle(),
             onPressed: onExtra,
             child: Text(extraLabel!),
+          ),
+        for (final action in toolbarActions)
+          OutlinedButton(
+            key: action.key,
+            style: zoomOutlineButtonStyle(),
+            onPressed: action.onPressed,
+            child: Text(
+              action.label,
+              style: action.danger
+                  ? const TextStyle(color: ZoomColors.danger)
+                  : null,
+            ),
           ),
         if (actions.isNotEmpty)
           PopupMenuButton<int>(
@@ -372,7 +388,14 @@ class ZoomSearchBar extends StatefulWidget {
     this.hint = 'Search...',
     this.facets = const [],
     this.filters = const [],
+    this.filterLabel = 'Filters',
+    this.filterIcon = Icons.filter_alt_outlined,
+    this.filterMenuKey = const Key('filters-menu'),
     this.onFilter,
+    this.altFilters = const [],
+    this.altFilterLabel = 'Filters',
+    this.altFilterIcon = Icons.flag_outlined,
+    this.altFilterMenuKey = const Key('status-menu'),
     this.groupBy = const [],
     this.onGroupBy,
     this.saved = const [],
@@ -387,7 +410,16 @@ class ZoomSearchBar extends StatefulWidget {
   final String hint;
   final List<ZoomFacet> facets;
   final List<ZoomMenuOption> filters;
+  final String filterLabel;
+  final IconData filterIcon;
+  final Key filterMenuKey;
   final ValueChanged<String>? onFilter;
+
+  /// A second list menu, used when a screen separates two kinds of filter.
+  final List<ZoomMenuOption> altFilters;
+  final String altFilterLabel;
+  final IconData altFilterIcon;
+  final Key altFilterMenuKey;
   final List<ZoomMenuOption> groupBy;
   final ValueChanged<String>? onGroupBy;
 
@@ -512,9 +544,9 @@ class _ZoomSearchBarState extends State<ZoomSearchBar> {
             ),
           if (hasFilterMenu)
             _menu(
-              key: const Key('filters-menu'),
-              icon: Icons.filter_alt_outlined,
-              label: 'Filters',
+              key: widget.filterMenuKey,
+              icon: widget.filterIcon,
+              label: widget.filterLabel,
               children: [
                 for (final option in widget.filters)
                   CheckedPopupMenuItem<String>(
@@ -542,6 +574,20 @@ class _ZoomSearchBarState extends State<ZoomSearchBar> {
                     child: Text('Save current search'),
                   ),
                 ],
+              ],
+            ),
+          if (widget.altFilters.isNotEmpty)
+            _menu(
+              key: widget.altFilterMenuKey,
+              icon: widget.altFilterIcon,
+              label: widget.altFilterLabel,
+              children: [
+                for (final option in widget.altFilters)
+                  CheckedPopupMenuItem<String>(
+                    value: 'filter:${option.id}',
+                    checked: option.selected,
+                    child: Text(option.label),
+                  ),
               ],
             ),
           if (widget.groupBy.isNotEmpty && widget.onGroupBy != null)

@@ -126,5 +126,9 @@ void main() {
       'job-profitability',
     );
     expect(locateEntry('journal-items')!.item.pageId, 'general-ledger');
+    expect(locateEntry('import-centre')!.item.id, 'import-hub');
+    expect(locateEntry('import-centre')!.item.pageId, 'import-centre');
+    expect(locateEntry('receipts')!.item.id, 'receipts');
+    expect(locateEntry('general-ledger')!.item.id, 'general-ledger');
   });
 }

@@ -424,15 +424,22 @@ List<ZoomModule> modulesFor(ZoomAccess access) => [
 ];
 
 /// Finds an entry by its id, or by the page it draws.
+///
+/// An id always wins. A page id is used when a record or another screen opens
+/// that page directly, such as Sales opening Import Hub as `import-centre`.
 ZoomLocation? locateEntry(String id) {
+  ZoomLocation? byPage;
   for (final module in zoomModules) {
     for (final item in module.items) {
       if (item.id == id) {
         return ZoomLocation(module, item);
       }
+      if (byPage == null && item.page == id) {
+        byPage = ZoomLocation(module, item);
+      }
     }
   }
-  return null;
+  return byPage;
 }
 
 /// The first entry a member may open in a module.

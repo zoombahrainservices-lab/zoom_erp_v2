@@ -4,7 +4,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-Future<Uint8List> verticalLogoPng(String asset) async {
+final _logoPng = <String, Future<Uint8List>>{};
+
+Future<Uint8List> verticalLogoPng(String asset) {
+  return _logoPng[asset] ??= _renderVerticalLogoPng(asset);
+}
+
+Future<Uint8List> _renderVerticalLogoPng(String asset) async {
   final info = await vg.loadPicture(SvgAssetLoader(asset), null);
   const width = 1400;
   final scale = width / info.size.width;

@@ -21,8 +21,12 @@ dist/
 packaging/cache/
 client/node_modules/
 client/dist/
+client/dist-*/
 client/web/
 client/previous-release/
+tmp/
+*.exe
+*.asar
 *.dump
 
 # Editors and operating system files
