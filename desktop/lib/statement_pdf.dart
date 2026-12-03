@@ -3,6 +3,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'invoice_word.dart';
+import 'money.dart';
 
 /// Customer statement on the same page as a tax invoice: letterhead, full-width
 /// movement table, totals, and the group footer.
@@ -426,7 +427,7 @@ String _text(Object? value, {String empty = ''}) {
 
 String _money(Object? value) {
   final text = '${value ?? ''}'.trim();
-  return text.isEmpty ? '0.000' : text;
+  return text.isEmpty ? '0.000' : groupAmount(text);
 }
 
 String _kindLabel(String kind) {

@@ -1109,10 +1109,18 @@ async fn report(
         ));
     }
     if format == "pdf" {
-        let pdf = banking::simple_pdf(&report, &lines);
+        let shown: Vec<String> = lines.iter().map(|line| group_pdf_amounts(line)).collect();
+        let pdf = banking::simple_pdf(&report, &shown);
         return Ok(download("application/pdf", "banking.pdf", pdf));
     }
     Ok(Json(json!({ "title": report, "lines": lines, "scope": report_scope })).into_response())
+}
+
+fn group_pdf_amounts(line: &str) -> String {
+    line.split_whitespace()
+        .map(crate::money::group_amount)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn download(

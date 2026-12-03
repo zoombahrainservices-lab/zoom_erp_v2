@@ -1035,7 +1035,7 @@ void main() {
     expect(find.text('Project and responsibility'), findsOneWidget);
     expect(find.text('Project Summary: MIT-001 · MIT Event'), findsOneWidget);
     expect(find.byKey(const Key('project-value-costs')), findsOneWidget);
-    expect(find.text('BHD 1000.000'), findsOneWidget);
+    expect(find.text('BHD 1,000.000'), findsOneWidget);
     expect(find.textContaining('not printed on the invoice'), findsOneWidget);
     await tester.ensureVisible(find.text('Back to the list'));
     await tester.pumpAndSettle();

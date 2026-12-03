@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
 import 'document_marks_panel.dart';
 import 'ledger_api.dart';
@@ -235,8 +236,8 @@ class _RecordsScreenState extends State<RecordsScreen> {
         widget.companyId,
         accountId: accountId,
         accountingDate: _date.text.trim(),
-        debit: _debit.text.trim().isEmpty ? '0.000' : _debit.text.trim(),
-        credit: _credit.text.trim().isEmpty ? '0.000' : _credit.text.trim(),
+        debit: _debit.text.trim().isEmpty ? '0.000' : plainAmount(_debit.text),
+        credit: _credit.text.trim().isEmpty ? '0.000' : plainAmount(_credit.text),
         idempotencyKey: key,
       );
       _openingKey = null;
@@ -596,10 +597,12 @@ class _RecordsScreenState extends State<RecordsScreen> {
                 TextField(
                   controller: _debit,
                   enabled: !_busy,
+                  inputFormatters: amountInputFormatters,
                   decoration: const InputDecoration(labelText: 'Debit'),
                 ),
                 TextField(
                   controller: _credit,
+                  inputFormatters: amountInputFormatters,
                   enabled: !_busy,
                   decoration: const InputDecoration(labelText: 'Credit'),
                 ),

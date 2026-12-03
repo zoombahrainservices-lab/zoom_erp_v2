@@ -228,10 +228,11 @@ BigInt reportAmount(Object? value) {
   }
 }
 
-String reportBhd(Object? value) => 'BHD ${formatBhd(reportAmount(value))}';
+String reportBhd(Object? value) =>
+    'BHD ${groupAmount(formatBhd(reportAmount(value)))}';
 
 String reportBhdDifference(Object? left, Object? right) {
-  return 'BHD ${formatBhd(reportAmount(left) - reportAmount(right))}';
+  return 'BHD ${groupAmount(formatBhd(reportAmount(left) - reportAmount(right)))}';
 }
 
 Color reportTone(Object? value) {

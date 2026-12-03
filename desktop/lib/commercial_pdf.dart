@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'money.dart';
+
 Future<Uint8List> buildCommercialPdf({
   required String heading,
   required String notice,
@@ -54,7 +56,7 @@ Future<Uint8List> buildCommercialPdf({
           pw.SizedBox(height: 8),
           pw.Align(
             alignment: pw.Alignment.centerRight,
-            child: pw.Text('Total $total', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
+            child: pw.Text('Total ${groupAmount(total)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
           ),
         ],
       ],

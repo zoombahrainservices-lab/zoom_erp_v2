@@ -98,6 +98,7 @@ class BusinessResultsScreen extends StatefulWidget {
     required this.companyId,
     required this.companyName,
     required this.canWrite,
+    this.initialFilters = const {},
     this.onSignedOut,
     super.key,
   });
@@ -108,6 +109,7 @@ class BusinessResultsScreen extends StatefulWidget {
   final String companyId;
   final String companyName;
   final bool canWrite;
+  final Map<String, String> initialFilters;
   final VoidCallback? onSignedOut;
 
   @override
@@ -119,6 +121,11 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
   final _search = TextEditingController();
   final _from = TextEditingController();
   final _to = TextEditingController();
+  final _rentalPeriod = TextEditingController();
+  final _asOf = TextEditingController();
+  final _invoiceNumber = TextEditingController();
+  String? _propertyId;
+  String? _category;
   final _groupLoads = LoadGeneration();
   final _reportLoads = LoadGeneration();
   var _started = false;
@@ -149,6 +156,31 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
         _memory.filters['from'] ?? dateToApi(DateTime(now.year, now.month, 1));
     _to.text = _memory.filters['to'] ?? dateToApi(now);
     _search.text = _memory.search;
+    final opening = widget.initialFilters;
+    if ((opening['property_id'] ?? '').isNotEmpty) {
+      _memory.filters['property_id'] = opening['property_id']!;
+      _propertyId = opening['property_id'];
+    }
+    final openingCategory = _categoryCode(opening['category']);
+    if (openingCategory != null) {
+      _category = openingCategory;
+      _memory.filters['category'] = openingCategory;
+    }
+    if ((opening['rental_period'] ?? '').isNotEmpty) {
+      _memory.filters['rental_period'] = opening['rental_period']!;
+      _rentalPeriod.text = opening['rental_period']!;
+    }
+    if ((opening['as_of'] ?? '').isNotEmpty) {
+      _memory.filters['as_of'] = opening['as_of']!;
+      _asOf.text = opening['as_of']!;
+    }
+    _propertyId ??= _memory.filters['property_id'];
+    if (_rentalPeriod.text.isEmpty) {
+      _rentalPeriod.text = _memory.filters['rental_period'] ?? '';
+    }
+    if (_asOf.text.isEmpty) {
+      _asOf.text = _memory.filters['as_of'] ?? '';
+    }
     _tab = int.tryParse(_memory.filters['tab'] ?? '') ?? 0;
     _offset = int.tryParse(_memory.filters['offset'] ?? '') ?? 0;
     _loadGroups();
@@ -159,13 +191,19 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
     _search.dispose();
     _from.dispose();
     _to.dispose();
+    _rentalPeriod.dispose();
+    _asOf.dispose();
+    _invoiceNumber.dispose();
     super.dispose();
   }
 
   @override
   void refreshData() {
     _loadGroups();
-    if (_memory.filters['group_id'] != null) {
+    if ((_memory.filters['property_id'] ?? '').isNotEmpty &&
+        _rentalPeriod.text.trim().isNotEmpty) {
+      _loadRental();
+    } else if (_memory.filters['group_id'] != null) {
       _loadReport();
     }
   }
@@ -221,8 +259,21 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
         _parties = JobsApi.rows(parties['organizations']);
         _jobs = JobsApi.rows(jobs['jobs']);
         _loading = false;
+        _category ??= _categoryOfGroup(_propertyId);
+        if (_category == null) {
+          final selected = _groupById(_memory.filters['group_id']);
+          if (selected != null) {
+            _selectRentalForGroup(selected);
+          }
+        }
       });
-      if (_memory.filters['group_id'] != null && _report == null) {
+      if (_asOf.text.isEmpty && today != null) {
+        _asOf.text = dateToApi(today);
+      }
+      if ((_memory.filters['property_id'] ?? '').isNotEmpty &&
+          _rentalPeriod.text.trim().isNotEmpty) {
+        _loadRental();
+      } else if (_memory.filters['group_id'] != null && _report == null) {
         _loadReport();
       }
     } on LedgerException catch (error) {
@@ -237,6 +288,309 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
         _loading = false;
         _error = error.message;
       });
+    }
+  }
+
+  List<Map<String, dynamic>> get _properties => [
+    for (final row in _activities)
+      if (row['rental_category_id'] != null && row['archived'] != true) row,
+  ];
+
+  String _monthStart(String value) {
+    final parsed = dateFromApi(value.trim());
+    if (parsed == null) {
+      return value.trim();
+    }
+    return dateToApi(DateTime(parsed.year, parsed.month, 1));
+  }
+
+  String? _categoryCode(String? value) {
+    switch ((value ?? '').trim().toLowerCase()) {
+      case 'office':
+      case 'office_rent':
+      case 'office rental':
+        return 'office';
+      case 'warehouse':
+      case 'warehouse_rent':
+      case 'warehouse rental':
+        return 'warehouse';
+      default:
+        return null;
+    }
+  }
+
+  Map<String, dynamic>? _activityById(String? id) {
+    if (id == null || id.isEmpty) {
+      return null;
+    }
+    for (final row in _activities) {
+      if ('${row['id']}' == id) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _groupById(String? id) {
+    if (id == null || id.isEmpty) {
+      return null;
+    }
+    for (final row in _groups) {
+      if ('${row['id']}' == id) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  String? _categoryFromCode(String code) {
+    switch (code) {
+      case 'OFFICE_RENT':
+        return 'office';
+      case 'WAREHOUSE_RENT':
+        return 'warehouse';
+      default:
+        return null;
+    }
+  }
+
+  String? _categoryOfGroup(String? activityId) {
+    final parentId = _activityById(activityId)?['rental_category_id'];
+    if (parentId == null) {
+      return _category;
+    }
+    return _categoryFromCode('${_activityById('$parentId')?['code'] ?? ''}') ??
+        _category;
+  }
+
+  /// Reporting group of the Office Rent or Warehouse Rent activity that owns
+  /// this rental group. Null when this row is not a rental group, or when the
+  /// category itself is not in the current list.
+  String? _parentReportingGroupId(Map<String, dynamic> group) {
+    final parentActivityId =
+        _activityById('${group['activity_id'] ?? ''}')?['rental_category_id'];
+    if (parentActivityId == null) {
+      return null;
+    }
+    for (final row in _groups) {
+      if ('${row['activity_id']}' == '$parentActivityId') {
+        return '${row['id']}';
+      }
+    }
+    return null;
+  }
+
+  void _rememberCategory(String category, {String? propertyId}) {
+    _category = category;
+    _memory.filters['category'] = category;
+    if (_rentalPeriod.text.trim().isEmpty && _from.text.trim().isNotEmpty) {
+      final month = _monthStart(_from.text);
+      if (dateFromApi(month) != null) {
+        _rentalPeriod.text = month;
+      }
+    }
+    if (propertyId == null) {
+      if (!_propertyBelongsTo(category)) {
+        _propertyId = null;
+        _memory.filters.remove('property_id');
+      }
+      return;
+    }
+    _propertyId = propertyId;
+    _memory.filters['property_id'] = propertyId;
+  }
+
+  bool _propertyBelongsTo(String category) {
+    final id = _propertyId;
+    if (id == null || id.isEmpty) {
+      return false;
+    }
+    return _groupsInCategoryFor(category).any((row) => '${row['id']}' == id);
+  }
+
+  /// Office Rent and Warehouse Rent are the accounting groups staff select.
+  /// Choosing one must show the rental groups saved under that category.
+  void _selectRentalForGroup(Map<String, dynamic> group) {
+    final activity = _activityById('${group['activity_id'] ?? ''}');
+    if (activity == null) {
+      return;
+    }
+    final ownCategory = _categoryFromCode('${activity['code'] ?? ''}');
+    if (ownCategory != null) {
+      _rememberCategory(ownCategory);
+      return;
+    }
+    final parent = _activityById('${activity['rental_category_id'] ?? ''}');
+    final parentCategory = _categoryFromCode('${parent?['code'] ?? ''}');
+    if (parentCategory == null) {
+      return;
+    }
+    _rememberCategory(parentCategory, propertyId: '${activity['id']}');
+  }
+
+  List<Map<String, dynamic>> _groupsInCategoryFor(String? category) {
+    String? categoryId;
+    for (final row in _activities) {
+      final code = '${row['code'] ?? ''}';
+      if (category == 'warehouse' && code == 'WAREHOUSE_RENT') {
+        categoryId = '${row['id']}';
+      }
+      if (category == 'office' && code == 'OFFICE_RENT') {
+        categoryId = '${row['id']}';
+      }
+    }
+    if (categoryId == null) {
+      return const [];
+    }
+    return [
+      for (final row in _properties)
+        if ('${row['rental_category_id']}' == categoryId) row,
+    ];
+  }
+
+  List<Map<String, dynamic>> get _groupsInCategory =>
+      _groupsInCategoryFor(_category);
+
+  List<Widget> _groupTiles() {
+    final childrenByParent = <String, List<Map<String, dynamic>>>{};
+    final nested = <String>{};
+    for (final group in _groups) {
+      final parentId = _parentReportingGroupId(group);
+      if (parentId == null) {
+        continue;
+      }
+      nested.add('${group['id']}');
+      childrenByParent.putIfAbsent(parentId, () => []).add(group);
+    }
+    return [
+      for (final group in _groups)
+        if (!nested.contains('${group['id']}')) ...[
+          _groupTile(group),
+          // Rental groups are their own activities. Staff look for a group
+          // they added to Office Rent under that category, not further down
+          // the flat list.
+          for (final child in childrenByParent['${group['id']}'] ?? const [])
+            _groupTile(child, nested: true),
+        ],
+    ];
+  }
+
+  Widget _groupTile(Map<String, dynamic> group, {bool nested = false}) {
+    final selected = _memory.filters['group_id'] == '${group['id']}';
+    return ListTile(
+      key: Key('business-group-${group['id']}'),
+      selected: selected,
+      contentPadding: EdgeInsets.fromLTRB(nested ? 32 : 16, 0, 16, 0),
+      title: Text('${group['name'] ?? ''}'),
+      subtitle: Text(
+        nested ? '${_groupSubtitle(group)} · Rental group' : _groupSubtitle(group),
+      ),
+      onTap: () => _choose(group),
+    );
+  }
+
+  Future<void> _loadRental() async {
+    final property = _propertyId;
+    final period = _monthStart(_rentalPeriod.text);
+    if (period.isEmpty ||
+        ((property == null || property.isEmpty) && _category == null)) {
+      setState(
+        () => _error =
+            'Choose Office Rental or Warehouse Rental, then All or one rental group, and the rental month.',
+      );
+      return;
+    }
+    final generation = _reportLoads.begin();
+    if (property == null || property.isEmpty) {
+      _memory.filters.remove('property_id');
+    } else {
+      _memory.filters['property_id'] = property;
+    }
+    if (_category == null) {
+      _memory.filters.remove('category');
+    } else {
+      _memory.filters['category'] = _category!;
+    }
+    _memory.filters['rental_period'] = period;
+    _memory.filters['as_of'] = _asOf.text.trim();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    final query = {
+      if (property != null && property.isNotEmpty) 'group_id': property,
+      if ((property == null || property.isEmpty) && _category != null)
+        'category': _category!,
+      'period': period,
+      if (_asOf.text.trim().isNotEmpty) 'as_of': _asOf.text.trim(),
+    };
+    final path =
+        'companies/${widget.companyId}/rental-result?${Uri(queryParameters: query).query}';
+    try {
+      final report = await widget.sales.get(widget.token, path);
+      if (!mounted || !_reportLoads.current(generation)) {
+        return;
+      }
+      setState(() {
+        _report = report;
+        _busy = false;
+      });
+    } on LedgerException catch (error) {
+      if (error.statusCode == 401) {
+        widget.onSignedOut?.call();
+        return;
+      }
+      if (!mounted || !_reportLoads.current(generation)) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _classifyInvoice() async {
+    final property = _propertyId;
+    final number = _invoiceNumber.text.trim();
+    if (property == null || number.isEmpty || _rentalPeriod.text.trim().isEmpty) {
+      setState(
+        () => _error =
+            'Choose the rental group and rental month, then type the invoice number.',
+      );
+      return;
+    }
+    final start = _monthStart(_rentalPeriod.text);
+    final parsed = dateFromApi(start);
+    final end = parsed == null
+        ? start
+        : dateToApi(DateTime(parsed.year, parsed.month + 1, 0));
+    try {
+      final report = await widget.sales.command(
+        widget.token,
+        widget.companyId,
+        'rental-income-links',
+        {
+          'invoice_number': number,
+          'property_activity_id': property,
+          'period_start': start,
+          'period_end': end,
+        },
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _report = report;
+        _notice = 'Invoice $number linked. Its journal was not changed.';
+        _invoiceNumber.clear();
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _error = error.message);
     }
   }
 
@@ -303,6 +657,7 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
     _memory.filters['offset'] = '0';
     _tab = 1;
     _memory.filters['tab'] = '1';
+    _selectRentalForGroup(group);
     setState(() {});
     _loadReport();
   }
@@ -412,6 +767,223 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
     }
   }
 
+  Widget _rentalSelectors() {
+    final groups = _groupsInCategory;
+    final known = groups.any((row) => row['id'] == _propertyId);
+    final groupValue = known ? _propertyId : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Office Rental covers every unit in one rental group. Each warehouse is its own rental group. This is separate from the accounting start and end dates below.',
+          style: ZoomType.muted,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: 220,
+              child: DropdownButtonFormField<String>(
+                key: ValueKey('rental-category-$_category'),
+                initialValue: _category,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Rental'),
+                items: const [
+                  DropdownMenuItem(value: 'office', child: Text('Office Rental')),
+                  DropdownMenuItem(
+                    value: 'warehouse',
+                    child: Text('Warehouse Rental'),
+                  ),
+                ],
+                onChanged: (value) => setState(() {
+                  _category = value;
+                  _propertyId = null;
+                }),
+              ),
+            ),
+            SizedBox(
+              width: 240,
+              child: DropdownButtonFormField<String?>(
+                key: ValueKey('rental-property-$groupValue-${groups.length}'),
+                initialValue: groupValue,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Rental group'),
+                items: [
+                  const DropdownMenuItem(value: null, child: Text('All')),
+                  for (final group in groups)
+                    DropdownMenuItem(
+                      value: '${group['id']}',
+                      child: Text('${group['name']}'),
+                    ),
+                ],
+                onChanged: _category == null
+                    ? null
+                    : (value) => setState(() => _propertyId = value),
+              ),
+            ),
+            SizedBox(
+              width: 170,
+              child: TextField(
+                key: const Key('rental-period'),
+                controller: _rentalPeriod,
+                decoration: const InputDecoration(
+                  labelText: 'Rental month',
+                  helperText: '2026-12-01',
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 170,
+              child: TextField(
+                key: const Key('rental-as-of'),
+                controller: _asOf,
+                decoration: const InputDecoration(
+                  labelText: 'As of',
+                  helperText: 'Collections and balances',
+                ),
+              ),
+            ),
+            FilledButton(
+              key: const Key('rental-show'),
+              onPressed: _busy ? null : _loadRental,
+              child: const Text('Show rental result'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _rentalDetails(Map<String, dynamic> report) {
+    final summary = report['summary'] is Map
+        ? (report['summary'] as Map).cast<String, dynamic>()
+        : const <String, dynamic>{};
+    final property = report['property'] is Map ? report['property'] as Map : const {};
+    final tenants = JobsApi.rows(report['tenants']);
+    return [
+      Text(
+        '${property['category_label'] ?? property['category_name'] ?? ''} · ${property['name'] ?? ''} · ${report['period_label'] ?? ''}',
+        style: ZoomType.sectionTitle,
+      ),
+      Text(
+        'Rental month ${report['period']}. Collections and balances are as of ${report['as_of']}.',
+        key: const Key('rental-as-of-label'),
+        style: ZoomType.muted,
+      ),
+      Text('${report['basis'] ?? ''}', style: ZoomType.muted),
+      const SizedBox(height: 8),
+      Text(
+        'Tenant rent earned BHD ${summary['tenant_rent_earned'] ?? ''}',
+        key: const Key('rental-earned'),
+      ),
+      Text(
+        'Landlord rent cost BHD ${summary['landlord_rent_cost'] ?? ''}',
+        key: const Key('rental-landlord-cost'),
+      ),
+      Text(
+        'Rental margin before other costs BHD ${summary['rental_margin_before_other_costs'] ?? ''}',
+        key: const Key('rental-margin-before'),
+      ),
+      Text(
+        'Other property costs BHD ${summary['other_property_costs'] ?? ''}',
+        key: const Key('rental-other-cost'),
+      ),
+      Text(
+        'Margin after other costs BHD ${summary['margin_after_other_costs'] ?? ''}',
+        key: const Key('rental-margin-after'),
+      ),
+      Text(
+        'Outstanding BHD ${summary['tenant_outstanding'] ?? ''}',
+        key: const Key('rental-outstanding'),
+      ),
+      Text(
+        'Net cash BHD ${summary['net_cash'] ?? ''}',
+        key: const Key('rental-net-cash'),
+      ),
+      for (final group in JobsApi.rows(report['groups']))
+        Text(
+          '${group['name'] ?? ''} · landlord ${group['summary'] is Map ? (group['summary'] as Map)['landlord_rent_cost'] ?? '' : ''} · earned ${group['summary'] is Map ? (group['summary'] as Map)['tenant_rent_earned'] ?? '' : ''}',
+          key: Key('rental-group-${group['id']}'),
+        ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        children: [
+          for (var index = 0; index < businessResultTabs.length; index += 1)
+            ChoiceChip(
+              label: Text(businessResultTabs[index]),
+              selected: _tab == index,
+              onSelected: (_) {
+                _memory.filters['tab'] = '$index';
+                setState(() => _tab = index);
+              },
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      if (_tab == 0 || _tab == 1)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: DataTable(
+            columns: const [
+              DataColumn(label: Text('Tenant')),
+              DataColumn(label: Text('Unit')),
+              DataColumn(label: Text('Invoice')),
+              DataColumn(label: Text('Earned')),
+              DataColumn(label: Text('Received')),
+              DataColumn(label: Text('Outstanding')),
+            ],
+            rows: [
+              for (final row in tenants)
+                DataRow(
+                  cells: [
+                    DataCell(Text('${row['organization_name'] ?? ''}')),
+                    DataCell(Text('${row['unit_label'] ?? ''}')),
+                    DataCell(Text('${row['invoice_number'] ?? ''}')),
+                    DataCell(Text('${row['earned'] ?? ''}')),
+                    DataCell(Text('${row['received'] ?? ''}')),
+                    DataCell(Text('${row['outstanding'] ?? ''}')),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      if (_tab == 2) _table(JobsApi.rows(report['expenses'])),
+      if (_tab == 3) _table(JobsApi.rows(report['cash'])),
+      if (_tab == 4) _table(JobsApi.rows(report['outstanding'])),
+      if (_tab == 5) _table(JobsApi.rows(report['documents'])),
+      if (widget.canWrite) ...[
+        const SizedBox(height: 12),
+        const Text(
+          'To classify an issued invoice that does not already carry a rental period, type its number. The match is the number only.',
+          style: ZoomType.muted,
+        ),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: 220,
+              child: TextField(
+                key: const Key('rental-invoice-number'),
+                controller: _invoiceNumber,
+                decoration: const InputDecoration(labelText: 'Invoice number'),
+              ),
+            ),
+            FilledButton(
+              key: const Key('rental-classify'),
+              onPressed: _busy ? null : _classifyInvoice,
+              child: const Text('Classify invoice'),
+            ),
+          ],
+        ),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final report = _report;
@@ -464,16 +1036,7 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
                   Expanded(
                     child: ListView(
                       primary: false,
-                      children: [
-                        for (final group in _groups)
-                          ListTile(
-                            key: Key('business-group-${group['id']}'),
-                            selected: selected == '${group['id']}',
-                            title: Text('${group['name'] ?? ''}'),
-                            subtitle: Text(_groupSubtitle(group)),
-                            onTap: () => _choose(group),
-                          ),
-                      ],
+                      children: _groupTiles(),
                     ),
                   ),
                   if (widget.canWrite)
@@ -498,6 +1061,8 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  _rentalSelectors(),
+                  const SizedBox(height: 8),
                   AccountingDateRange(
                     from: _from,
                     to: _to,
@@ -566,7 +1131,11 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
                       primary: false,
                       children: [
                         if (report == null)
-                          const Text('Choose a group to see its details.')
+                          const Text(
+                            'Choose a group, or a property and rental month.',
+                          )
+                        else if (report['report_kind'] == 'rental_period')
+                          ..._rentalDetails(report)
                         else ...[
                           Text(
                             '${report['group'] is Map ? (report['group'] as Map)['badge'] : ''} · ${report['group'] is Map ? (report['group'] as Map)['name'] : ''}',
@@ -971,24 +1540,55 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
 
   Future<void> _addActivity() async {
     final name = TextEditingController();
+    final categories = [
+      for (final row in _activities)
+        if (row['code'] == 'OFFICE_RENT' || row['code'] == 'WAREHOUSE_RENT')
+          row,
+    ];
+    String? categoryId;
     final saved = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Add activity'),
-        content: TextField(
-          controller: name,
-          decoration: const InputDecoration(labelText: 'Name'),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialog) => AlertDialog(
+          title: const Text('Add activity'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: name,
+                decoration: const InputDecoration(labelText: 'Name'),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String?>(
+                initialValue: categoryId,
+                decoration: const InputDecoration(
+                  labelText: 'Rental group category',
+                  helperText:
+                      'Leave blank for an ordinary activity. Choose Office Rental or Warehouse Rental for a rental group.',
+                ),
+                items: [
+                  const DropdownMenuItem(value: null, child: Text('Not a property')),
+                  for (final category in categories)
+                    DropdownMenuItem(
+                      value: '${category['id']}',
+                      child: Text('${category['name']}'),
+                    ),
+                ],
+                onChanged: (value) => setDialog(() => categoryId = value),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Add'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Add'),
-          ),
-        ],
       ),
     );
     if (saved != true || !mounted) {
@@ -996,13 +1596,36 @@ class _BusinessResultsScreenState extends State<BusinessResultsScreen>
       return;
     }
     try {
-      await widget.sales.command(
+      final created = await widget.sales.command(
         widget.token,
         widget.companyId,
         'business-results/activities',
-        {'name': name.text.trim()},
+        {
+          'name': name.text.trim(),
+          'rental_category_id': ?categoryId,
+        },
       );
-      _notice = 'Activity added. No financial record was created.';
+      if (!mounted) {
+        name.dispose();
+        return;
+      }
+      if (categoryId != null) {
+        final category = categories.cast<Map<String, dynamic>?>().firstWhere(
+          (row) => '${row?['id']}' == categoryId,
+          orElse: () => null,
+        );
+        final rentalCategory = _categoryFromCode('${category?['code'] ?? ''}');
+        final createdId = '${created['id'] ?? ''}';
+        if (rentalCategory != null) {
+          _rememberCategory(
+            rentalCategory,
+            propertyId: createdId.isEmpty ? null : createdId,
+          );
+        }
+      }
+      _notice = categoryId == null
+          ? 'Activity added. No financial record was created.'
+          : 'Rental group added under the chosen category. No financial record was created.';
       await _loadGroups();
     } on LedgerException catch (error) {
       if (mounted) {
@@ -1671,7 +2294,7 @@ class BusinessResultSummary extends StatelessWidget {
               _metric(
                 key: const Key('business-summary-cash'),
                 label: 'Net cash',
-                value: 'BHD ${formatBhd(netCash)}',
+                value: 'BHD ${displayBhd(netCash)}',
                 detail: 'Received minus paid. Cash is not profit.',
                 valueColor: cashTone,
                 onTap: () => onOpenTab(3),
@@ -1707,7 +2330,7 @@ class BusinessResultSummary extends StatelessWidget {
                     ),
                     _Bar(
                       label: 'Net cash',
-                      amount: 'BHD ${formatBhd(netCash)}',
+                      amount: 'BHD ${displayBhd(netCash)}',
                       value: netCash,
                       peak: _peak([received, paid, netCash]),
                       color: cashTone,
@@ -2067,7 +2690,7 @@ String _bhd(Object? value) {
   if (text == '—') {
     return text;
   }
-  return 'BHD $text';
+  return 'BHD ${groupAmount(text)}';
 }
 
 String _plain(Object? value) {

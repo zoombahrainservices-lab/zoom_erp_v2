@@ -65,6 +65,38 @@ pub fn format_bhd(value: Decimal) -> String {
     scaled.to_string()
 }
 
+/// Display grouping. API and storage keep [format_bhd].
+pub fn group_amount(value: &str) -> String {
+    let text = value.trim();
+    let (sign, rest) = if let Some(stripped) = text.strip_prefix('-') {
+        ("-", stripped)
+    } else {
+        ("", text)
+    };
+    let Some((integer, fraction)) = rest.split_once('.') else {
+        return value.to_owned();
+    };
+    if integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.is_empty()
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return value.to_owned();
+    }
+    if integer.len() <= 3 {
+        return text.to_owned();
+    }
+    let mut grouped = String::new();
+    for (index, character) in integer.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(character);
+    }
+    let whole: String = grouped.chars().rev().collect();
+    format!("{sign}{whole}.{fraction}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +105,12 @@ mod tests {
     fn accepts_bhd_scale_and_rejects_binary_floating_input() {
         let amount = parse_amount("100.000").unwrap();
         assert_eq!(format_bhd(amount), "100.000");
+        assert_eq!(format_bhd(parse_amount("100").unwrap()), "100.000");
+        assert_eq!(group_amount("100000.000"), "100,000.000");
+        assert_eq!(group_amount("100000.00"), "100,000.00");
+        assert_eq!(group_amount("-4000.000"), "-4,000.000");
+        assert_eq!(group_amount("100.000"), "100.000");
+        assert_eq!(group_amount("INV-1000"), "INV-1000");
         assert_eq!(format_bhd(parse_amount("100").unwrap()), "100.000");
         assert_eq!(
             parse_amount("100.5").unwrap() + parse_amount("0.125").unwrap(),

@@ -764,6 +764,9 @@ struct ActivityBody {
     name: String,
     #[serde(default)]
     archived: Option<bool>,
+    /// Set when this activity is one property under Office Rent or Warehouse Rent.
+    #[serde(default)]
+    rental_category_id: Option<Uuid>,
 }
 
 async fn list_activities(
@@ -772,8 +775,8 @@ async fn list_activities(
     Path(company_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&state, &account, company_id, "read_ledger").await?;
-    let rows = sqlx::query_as::<_, (Uuid, String, String, bool, Option<Uuid>)>(
-        "SELECT id, code, name, archived_at IS NOT NULL, linked_vertical_id
+    let rows = sqlx::query_as::<_, (Uuid, String, String, bool, Option<Uuid>, Option<Uuid>)>(
+        "SELECT id, code, name, archived_at IS NOT NULL, linked_vertical_id, rental_category_id
          FROM business_activities
          WHERE company_id = $1
          ORDER BY archived_at IS NOT NULL, lower(name)",
@@ -782,12 +785,13 @@ async fn list_activities(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({
-        "activities": rows.into_iter().map(|(id, code, name, archived, linked_vertical_id)| json!({
+        "activities": rows.into_iter().map(|(id, code, name, archived, linked_vertical_id, rental_category_id)| json!({
             "id": id,
             "code": code,
             "name": name,
             "archived": archived,
             "linked_vertical_id": linked_vertical_id,
+            "rental_category_id": rental_category_id,
         })).collect::<Vec<_>>(),
     })))
 }
@@ -802,13 +806,34 @@ async fn create_activity(
     let Json(body) = body.map_err(|_| ApiError::InvalidRequest)?;
     let name = clean_name(&body.name)?;
     let code = unique_code(&state.pool, company_id, &code_from_name(&name)).await?;
+    if let Some(category_id) = body.rental_category_id {
+        let category_ok = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM business_activities
+                WHERE id = $1 AND company_id = $2 AND rental_category_id IS NULL
+                  AND code IN ('OFFICE_RENT', 'WAREHOUSE_RENT') AND archived_at IS NULL
+             )",
+        )
+        .bind(category_id)
+        .bind(company_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !category_ok {
+            return Err(ApiError::validation(
+                "rental_category",
+                "Choose Office Rent or Warehouse Rent as the broader category.",
+            ));
+        }
+    }
     let mut tx = state.pool.begin().await?;
     let id = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO business_activities (company_id, code, name) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO business_activities (company_id, code, name, rental_category_id)
+         VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(company_id)
     .bind(&code)
     .bind(&name)
+    .bind(body.rental_category_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(activity_name_error)?;
@@ -840,9 +865,13 @@ async fn create_activity(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"id": id, "name": name, "code": code, "group_id": group_id}),
-    ))
+    Ok(Json(json!({
+        "id": id,
+        "name": name,
+        "code": code,
+        "group_id": group_id,
+        "rental_category_id": body.rental_category_id,
+    })))
 }
 
 async fn update_activity(

@@ -17,13 +17,16 @@ import 'ui/zoom_control_panel.dart';
 import 'ui/zoom_list_view.dart';
 import 'ui/zoom_record_form.dart';
 
+import 'amount_input.dart';
 import 'attachments_panel.dart';
+import 'rental_share_panel.dart';
 import 'banking_api.dart';
 import 'bill_pdf.dart';
 import 'connection_screen.dart';
 import 'currency_field.dart';
 import 'corrections_screen.dart';
 import 'date_fields.dart';
+import 'document_images.dart';
 import 'zoom_layout.dart';
 import 'document_marks_panel.dart';
 import 'field_error.dart';
@@ -37,6 +40,7 @@ import 'money_accounts.dart';
 import 'party_form.dart';
 import 'party_prompt.dart';
 import 'party_search_field.dart';
+import 'list_report_pdf.dart';
 import 'report_excel.dart';
 import 'sales_api.dart';
 import 'zoom_design.dart';
@@ -132,6 +136,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   late final _records = RecordApi(widget.sales);
   late final _jobs = JobsApi(widget.sales);
   List<Map<String, dynamic>> _activities = const [];
+  final _billRental = RentalCostState();
+  final _expenseRental = RentalCostState();
   String? _expenseJobId;
   Map<String, dynamic>? _expenseProject;
   String? _expenseProjectHint;
@@ -195,6 +201,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   final _expenseNotes = TextEditingController();
   final _from = TextEditingController();
   final _to = TextEditingController();
+  final _expenseFrom = TextEditingController();
+  final _expenseTo = TextEditingController();
   final _asOf = TextEditingController();
   final _openingDate = TextEditingController();
   final _openingDue = TextEditingController();
@@ -355,6 +363,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _expenseVerticalCode = null;
       _billActivityId = null;
       _billCategoryId = null;
+      _billRental.attach(null);
+      _expenseRental.attach(null);
       _expenseActivityExplicit = false;
       _expenseCategoryExplicit = false;
       _expenseActivityTouched = false;
@@ -399,6 +409,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _expenseNotes,
       _from,
       _to,
+      _expenseFrom,
+      _expenseTo,
       _asOf,
       _openingDate,
       _openingDue,
@@ -416,6 +428,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     }
     _billCurrency.dispose();
     _expenseCurrency.dispose();
+    _billRental.dispose();
+    _expenseRental.dispose();
     for (final line in _expenseLines) {
       line.dispose();
     }
@@ -549,9 +563,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           ..addAll(_controlIds(controls['control_accounts']));
         _notMoneyIds
           ..clear()
-          ..addAll(
-            controlRoleIds(controls['control_accounts'], notMoneyRoles),
-          );
+          ..addAll(controlRoleIds(controls['control_accounts'], notMoneyRoles));
         _preferredMoneyIds
           ..clear()
           ..addAll(controlRoleIds(controls['control_accounts'], moneyRoles));
@@ -575,8 +587,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _loadBankLabels();
       _loadActivities();
       await _loadCategories();
-      if (_area == 'expenses' &&
-          (_expenseGroupId != null || _expenseUncategorised)) {
+      if (_area == 'activity' ||
+          (_area == 'expenses' &&
+              (_expenseGroupId != null || _expenseUncategorised))) {
         _loadExpenseList();
       }
       final initial = widget.initialDocumentId;
@@ -610,11 +623,11 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     return {
       'description': _description.text.trim(),
       'quantity': _quantity.text.trim(),
-      'unit_price': _price.text.trim(),
+      'unit_price': plainAmount(_price.text),
       'discount_kind': 'amount',
       'discount_value': _discount.text.trim().isEmpty
           ? '0.000'
-          : _discount.text.trim(),
+          : plainAmount(_discount.text),
       'tax_code_id': _taxCodeId,
       'account_id': _accountId,
       'classification': _classification,
@@ -713,18 +726,27 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     }
     if (_price.text.trim().isEmpty) {
       errors['lines[0].unit_price'] = 'Enter the unit price.';
-    } else if (_billCurrency.code == 'BHD') {
+    } else {
       try {
-        parseBhd(_price.text.trim());
-      } on MoneyException {
-        errors['lines[0].unit_price'] = 'Enter the unit price.';
+        plainAmount(_price.text);
+        if (_billCurrency.code == 'BHD') {
+          parseBhd(_price.text);
+        }
+      } on MoneyException catch (error) {
+        errors['lines[0].unit_price'] = error.message == amountGroupingMessage
+            ? error.message
+            : 'Enter the unit price.';
       }
     }
     if (_discount.text.trim().isNotEmpty) {
       try {
-        parseBhd(_discount.text.trim());
-      } on MoneyException {
-        errors['lines[0].discount_value'] = 'Enter the discount amount.';
+        plainAmount(_discount.text);
+        parseBhd(_discount.text);
+      } on MoneyException catch (error) {
+        errors['lines[0].discount_value'] =
+            error.message == amountGroupingMessage
+            ? error.message
+            : 'Enter the discount amount.';
       }
     }
     if (!_accountChoices().any((account) => account.id == _accountId)) {
@@ -859,6 +881,27 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         if (!linked) {
           if (mounted) {
             setState(() => _openBill = saved);
+          }
+          return false;
+        }
+        final rentalError = await saveRentalCost(
+          sales: widget.sales,
+          token: widget.token,
+          companyId: widget.companyId,
+          sourceKind: 'supplier_bill',
+          sourceId: '${saved['id']}',
+          activityId: _billActivityId,
+          activities: _activities,
+          documentDate: _billDate.text,
+          state: _billRental,
+        );
+        if (rentalError != null) {
+          if (mounted) {
+            setState(() {
+              _openBill = saved;
+              _busy = false;
+              _actionError = rentalError;
+            });
           }
           return false;
         }
@@ -1233,7 +1276,22 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _reveal(errors.keys.first);
       return;
     }
-    final allocation = _billId == null ? '' : _paymentAmount.text.trim();
+    final String paid;
+    final String settlementRate;
+    final String foreignSettled;
+    try {
+      paid = plainAmount(_paymentAmount.text);
+      settlementRate = _settlementRate.text.trim().isEmpty
+          ? ''
+          : plainAmount(_settlementRate.text);
+      foreignSettled = _foreignSettled.text.trim().isEmpty
+          ? ''
+          : plainAmount(_foreignSettled.text);
+    } on MoneyException catch (error) {
+      setState(() => _actionError = error.message);
+      return;
+    }
+    final allocation = _billId == null ? '' : paid;
     _paymentOp ??= OperationAttempt(
       companyId: widget.companyId,
       action: 'post_payment',
@@ -1244,7 +1302,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         _supplierId,
         _paymentDate.text.trim(),
         _cashAccountId,
-        _paymentAmount.text.trim(),
+        paid,
         _liabilityRole,
         _billId,
         allocation,
@@ -1267,14 +1325,13 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           'organization_id': _supplierId,
           'payment_date': _paymentDate.text.trim(),
           'cash_account_id': _cashAccountId,
-          'amount': _paymentAmount.text.trim(),
+          'amount': paid,
           'reference': '',
           'description': 'Supplier payment',
           'liability_role': _liabilityRole,
           'vertical_id': widget.sales.scope.verticalId,
           'idempotency_key': _paymentOp!.key,
-          if (_settlementRate.text.trim().isNotEmpty)
-            'settlement_rate': _settlementRate.text.trim(),
+          if (settlementRate.isNotEmpty) 'settlement_rate': settlementRate,
           if (_settlementDate.text.trim().isNotEmpty)
             'settlement_rate_date': _settlementDate.text.trim(),
           if (_settlementSource.text.trim().isNotEmpty)
@@ -1288,8 +1345,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                     'target_id': _billId,
                     'amount': allocation,
                     'target_kind': 'supplier_bill',
-                    if (_foreignSettled.text.trim().isNotEmpty)
-                      'foreign_amount': _foreignSettled.text.trim(),
+                    if (foreignSettled.isNotEmpty)
+                      'foreign_amount': foreignSettled,
                   },
                 ],
         },
@@ -1358,20 +1415,27 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         errors['$prefix.unit_price'] = 'Enter the unit price.';
       } else {
         try {
-          parseBhd(line.price.text.trim());
-        } on MoneyException {
-          errors['$prefix.unit_price'] = 'Enter the unit price.';
+          plainAmount(line.price.text);
+          parseBhd(line.price.text);
+        } on MoneyException catch (error) {
+          errors['$prefix.unit_price'] = error.message == amountGroupingMessage
+              ? error.message
+              : 'Enter the unit price.';
         }
       }
       if (line.discount.text.trim().isNotEmpty) {
         try {
+          plainAmount(line.discount.text);
           if (line.discountKind == 'percent') {
             parsePercent(line.discount.text.trim());
           } else {
-            parseBhd(line.discount.text.trim());
+            parseBhd(line.discount.text);
           }
-        } on MoneyException {
-          errors['$prefix.discount_value'] = line.discountKind == 'percent'
+        } on MoneyException catch (error) {
+          errors['$prefix.discount_value'] =
+              error.message == amountGroupingMessage
+              ? error.message
+              : line.discountKind == 'percent'
               ? 'Enter a discount from 0 to 100 percent.'
               : 'Enter the discount amount.';
         }
@@ -1603,7 +1667,28 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     if (_remindAccount) {
       await _enableRecurring('direct_expense', id);
     }
-    return _linkExpenseJob(id);
+    final linked = await _linkExpenseJob(id);
+    if (!linked || !mounted) {
+      return linked;
+    }
+    final rentalError = await saveRentalCost(
+      sales: widget.sales,
+      token: widget.token,
+      companyId: widget.companyId,
+      sourceKind: 'direct_expense',
+      sourceId: id,
+      activityId: _expenseActivityId,
+      activities: _activities,
+      documentDate: _expenseDate.text,
+      state: _expenseRental,
+    );
+    if (rentalError != null) {
+      if (mounted) {
+        setState(() => _actionError = rentalError);
+      }
+      return false;
+    }
+    return true;
   }
 
   Future<String?> _uploadPendingExpenseFiles(String id) async {
@@ -1712,7 +1797,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   /// One header link. Project costs are counted from that header, so a second
   /// allocation is not created.
   Future<bool> _saveBillProject(String id) async {
-    final placeholder = _billProject != null &&
+    final placeholder =
+        _billProject != null &&
         blankId(_billJob()?['code']) == null &&
         blankId(_billJob()?['name']) == null;
     if (placeholder) {
@@ -1721,7 +1807,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     try {
       if (_billProject != null) {
         final job = _billJob();
-        final customer = blankId(job?['organization_id']) ??
+        final customer =
+            blankId(job?['organization_id']) ??
             blankId(_billProject?['customer_organization_id']);
         await _jobs.saveLink(
           widget.token,
@@ -1906,10 +1993,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     }
   }
 
-  void _fillExpense(
-    Map<String, dynamic> expense, {
-    bool keepChoices = false,
-  }) {
+  void _fillExpense(Map<String, dynamic> expense, {bool keepChoices = false}) {
+    _expenseRental.attach(expense['id'] as String?);
     _openExpense = expense;
     _expenseTotalsFromServer = true;
     _expenseCustomerId = expense['customer_organization_id'] as String?;
@@ -2033,7 +2118,11 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         _companyCode = companyCode;
       }
       if (job != null) {
-        _selectBillProject(job, customerId: customerId, customerName: customerName);
+        _selectBillProject(
+          job,
+          customerId: customerId,
+          customerName: customerName,
+        );
       }
     }
   }
@@ -2058,6 +2147,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _expenseActivityTouched = false;
       _expenseAccountExplicit = false;
       _expenseActivityOpen = false;
+      _expenseRental.attach(null);
       _expenseJobId = null;
       _expenseProject = null;
       _expenseProjectHint = null;
@@ -2089,6 +2179,14 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     if (_busy) {
       return;
     }
+    final String openingAmount;
+    try {
+      openingAmount = plainAmount(_openingAmount.text);
+      parseBhd(openingAmount);
+    } on MoneyException catch (error) {
+      setState(() => _actionError = error.message);
+      return;
+    }
     _openingOp ??= OperationAttempt(
       companyId: widget.companyId,
       action: 'post_party_opening',
@@ -2100,7 +2198,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         _openingKind,
         _openingDate.text.trim(),
         _openingDue.text.trim(),
-        _openingAmount.text.trim(),
+        openingAmount,
         _supplierNumber.text.trim(),
       ].join('\u0001'),
     );
@@ -2122,7 +2220,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           'kind': _openingKind,
           'document_date': _openingDate.text.trim(),
           'due_date': _openingDue.text.trim(),
-          'amount': _openingAmount.text.trim(),
+          'amount': openingAmount,
           'reference': _supplierNumber.text.trim(),
           'description': 'Opening balance',
           'vertical_id': widget.sales.scope.verticalId,
@@ -2482,9 +2580,11 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       final line = lines.first as Map;
       _description.text = '${line['description'] ?? _description.text}';
       _quantity.text = '${line['quantity'] ?? _quantity.text}';
-      _price.text = '${line['foreign_unit_price'] ?? line['unit_price'] ?? ''}';
+      _price.text = groupAmount(
+        '${line['foreign_unit_price'] ?? line['unit_price'] ?? ''}',
+      );
       _billCurrency.load(bill['currency']);
-      _discount.text = '${line['discount_value'] ?? '0.000'}';
+      _discount.text = groupAmount('${line['discount_value'] ?? '0.000'}');
       _taxCodeId = line['tax_code_id'] as String?;
       _accountId = line['account_id'] as String?;
       _classification = '${line['classification'] ?? 'expense'}';
@@ -2492,6 +2592,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _billAccountExplicit =
           _accountId != null && _accountId != _preferredExpenseAccount();
     }
+    _billRental.attach(bill['id'] as String?);
     _billActivityId = blankId(bill['activity_id']);
     _billCategoryId = blankId(bill['category_id']);
     _billActivityTouched = false;
@@ -2775,6 +2876,10 @@ class _PurchasesScreenState extends State<PurchasesScreen>
               : (_expenseGroupId != null || _expenseUncategorised)
               ? _expenseList()
               : _expenseGroups()
+        else if (_area == 'activity')
+          (_openExpense != null || _composingExpense)
+              ? _expensePage()
+              : _expenseList()
         else if (_area == 'payments')
           _paymentPage()
         else if (_area == 'corrections')
@@ -2800,6 +2905,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     setState(() {
       _openBill = null;
       _composingBill = true;
+      _billRental.attach(null);
       _billProject = null;
       _billFormEpoch++;
       _supplierId = null;
@@ -2900,6 +3006,29 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                 ),
           onRefresh: _busy ? null : _load,
           refreshing: _busy,
+          toolbarActions: [
+            ZoomActionItem(
+              key: const Key('bills-download-excel'),
+              label: 'Download Excel',
+              onPressed: _busy
+                  ? null
+                  : () => _downloadBillsTable(kind: 'excel'),
+            ),
+            ZoomActionItem(
+              key: const Key('bills-download-report'),
+              label: 'Download report',
+              onPressed: _busy
+                  ? null
+                  : () => _downloadBillsTable(kind: 'report'),
+            ),
+            ZoomActionItem(
+              key: const Key('bills-download-csv'),
+              label: 'Download CSV',
+              onPressed: _busy
+                  ? null
+                  : () => _downloadBillsTable(kind: 'csv'),
+            ),
+          ],
           search: ZoomSearchBar(
             text: memory.search,
             hint: 'Search bill, supplier, or supplier invoice',
@@ -3344,6 +3473,136 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     ];
   }
 
+  static const _billReportHeaders = [
+    'Bill number',
+    'Supplier',
+    'Supplier invoice',
+    'Bill date',
+    'Due',
+    'Status',
+    'Total',
+    'Open',
+  ];
+
+  List<String> _billExportRow(Map<String, dynamic> row) {
+    final number = '${row['document_number'] ?? ''}'.trim();
+    return [
+      number.isEmpty ? 'Draft' : number,
+      '${row['supplier_name'] ?? ''}',
+      '${row['supplier_document_number'] ?? ''}',
+      _showDate(row['bill_date']),
+      _showDate(row['due_date']),
+      billStatus(row),
+      '${row['total'] ?? ''}',
+      '${row['outstanding'] ?? ''}',
+    ];
+  }
+
+  List<List<String>> _billReportRows(List<Map<String, dynamic>> rows) {
+    var total = BigInt.zero;
+    var open = BigInt.zero;
+    final table = <List<String>>[];
+    for (final row in rows) {
+      if (row['state'] != 'cancelled') {
+        total += _amountOf(row['total']);
+        if (row['state'] == 'posted') {
+          open += _amountOf(row['outstanding']);
+        }
+      }
+      table.add(_billExportRow(row));
+    }
+    table.add([
+      '',
+      '',
+      '',
+      '',
+      '',
+      'Total of ${rows.length}',
+      formatBhd(total),
+      formatBhd(open),
+    ]);
+    return table;
+  }
+
+  Future<void> _downloadBillsTable({required String kind}) async {
+    if (_busy) {
+      return;
+    }
+    final memory = ListMemoryScope.of(context).of('purchases-bills');
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = switch (kind) {
+        'csv' => 'Preparing the bill list...',
+        'report' => 'Preparing the bill report...',
+        _ => 'Preparing the bill spreadsheet...',
+      };
+    });
+    try {
+      final rows = sortRowsNewestFirst(_visibleBills(memory), 'bill_date');
+      if (rows.isEmpty) {
+        setState(() {
+          _busy = false;
+          _notice = null;
+          _error = 'There are no bills to download.';
+        });
+        return;
+      }
+      final table = _billReportRows(rows);
+      final detail = memory.filters['status'] == null && memory.search.isEmpty
+          ? 'All bills'
+          : 'Filtered bills';
+      final saved = switch (kind) {
+        'csv' => await saveToDownloads(
+          'supplier-bills.csv',
+          Uint8List.fromList(
+            '${_billReportHeaders.join(',')}\n${table.map((row) => row.map(_csvCell).join(',')).join('\n')}\n'
+                .codeUnits,
+          ),
+        ),
+        'report' => await saveToDownloads(
+          'supplier-bills-report.pdf',
+          await buildListReportPdf(
+            title: 'Supplier bills',
+            companyName: widget.companyName,
+            details: [detail, 'Total of ${rows.length}'],
+            headers: _billReportHeaders,
+            rows: table,
+            amountFrom: 6,
+          ),
+        ),
+        _ => await saveToDownloads(
+          'supplier-bills.xlsx',
+          buildReportXlsx(
+            sheetName: 'Bills',
+            title: 'Supplier bills',
+            details: [detail],
+            headers: _billReportHeaders,
+            amountFrom: 6,
+            boldRows: {table.length - 1},
+            rows: table,
+          ),
+        ),
+      };
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = '$saved ${rows.length} bills.';
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = 'The bill list could not be saved.';
+      });
+    }
+  }
+
   Widget _billEditor() {
     final bill = _openBill;
     final nav = ZoomNav.maybeOf(context);
@@ -3422,15 +3681,17 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         ],
         if (_billProject == null)
           JobLinkSection(
-          jobs: _jobs,
-          people: _records,
-          token: widget.token,
-          companyId: widget.companyId,
-          kind: 'supplier_bill',
-          documentId: bill?['state'] == 'draft' ? bill!['id'] as String? : null,
-          canWrite: _canWrite,
-          onSaved: announceChange,
-        ),
+            jobs: _jobs,
+            people: _records,
+            token: widget.token,
+            companyId: widget.companyId,
+            kind: 'supplier_bill',
+            documentId: bill?['state'] == 'draft'
+                ? bill!['id'] as String?
+                : null,
+            canWrite: _canWrite,
+            onSaved: announceChange,
+          ),
         const SizedBox(height: 12),
         if (!_payableMapped) _payablePrompt(),
         if (bill?['id'] is String) ...[
@@ -3552,6 +3813,14 @@ class _PurchasesScreenState extends State<PurchasesScreen>
               }),
             ),
           ),
+        _rentalFields(
+          state: _billRental,
+          sourceKind: 'supplier_bill',
+          activityId: _billActivityId,
+          documentDate: _billDate.text,
+          sourceId: bill?['id'] as String?,
+          enabled: !_busy && _canWrite,
+        ),
         const SizedBox(height: 8),
         DocumentMarkSelectors(
           key: ValueKey('bill-marks-$_billFormEpoch-${bill?['id']}'),
@@ -3734,6 +4003,15 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           ),
         ),
         const SizedBox(height: 16),
+        if (id != null)
+          _rentalFields(
+            state: _billRental,
+            sourceKind: 'supplier_bill',
+            activityId: blankId(bill['activity_id']),
+            documentDate: '${bill['bill_date'] ?? ''}',
+            sourceId: id,
+            enabled: false,
+          ),
         ZoomFormTabs(
           key: ValueKey('bill-tabs-$id'),
           tabs: [
@@ -4069,6 +4347,30 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     });
   }
 
+  Widget _rentalFields({
+    required RentalCostState state,
+    required String sourceKind,
+    required String? activityId,
+    required String documentDate,
+    required String? sourceId,
+    required bool enabled,
+  }) {
+    return RentalCostFields(
+      state: state,
+      sales: widget.sales,
+      token: widget.token,
+      companyId: widget.companyId,
+      sourceKind: sourceKind,
+      activities: _activities,
+      activityId: activityId,
+      documentDate: documentDate,
+      sourceId: sourceId,
+      canWrite: _canWrite,
+      enabled: enabled,
+      onChanged: () => setState(() {}),
+    );
+  }
+
   void _setBillActivity(String? value) {
     setState(() {
       _billActivityId = value;
@@ -4155,11 +4457,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
             ),
           ),
         ),
-        if (open) ...[
-          activity,
-          const SizedBox(height: 8),
-          category,
-        ],
+        if (open) ...[activity, const SizedBox(height: 8), category],
       ],
     );
   }
@@ -4380,7 +4678,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
             emptyResults: options.isEmpty
                 ? 'No categories are available.'
                 : 'No matching category.',
-            enabled: enabled && !_busy && (onChanged != null || !_expenseLocked),
+            enabled:
+                enabled && !_busy && (onChanged != null || !_expenseLocked),
             emptyLabel: 'No category',
             onChanged: (next) {
               if (onChanged != null) {
@@ -4538,6 +4837,361 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     _load();
   }
 
+  ListState get _expenseMemory => ListMemoryScope.of(context)
+      .of(_area == 'activity' ? 'purchases-activity' : 'purchases-expenses');
+
+  Map<String, String> _expenseDateQuery(ListState memory) {
+    final from = memory.filters['from'] ?? '';
+    final to = memory.filters['to'] ?? '';
+    return {if (from.isNotEmpty) 'from': from, if (to.isNotEmpty) 'to': to};
+  }
+
+  void _applyExpenseDates() {
+    final from = _expenseFrom.text.trim();
+    final to = _expenseTo.text.trim();
+    if (from.isNotEmpty && dateFromApi(from) == null) {
+      setState(
+        () => _expenseListError = 'Enter the start date as a real date.',
+      );
+      return;
+    }
+    if (to.isNotEmpty && dateFromApi(to) == null) {
+      setState(() => _expenseListError = 'Enter the end date as a real date.');
+      return;
+    }
+    final memory = _expenseMemory;
+    if (from.isEmpty) {
+      memory.filters.remove('from');
+    } else {
+      memory.filters['from'] = from;
+    }
+    if (to.isEmpty) {
+      memory.filters.remove('to');
+    } else {
+      memory.filters['to'] = to;
+    }
+    _restartExpenseList();
+  }
+
+  void _clearExpenseDates() {
+    _expenseFrom.clear();
+    _expenseTo.clear();
+    final memory = _expenseMemory;
+    memory.filters.remove('from');
+    memory.filters.remove('to');
+    _restartExpenseList();
+  }
+
+  Future<List<Map<String, dynamic>>> _everyExpenseRow() async {
+    final memory = _expenseMemory;
+    final rows = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    String? cursor;
+    while (rows.length < 10000) {
+      final parameters = <String, String>{
+        'limit': '100',
+        if (memory.search.isNotEmpty) 'search': memory.search,
+        if (memory.filters['status'] != null)
+          'state': memory.filters['status']!,
+        if (_area != 'activity' && _expenseUncategorised)
+          'uncategorised': 'true',
+        if (_area != 'activity' && _expenseGroupId != null)
+          'category_id': _expenseGroupId!,
+        if (_expenseDateSortParam() != null) 'sort': _expenseDateSortParam()!,
+        ..._expenseDateQuery(memory),
+        'cursor': ?cursor,
+      };
+      final page = await widget.sales.get(
+        widget.token,
+        'companies/${widget.companyId}/expenses?${Uri(queryParameters: parameters).query}',
+      );
+      final batch = [
+        for (final row in page['expenses'] as List<dynamic>? ?? const [])
+          if (row is Map<String, dynamic>) row,
+      ];
+      if (batch.isEmpty) {
+        break;
+      }
+      rows.addAll(batch);
+      final next = page['next_cursor'];
+      if (next is! String || next.isEmpty || !seen.add(next)) {
+        break;
+      }
+      cursor = next;
+    }
+    return rows;
+  }
+
+  static const _expenseReportHeaders = [
+    'Date',
+    'Number',
+    'Payee',
+    'Category',
+    'Status',
+    'Total',
+    'Open',
+  ];
+
+  List<String> _expenseExportRow(Map<String, dynamic> row) {
+    final number = '${row['document_number'] ?? ''}'.trim();
+    return [
+      _showDate(row['expense_date']),
+      number.isEmpty ? 'Draft' : number,
+      '${row['payee_name'] ?? ''}',
+      '${row['category_name'] ?? ''}',
+      _expenseStatus(row),
+      '${row['total'] ?? ''}',
+      '${row['outstanding'] ?? ''}',
+    ];
+  }
+
+  List<List<String>> _expenseReportRows(List<Map<String, dynamic>> rows) {
+    var total = BigInt.zero;
+    var open = BigInt.zero;
+    final table = <List<String>>[];
+    for (final row in rows) {
+      total += _amountOf(row['total']);
+      open += _amountOf(row['outstanding']);
+      table.add(_expenseExportRow(row));
+    }
+    table.add([
+      '',
+      '',
+      '',
+      '',
+      'Total of ${rows.length}',
+      formatBhd(total),
+      formatBhd(open),
+    ]);
+    return table;
+  }
+
+  String _expenseExportDetail() {
+    final memory = _expenseMemory;
+    final from = memory.filters['from'] ?? '';
+    final to = memory.filters['to'] ?? '';
+    if (from.isEmpty && to.isEmpty) {
+      return 'All expenses';
+    }
+    return 'From ${from.isEmpty ? '…' : from} to ${to.isEmpty ? '…' : to}';
+  }
+
+  Future<void> _downloadExpenseExcel() async {
+    await _downloadExpenseTable(kind: 'excel');
+  }
+
+  Future<void> _downloadExpenseCsv() async {
+    await _downloadExpenseTable(kind: 'csv');
+  }
+
+  Future<void> _downloadExpenseReport() async {
+    await _downloadExpenseTable(kind: 'report');
+  }
+
+  Future<void> _downloadExpenseTable({required String kind}) async {
+    if (_busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = switch (kind) {
+        'csv' => 'Preparing the expense list...',
+        'report' => 'Preparing the expense report...',
+        _ => 'Preparing the expense spreadsheet...',
+      };
+    });
+    try {
+      final rows = sortRowsNewestFirst(
+        await _everyExpenseRow(),
+        'expense_date',
+      );
+      if (!mounted) {
+        return;
+      }
+      if (rows.isEmpty) {
+        setState(() {
+          _busy = false;
+          _notice = null;
+          _error = 'There are no expenses to download.';
+        });
+        return;
+      }
+      final table = _expenseReportRows(rows);
+      final saved = switch (kind) {
+        'csv' => await saveToDownloads(
+          'expenses.csv',
+          Uint8List.fromList(
+            '${_expenseReportHeaders.join(',')}\n${table.map((row) => row.map(_csvCell).join(',')).join('\n')}\n'
+                .codeUnits,
+          ),
+        ),
+        'report' => await saveToDownloads(
+          'expenses-report.pdf',
+          await buildListReportPdf(
+            title: 'Expenses',
+            companyName: widget.companyName,
+            details: [_expenseExportDetail(), 'Total of ${rows.length}'],
+            headers: _expenseReportHeaders,
+            rows: table,
+            amountFrom: 5,
+          ),
+        ),
+        _ => await saveToDownloads(
+          'expenses.xlsx',
+          buildReportXlsx(
+            sheetName: 'Expenses',
+            title: 'Expenses',
+            details: [_expenseExportDetail()],
+            headers: _expenseReportHeaders,
+            amountFrom: 5,
+            boldRows: {table.length - 1},
+            rows: table,
+          ),
+        ),
+      };
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = '$saved ${rows.length} expenses.';
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = 'The expense list could not be saved.';
+      });
+    }
+  }
+
+  String _csvCell(String value) {
+    final text = value.replaceAll('"', '""');
+    return text.contains(',') || text.contains('"') || text.contains('\n')
+        ? '"$text"'
+        : text;
+  }
+
+  Future<void> _downloadExpensePdfs() async {
+    if (_busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = 'Preparing expense PDFs...';
+    });
+    try {
+      final rows = sortRowsNewestFirst(
+        await _everyExpenseRow(),
+        'expense_date',
+      );
+      if (!mounted) {
+        return;
+      }
+      if (rows.isEmpty) {
+        setState(() {
+          _busy = false;
+          _notice = null;
+          _error = 'There are no expenses to download.';
+        });
+        return;
+      }
+      final logo = await companyLogoPng(
+        widget.ledger,
+        widget.token,
+        widget.companyId,
+      );
+      final archive = Archive();
+      final used = <String>{};
+      final failures = <String>[];
+      var added = 0;
+      for (var index = 0; index < rows.length; index += 1) {
+        final row = rows[index];
+        final id = '${row['id']}';
+        if (index == 0 || index % 10 == 0) {
+          setState(() {
+            _notice = 'Preparing expense PDF ${index + 1} of ${rows.length}...';
+          });
+          await Future<void>.delayed(Duration.zero);
+        }
+        try {
+          final document = await widget.sales.document(
+            widget.token,
+            widget.companyId,
+            'expenses',
+            id,
+            timeout: const Duration(seconds: 30),
+          );
+          final pdf = await buildExpensePdf(
+            document,
+            companyName: widget.companyName,
+            logoPng: logo,
+          );
+          final number = '${document['document_number'] ?? ''}'.trim();
+          var name = number.isEmpty ? id : number;
+          if (!used.add(name)) {
+            name = '$name-$id';
+          }
+          archive.addFile(ArchiveFile('$name.pdf', pdf.length, pdf));
+          added += 1;
+        } catch (error) {
+          failures.add(error is LedgerException ? '$id ${error.message}' : id);
+        }
+      }
+      if (added == 0) {
+        throw StateError('none');
+      }
+      final zip = ZipEncoder().encode(archive);
+      if (zip == null) {
+        throw StateError('zip');
+      }
+      final saved = await saveToDownloads(
+        'expenses.zip',
+        Uint8List.fromList(zip),
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice =
+            '$saved $added expenses.${failures.isEmpty ? '' : ' ${failures.length} could not be included.'}';
+      });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = 'The expense PDFs could not be saved.';
+      });
+    }
+  }
+
   void _restartExpenseList() {
     _expenseCursors
       ..clear()
@@ -4545,19 +5199,43 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     _loadExpenseList();
   }
 
+  /// Null until the date heading is clicked. Until then the list stays in the
+  /// order rows were added, newest first.
+  String? _expenseDateSortParam() {
+    final column = _expenseMemory.sort;
+    if (column == null) {
+      return null;
+    }
+    return _expenseMemory.ascending ? 'expense_date_asc' : 'expense_date';
+  }
+
+  void _sortExpensesByDate(String column) {
+    final memory = _expenseMemory;
+    if (memory.sort == column) {
+      memory.ascending = !memory.ascending;
+    } else {
+      memory.sort = column;
+      memory.ascending = false;
+    }
+    _restartExpenseList();
+  }
+
   Future<void> _loadExpenseList() async {
-    if (_area != 'expenses' || !mounted) {
+    if ((_area != 'expenses' && _area != 'activity') || !mounted) {
       return;
     }
-    final memory = ListMemoryScope.of(context).of('purchases-expenses');
+    final memory = _expenseMemory;
     final generation = _expenseListGeneration.begin();
     final parameters = <String, String>{
       'limit': '$_expensePageSize',
       if (memory.search.isNotEmpty) 'search': memory.search,
       if (memory.filters['status'] != null) 'state': memory.filters['status']!,
       if (_expenseCursors.last != null) 'cursor': _expenseCursors.last!,
-      if (_expenseUncategorised) 'uncategorised': 'true',
-      if (_expenseGroupId != null) 'category_id': _expenseGroupId!,
+      if (_area != 'activity' && _expenseUncategorised) 'uncategorised': 'true',
+      if (_area != 'activity' && _expenseGroupId != null)
+        'category_id': _expenseGroupId!,
+      if (_expenseDateSortParam() != null) 'sort': _expenseDateSortParam()!,
+      ..._expenseDateQuery(memory),
     };
     setState(() {
       _expenseListLoading = true;
@@ -4597,7 +5275,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   ];
 
   void _openExpenseGroup(Map<String, dynamic> group) {
-    final memory = ListMemoryScope.of(context).of('purchases-expenses');
+    final memory = _expenseMemory;
     memory.search = '';
     memory.filters.remove('status');
     setState(() {
@@ -4669,6 +5347,38 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           onExtra: _busy ? null : _editCategories,
           onRefresh: _busy ? null : _load,
           refreshing: _busy,
+          toolbarActions: [
+            ZoomActionItem(
+              key: const Key('expense-groups-download-excel'),
+              label: 'Download Excel',
+              onPressed: _busy
+                  ? null
+                  : () => _downloadExpenseGroupsTable(
+                      rows: rows,
+                      kind: 'excel',
+                    ),
+            ),
+            ZoomActionItem(
+              key: const Key('expense-groups-download-report'),
+              label: 'Download report',
+              onPressed: _busy
+                  ? null
+                  : () => _downloadExpenseGroupsTable(
+                      rows: rows,
+                      kind: 'report',
+                    ),
+            ),
+            ZoomActionItem(
+              key: const Key('expense-groups-download-csv'),
+              label: 'Download CSV',
+              onPressed: _busy
+                  ? null
+                  : () => _downloadExpenseGroupsTable(
+                      rows: rows,
+                      kind: 'csv',
+                    ),
+            ),
+          ],
           search: ZoomSearchBar(
             text: memory.search,
             hint: 'Search categories',
@@ -4715,6 +5425,94 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     );
   }
 
+  Future<void> _downloadExpenseGroupsTable({
+    required List<Map<String, dynamic>> rows,
+    required String kind,
+  }) async {
+    if (_busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = switch (kind) {
+        'csv' => 'Preparing the category list...',
+        'report' => 'Preparing the category report...',
+        _ => 'Preparing the category spreadsheet...',
+      };
+    });
+    try {
+      if (rows.isEmpty) {
+        setState(() {
+          _busy = false;
+          _notice = null;
+          _error = 'There are no categories to download.';
+        });
+        return;
+      }
+      var combined = BigInt.zero;
+      final table = <List<String>>[];
+      for (final row in rows) {
+        combined += _amountOf(row['total']);
+        table.add([
+          '${row['name'] ?? ''}',
+          '${row['count'] ?? ''}',
+          '${row['total'] ?? ''}',
+        ]);
+      }
+      table.add(['Grand total', '', formatBhd(combined)]);
+      const headers = ['Categories', 'Expenses', 'Total'];
+      final saved = switch (kind) {
+        'csv' => await saveToDownloads(
+          'expense-categories.csv',
+          Uint8List.fromList(
+            '${headers.join(',')}\n${table.map((row) => row.map(_csvCell).join(',')).join('\n')}\n'
+                .codeUnits,
+          ),
+        ),
+        'report' => await saveToDownloads(
+          'expense-categories-report.pdf',
+          await buildListReportPdf(
+            title: 'Expense categories',
+            companyName: widget.companyName,
+            details: ['Grand total of ${rows.length} categories'],
+            headers: headers,
+            rows: table,
+            amountFrom: 2,
+          ),
+        ),
+        _ => await saveToDownloads(
+          'expense-categories.xlsx',
+          buildReportXlsx(
+            sheetName: 'Categories',
+            title: 'Expense categories',
+            details: const ['By category'],
+            headers: headers,
+            amountFrom: 2,
+            boldRows: {table.length - 1},
+            rows: table,
+          ),
+        ),
+      };
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = '$saved ${rows.length} categories.';
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = 'The category list could not be saved.';
+      });
+    }
+  }
+
   String _expenseStatus(Map<String, dynamic> row) {
     final state = '${row['state'] ?? ''}';
     if (state == 'posted' &&
@@ -4726,11 +5524,17 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   }
 
   Widget _expenseList() {
-    final memory = ListMemoryScope.of(context).of('purchases-expenses');
+    final memory = _expenseMemory;
     final status = memory.filters['status'];
+    final from = memory.filters['from'];
+    final to = memory.filters['to'];
     final rows = _expenses;
     final page = _expensePageData;
-    final searching = memory.search.isNotEmpty || status != null;
+    final searching =
+        memory.search.isNotEmpty ||
+        status != null ||
+        from != null ||
+        to != null;
     final total = page['total_count'] is int
         ? page['total_count'] as int
         : int.tryParse('${page['total_count'] ?? ''}');
@@ -4751,16 +5555,20 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ZoomControlPanel(
-          crumbs:
-              ZoomNav.maybeOf(context)?.crumbs(
-                record: _expenseGroupLabel.isEmpty ? null : _expenseGroupLabel,
-                onBack: _closeExpenseGroup,
-              ) ??
-              [
-                ZoomCrumb('Expenses', onTap: _closeExpenseGroup),
-                if (_expenseGroupLabel.isNotEmpty)
-                  ZoomCrumb(_expenseGroupLabel),
-              ],
+          crumbs: _area == 'activity'
+              ? (ZoomNav.maybeOf(context)?.crumbs() ??
+                    const [ZoomCrumb('Expense activity')])
+              : ZoomNav.maybeOf(context)?.crumbs(
+                      record: _expenseGroupLabel.isEmpty
+                          ? null
+                          : _expenseGroupLabel,
+                      onBack: _closeExpenseGroup,
+                    ) ??
+                    [
+                      ZoomCrumb('Expenses', onTap: _closeExpenseGroup),
+                      if (_expenseGroupLabel.isNotEmpty)
+                        ZoomCrumb(_expenseGroupLabel),
+                    ],
           primaryLabel: _canWrite ? 'New expense' : null,
           primaryKey: const Key('purchases-new-expense'),
           onPrimary: _busy
@@ -4780,6 +5588,28 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                   _load();
                 },
           refreshing: _busy || _expenseListLoading,
+          toolbarActions: [
+            ZoomActionItem(
+              key: const Key('expenses-download-pdf'),
+              label: 'Download PDFs',
+              onPressed: _busy ? null : _downloadExpensePdfs,
+            ),
+            ZoomActionItem(
+              key: const Key('expenses-download-excel'),
+              label: 'Download Excel',
+              onPressed: _busy ? null : _downloadExpenseExcel,
+            ),
+            ZoomActionItem(
+              key: const Key('expenses-download-report'),
+              label: 'Download report',
+              onPressed: _busy ? null : _downloadExpenseReport,
+            ),
+            ZoomActionItem(
+              key: const Key('expenses-download-csv'),
+              label: 'Download CSV',
+              onPressed: _busy ? null : _downloadExpenseCsv,
+            ),
+          ],
           pager: ZoomPager(
             first: first,
             last: rows.isEmpty ? 0 : first + rows.length - 1,
@@ -4812,6 +5642,12 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                       .$2,
                   onRemove: () => setStatus(null),
                 ),
+              if (from != null || to != null)
+                ZoomFacet(
+                  label: 'Dates',
+                  value: '${from ?? '…'} to ${to ?? '…'}',
+                  onRemove: _clearExpenseDates,
+                ),
             ],
             filters: [
               for (final option in _expenseFilters)
@@ -4830,6 +5666,24 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           ),
         ),
         const SizedBox(height: 12),
+        AccountingDateRange(
+          from: _expenseFrom,
+          to: _expenseTo,
+          enabled: !_busy && !_expenseListLoading,
+          startLabel: 'From',
+          endLabel: 'To',
+          onPreset: (_) => _applyExpenseDates(),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ZoomOutlineButton(
+            key: const Key('expenses-apply-dates'),
+            label: 'Apply dates',
+            onPressed: _busy || _expenseListLoading ? null : _applyExpenseDates,
+          ),
+        ),
+        const SizedBox(height: 12),
         ZoomListView<Map<String, dynamic>>(
           key: const Key('expenses-list'),
           columns: [
@@ -4838,6 +5692,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
               label: 'Date',
               text: (row) => _showDate(row['expense_date']),
               width: 110,
+              sortable: true,
             ),
             ZoomColumn(
               id: 'number',
@@ -4901,6 +5756,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
           emptyHint: searching
               ? 'Clear the search or filter to see every expense.'
               : 'New expense opens a blank expense.',
+          sortColumn: memory.sort,
+          ascending: memory.ascending,
+          onSort: _sortExpensesByDate,
           totals: {
             if (page['total_amount'] != null)
               'total': '${page['total_amount']}',
@@ -5009,6 +5867,14 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                 _expenseAccountField(locked),
               ],
             ],
+            _rentalFields(
+              state: _expenseRental,
+              sourceKind: 'direct_expense',
+              activityId: _expenseActivityId,
+              documentDate: _expenseDate.text,
+              sourceId: _openExpense?['id'] as String?,
+              enabled: !locked && !_busy,
+            ),
             const SizedBox(height: 8),
             LayoutBuilder(
               builder: (context, constraints) {
@@ -5474,8 +6340,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   Widget _expenseProjectField(bool locked) {
     final project = _expenseProject;
     final noCustomer =
-        project != null &&
-        '${project['organization_id'] ?? ''}'.trim().isEmpty;
+        project != null && '${project['organization_id'] ?? ''}'.trim().isEmpty;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Column(
@@ -5570,6 +6435,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       TextEditingController controller,
       String hint, {
       bool numeric = false,
+      bool money = false,
     }) {
       final error = _fieldErrors['lines[$index].$field'];
       return KeyedSubtree(
@@ -5577,6 +6443,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         child: TextField(
           controller: controller,
           enabled: !locked,
+          inputFormatters: money ? amountInputFormatters : null,
           textAlign: numeric ? TextAlign.right : TextAlign.start,
           decoration: _field(hint, invalid: error != null).copyWith(
             labelText: null,
@@ -5597,10 +6464,16 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     );
     final item = box('description', line.description, 'Item');
     final quantity = box('quantity', line.quantity, 'Qty', numeric: true);
-    final price = box('unit_price', line.price, 'Price', numeric: true);
+    final price = box(
+      'unit_price',
+      line.price,
+      'Price',
+      numeric: true,
+      money: true,
+    );
     final tax = _expenseLineTax(index, line, locked, compact: true);
     final amount = Text(
-      priced == null ? '—' : formatBhd(priced.total),
+      priced == null ? '—' : displayBhd(priced.total),
       textAlign: TextAlign.right,
     );
     final remove = SizedBox(
@@ -6075,6 +6948,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                 error: _fieldErrors['amount'],
                 child: TextField(
                   controller: _paymentAmount,
+                  inputFormatters: amountInputFormatters,
                   decoration: _field('Amount'),
                   onChanged: (_) => _clearField('amount'),
                 ),
@@ -6084,6 +6958,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         ),
         TextField(
           controller: _foreignSettled,
+          inputFormatters: amountInputFormatters,
           decoration: const InputDecoration(
             labelText: 'Foreign amount settled',
             helperText: 'Leave blank for a BHD bill. A foreign bill needs this amount and a documented rate. A dollar sign is not a currency.',
@@ -6091,6 +6966,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         ),
         TextField(
           controller: _settlementRate,
+          inputFormatters: amountInputFormatters,
           decoration: const InputDecoration(
             labelText: '1 foreign unit = … BHD',
           ),
@@ -6125,7 +7001,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
               DropdownMenuItem(
                 value: bill['id'] as String,
                 child: Text(
-                  '${bill['document_number']} still owes ${bill['outstanding']}',
+                  '${bill['document_number']} still owes ${groupAmount('${bill['outstanding']}')}',
                 ),
               ),
           ],
@@ -6298,7 +7174,11 @@ class _PurchasesScreenState extends State<PurchasesScreen>
               (_openingDate, 'Document date'),
               (_openingDue, 'Due date'),
             ]),
-            TextField(controller: _openingAmount, decoration: _field('Amount')),
+            TextField(
+              controller: _openingAmount,
+              inputFormatters: amountInputFormatters,
+              decoration: _field('Amount'),
+            ),
             FilledButton(
               onPressed: _busy || !_canWrite ? null : _opening,
               style: ledgerButtonStyle(),
@@ -6349,6 +7229,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       FocusNode focus,
       String hint, {
       bool numeric = false,
+      bool money = false,
     }) {
       final error = _fieldErrors[field];
       return KeyedSubtree(
@@ -6356,6 +7237,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         child: TextField(
           controller: controller,
           focusNode: focus,
+          inputFormatters: money ? amountInputFormatters : null,
           textAlign: numeric ? TextAlign.right : TextAlign.start,
           decoration: _field(hint, invalid: error != null).copyWith(
             labelText: null,
@@ -6384,6 +7266,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _priceFocus,
       'Price',
       numeric: true,
+      money: true,
     );
     final discount = box(
       'lines[0].discount_value',
@@ -6391,10 +7274,11 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _discountFocus,
       'Discount',
       numeric: true,
+      money: true,
     );
     final tax = _taxMenu(compact: true);
     final amount = Text(
-      priced == null ? '—' : formatBhd(priced.total),
+      priced == null ? '—' : displayBhd(priced.total),
       textAlign: TextAlign.right,
     );
     return Column(
@@ -7432,9 +8316,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       lines.add({
         'description': line.description.text.trim(),
         'quantity': line.quantity.text.trim(),
-        'unit_price': line.price.text.trim(),
-        'tax_amount': priced == null ? '' : formatBhd(priced.tax),
-        'line_total': priced == null ? '' : formatBhd(priced.total),
+        'unit_price': groupMoneyLabel(line.price.text.trim()),
+        'tax_amount': priced == null ? '' : displayBhd(priced.tax),
+        'line_total': priced == null ? '' : displayBhd(priced.total),
       });
     }
     final saved = _openExpense;
@@ -7878,10 +8762,7 @@ class _ExpenseLineHeader extends StatelessWidget {
       color: ZoomColors.heading,
       child: const Row(
         children: [
-          SizedBox(
-            width: 36,
-            child: Text('#', style: ZoomType.tableHeader),
-          ),
+          SizedBox(width: 36, child: Text('#', style: ZoomType.tableHeader)),
           Expanded(flex: 3, child: Text('Item', style: ZoomType.tableHeader)),
           SizedBox(width: 8),
           Expanded(flex: 1, child: Text('Qty', style: ZoomType.tableHeader)),
@@ -7931,9 +8812,11 @@ class _ExpenseLine {
     : lineNumber = _storedLineNumber(line['line_number']),
       description = TextEditingController(text: '${line['description'] ?? ''}'),
       quantity = TextEditingController(text: '${line['quantity'] ?? '1'}'),
-      price = TextEditingController(text: '${line['unit_price'] ?? ''}'),
+      price = TextEditingController(
+        text: groupAmount('${line['unit_price'] ?? ''}'),
+      ),
       discount = TextEditingController(
-        text: '${line['discount_value'] ?? '0.000'}',
+        text: groupAmount('${line['discount_value'] ?? '0.000'}'),
       ),
       discountKind = line['discount_kind'] == 'percent' ? 'percent' : 'amount',
       taxCodeId = line['tax_code_id'] as String?,
@@ -7962,11 +8845,11 @@ class _ExpenseLine {
     return {
       'description': description.text.trim(),
       'quantity': quantity.text.trim(),
-      'unit_price': price.text.trim(),
+      'unit_price': plainAmount(price.text),
       'discount_kind': discountKind,
       'discount_value': discount.text.trim().isEmpty
           ? '0.000'
-          : discount.text.trim(),
+          : plainAmount(discount.text),
       'tax_code_id': taxCodeId,
       'account_id': accountId,
       'classification': classification,

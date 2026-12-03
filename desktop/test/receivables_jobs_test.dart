@@ -184,11 +184,7 @@ void main() {
 
     expect(find.byKey(const Key('jobs-costs-hidden')), findsOneWidget);
     expect(find.textContaining('BHD'), findsNothing);
-    await tester.tap(find.byKey(const Key('view-kanban')));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const Key('job-card-job-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('job-card-job-1')));
+    await tester.tap(find.byKey(const Key('row-job-1')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('job-workspace')), findsOneWidget);
     expect(find.byKey(const Key('job-costs-hidden')), findsOneWidget);
@@ -406,14 +402,7 @@ void main() {
           expect(find.text('51.000'), findsWidgets);
         }
 
-        await tester.tap(find.byKey(const Key('view-kanban')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('jobs-board')), findsOneWidget);
-        expect(find.text('In progress (1)'), findsOneWidget);
-
-        await tester.ensureVisible(find.byKey(const Key('job-card-job-1')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('job-card-job-1')));
+        await tester.tap(find.byKey(const Key('row-job-1')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('job-workspace')), findsOneWidget);
         expect(find.text('Profit'), findsWidgets);

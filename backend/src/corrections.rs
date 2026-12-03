@@ -595,12 +595,15 @@ pub fn pdf(document: &Correction) -> Vec<u8> {
         format!("State {}", document.state),
         format!(
             "Net {}  Tax {}  Total {}",
-            document.net_total, document.tax_total, document.total
+            crate::money::group_amount(&document.net_total),
+            crate::money::group_amount(&document.tax_total),
+            crate::money::group_amount(&document.total)
         ),
         format!("Journal {}", document.journal_id),
         format!(
             "Allocated {}  Unapplied {}",
-            document.allocated, document.unapplied
+            crate::money::group_amount(&document.allocated),
+            crate::money::group_amount(&document.unapplied)
         ),
     ];
     for line in &document.lines {
@@ -609,9 +612,9 @@ pub fn pdf(document: &Correction) -> Vec<u8> {
             line.line_number,
             line.description,
             line.quantity,
-            line.net_amount,
-            line.tax_amount,
-            line.line_total,
+            crate::money::group_amount(&line.net_amount),
+            crate::money::group_amount(&line.tax_amount),
+            crate::money::group_amount(&line.line_total),
             line.tax_code,
             line.tax_treatment
         ));
@@ -625,7 +628,7 @@ pub fn refund_pdf(document: &Refund) -> Vec<u8> {
         format!("Number {}", document.document_number),
         format!("Date {}", document.refund_date),
         format!("Party {}", document.party_name),
-        format!("Amount {}", document.amount),
+        format!("Amount {}", crate::money::group_amount(&document.amount)),
         format!("State {}", document.state),
         format!("Journal {}", document.journal_id),
         "This refund settles a credit balance. It does not change revenue or cost.".to_owned(),

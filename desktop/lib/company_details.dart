@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
+import 'money.dart';
 import 'ledger_api.dart';
 import 'sales_api.dart';
 import 'zoom_design.dart';
@@ -342,7 +344,7 @@ class _CompanyDetailsFormState extends State<_CompanyDetailsForm> {
     text: _text('authorized_signatory'),
   );
   late final TextEditingController _capital = TextEditingController(
-    text: _text('capital_bhd'),
+    text: groupAmount(_text('capital_bhd')),
   );
   late final TextEditingController _address = TextEditingController(
     text: _text('commercial_address'),
@@ -428,7 +430,12 @@ class _CompanyDetailsFormState extends State<_CompanyDetailsForm> {
     if (expiry.compareTo(issue) < 0) {
       return 'The expiry date is before the issue date.';
     }
-    final capital = _capital.text.trim();
+    final String capital;
+    try {
+      capital = plainAmount(_capital.text);
+    } on MoneyException catch (error) {
+      return error.message;
+    }
     if (capital.isNotEmpty &&
         !RegExp(r'^\d{1,15}(\.\d{1,3})?$').hasMatch(capital)) {
       return 'Enter capital in Bahraini dinars, with up to three decimal places.';
@@ -473,7 +480,7 @@ class _CompanyDetailsFormState extends State<_CompanyDetailsForm> {
       'representative_nationality': _representativeNationality.text.trim(),
       'company_nationality': _nationality.text.trim(),
       'authorized_signatory': _signatory.text.trim(),
-      'capital_bhd': _capital.text.trim(),
+      'capital_bhd': plainAmount(_capital.text),
       'commercial_address': _address.text.trim(),
       'po_box': _poBox.text.trim(),
       'phone': _phone.text.trim(),
@@ -603,6 +610,7 @@ class _CompanyDetailsFormState extends State<_CompanyDetailsForm> {
         ),
         TextField(
           controller: _capital,
+          inputFormatters: amountInputFormatters,
           enabled: !locked,
           decoration: const InputDecoration(
             labelText: 'Capital (BHD)',

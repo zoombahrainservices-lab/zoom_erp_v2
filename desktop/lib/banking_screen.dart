@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
+import 'money.dart';
 import 'attachments_panel.dart';
 import 'file_drop.dart';
 import 'banking_api.dart';
@@ -521,8 +523,17 @@ class _BankingScreenState extends State<BankingScreen> {
       errors['destination_bank_account_id'] =
           'Source and destination must be different accounts.';
     }
-    if (_amount.text.trim().isEmpty) {
-      errors['amount'] = 'Enter the transfer amount.';
+    try {
+      plainAmount(_amount.text);
+      if (_amount.text.trim().isEmpty) {
+        errors['amount'] = 'Enter the transfer amount.';
+      } else {
+        parseBhd(_amount.text);
+      }
+    } on MoneyException catch (error) {
+      errors['amount'] = error.message == amountGroupingMessage
+          ? error.message
+          : 'Enter the transfer amount.';
     }
     if (_date.text.trim().isEmpty) {
       errors['accounting_date'] = 'Choose the accounting date.';
@@ -549,7 +560,7 @@ class _BankingScreenState extends State<BankingScreen> {
       'destination_bank_account_id': destination!.bankId,
       'source_ledger_account_id': source.ledgerId,
       'destination_ledger_account_id': destination.ledgerId,
-      'amount': _amount.text.trim(),
+      'amount': plainAmount(_amount.text),
       'accounting_date': _date.text.trim(),
       'reference': _reference.text.trim(),
       'notes': _notes.text.trim(),
@@ -867,8 +878,8 @@ class _BankingScreenState extends State<BankingScreen> {
           'bank_account_id': _bankId,
           'period_start': _from.text,
           'period_end': _to.text,
-          'opening_balance': _opening.text.trim(),
-          'closing_balance': _closing.text.trim(),
+          'opening_balance': plainAmount(_opening.text),
+          'closing_balance': plainAmount(_closing.text),
         },
       );
       if (!mounted) {
@@ -905,7 +916,7 @@ class _BankingScreenState extends State<BankingScreen> {
             {
               'statement_line_id': _statementId,
               'journal_line_id': _journalLineId,
-              'amount': _matchAmount.text.trim(),
+              'amount': plainAmount(_matchAmount.text),
             },
           ],
         },
@@ -941,7 +952,7 @@ class _BankingScreenState extends State<BankingScreen> {
         {
           'idempotency_key': _command(action),
           'bank_account_id': bank,
-          'amount': _amount.text.trim(),
+          'amount': plainAmount(_amount.text),
           'accounting_date': _date.text.trim(),
           'notes': _notes.text.trim(),
         },
@@ -1039,7 +1050,7 @@ class _BankingScreenState extends State<BankingScreen> {
           'direction': _chequeDirection,
           'cheque_number': _chequeNumber.text.trim(),
           'bank_account_id': _bankId,
-          'amount': _amount.text.trim(),
+          'amount': plainAmount(_amount.text),
           'issue_date': _date.text.trim().isEmpty ? null : _date.text.trim(),
           'due_date': _to.text.trim().isEmpty ? null : _to.text.trim(),
           'notes': _notes.text.trim(),
@@ -1431,7 +1442,7 @@ class _BankingScreenState extends State<BankingScreen> {
         else if (_entry == 'bank_charge') ...[
           _bankPicker(),
           const SizedBox(height: ZoomSpace.field),
-          _text('amount', 'Bank charge amount', _amount),
+          _text('amount', 'Bank charge amount', _amount, money: true),
           AccountingDateField(controller: _date, label: 'Accounting date'),
           const SizedBox(height: ZoomSpace.field),
           _text('notes', 'Notes', _notes),
@@ -1536,7 +1547,7 @@ class _BankingScreenState extends State<BankingScreen> {
     }
     final signed = '${line['signed_amount']}';
     final outgoing = signed.startsWith('-');
-    _amount.text = outgoing ? signed.substring(1) : signed;
+    _amount.text = groupAmount(outgoing ? signed.substring(1) : signed);
     _date.text = '${line['booking_date']}';
     _MoneyAccount? current;
     for (final account in _money) {
@@ -1623,7 +1634,7 @@ class _BankingScreenState extends State<BankingScreen> {
           ),
         ),
         const SizedBox(height: ZoomSpace.field),
-        _text('amount', 'Amount', _amount),
+        _text('amount', 'Amount', _amount, money: true),
         _text('reference', 'Related transfer reference (optional)', _reference),
         _text('notes', 'Notes', _notes),
         ZoomButtonRow(
@@ -1898,12 +1909,14 @@ class _BankingScreenState extends State<BankingScreen> {
           child: TextField(
             controller: _opening,
             focusNode: _node('opening_balance'),
+            inputFormatters: amountInputFormatters,
             decoration: labeledDecoration('Opening statement balance'),
           ),
         ),
         const SizedBox(height: ZoomSpace.field),
         TextField(
           controller: _closing,
+          inputFormatters: amountInputFormatters,
           decoration: labeledDecoration('Closing statement balance'),
         ),
         const SizedBox(height: ZoomSpace.field),
@@ -2036,6 +2049,7 @@ class _BankingScreenState extends State<BankingScreen> {
           const SizedBox(height: ZoomSpace.field),
           TextField(
             controller: _matchAmount,
+            inputFormatters: amountInputFormatters,
             decoration: labeledDecoration('Amount to match'),
           ),
           const SizedBox(height: ZoomSpace.field),
@@ -2059,7 +2073,7 @@ class _BankingScreenState extends State<BankingScreen> {
               ),
             ],
           ),
-          _text('amount', 'Charge or interest amount', _amount),
+          _text('amount', 'Charge or interest amount', _amount, money: true),
           _text('reason', 'Reopen reason', _reason),
           ZoomDangerButton(
             label: 'Reopen finalized session',
@@ -2127,7 +2141,7 @@ class _BankingScreenState extends State<BankingScreen> {
           onChanged: (value) => setState(() => _chequeDirection = value),
         ),
         const SizedBox(height: ZoomSpace.field),
-        _text('amount', 'Amount', _amount),
+        _text('amount', 'Amount', _amount, money: true),
         AccountingDateField(controller: _date, label: 'Issue date'),
         const SizedBox(height: ZoomSpace.field),
         AccountingDateField(controller: _to, label: 'Due date'),
@@ -2213,7 +2227,12 @@ class _BankingScreenState extends State<BankingScreen> {
     );
   }
 
-  Widget _text(String field, String label, TextEditingController controller) {
+  Widget _text(
+    String field,
+    String label,
+    TextEditingController controller, {
+    bool money = false,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: ZoomSpace.field),
       child: LabeledField(
@@ -2222,6 +2241,7 @@ class _BankingScreenState extends State<BankingScreen> {
         child: TextField(
           controller: controller,
           focusNode: _node(field),
+          inputFormatters: money ? amountInputFormatters : null,
           decoration: labeledDecoration(label),
         ),
       ),

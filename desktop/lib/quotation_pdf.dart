@@ -3,6 +3,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'invoice_word.dart';
+import 'money.dart';
 
 class QuotationPrintLine {
   const QuotationPrintLine({
@@ -174,8 +175,8 @@ Future<Uint8List> buildQuotationPdf(
                     '${index + 1}',
                     quotation.lines[index].description,
                     _quantity(quotation.lines[index].quantity),
-                    quotation.lines[index].rate,
-                    quotation.lines[index].amount,
+                    groupAmount(quotation.lines[index].rate),
+                    groupAmount(quotation.lines[index].amount),
                   ])
                     pw.Padding(
                       padding: const pw.EdgeInsets.all(4),
@@ -203,7 +204,7 @@ Future<Uint8List> buildQuotationPdf(
               ),
               pw.Spacer(),
               pw.Text(
-                quotation.total,
+                groupAmount(quotation.total),
                 style: pw.TextStyle(
                   color: PdfColors.white,
                   fontSize: 12,

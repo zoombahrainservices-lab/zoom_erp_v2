@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../money.dart';
 import '../zoom_design.dart';
 import '../zoom_layout.dart';
 
@@ -172,6 +173,8 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
     for (final column in widget.columns)
       if (column.optional && column.hiddenByDefault) column.id,
   };
+  String? _localSort;
+  var _localAscending = false;
 
   @override
   void dispose() {
@@ -195,9 +198,64 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
       ? widget.rows
       : [for (final group in widget.groups!) ...group.rows];
 
+  bool _canSort(ZoomColumn<T> column) {
+    if (widget.onSort != null) {
+      return column.sortable;
+    }
+    final label = column.label.toLowerCase();
+    return column.sortable || label == 'date' || label.contains('date');
+  }
+
+  bool _sortedBy(ZoomColumn<T> column) => widget.onSort != null
+      ? widget.sortColumn == column.id
+      : _localSort == column.id;
+
+  bool get _sortedAscending =>
+      widget.onSort != null ? widget.ascending : _localAscending;
+
+  List<T> _ordered(List<T> rows) {
+    if (widget.onSort != null || _localSort == null) {
+      return rows;
+    }
+    ZoomColumn<T>? column;
+    for (final item in widget.columns) {
+      if (item.id == _localSort) {
+        column = item;
+      }
+    }
+    if (column == null) {
+      return rows;
+    }
+    final copy = List<T>.of(rows);
+    final chosen = column;
+    copy.sort(
+      (a, b) => compareDisplayedValues(
+        chosen.text(a),
+        chosen.text(b),
+        ascending: _localAscending,
+      ),
+    );
+    return copy;
+  }
+
+  void _tapSort(String id) {
+    if (widget.onSort != null) {
+      widget.onSort!(id);
+      return;
+    }
+    setState(() {
+      if (_localSort == id) {
+        _localAscending = !_localAscending;
+      } else {
+        _localSort = id;
+        _localAscending = false;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final rows = _allRows;
+    final rows = _ordered(_allRows);
     final children = <Widget>[];
     if (widget.loading) {
       children.add(const LinearProgressIndicator(minHeight: 2));
@@ -338,7 +396,7 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
               if (widget.groups != null)
                 for (final group in widget.groups!) ...[
                   _groupRow(group),
-                  for (final row in group.rows) _row(row),
+                  for (final row in _ordered(group.rows)) _row(row),
                 ]
               else
                 for (final row in rows) _row(row),
@@ -420,7 +478,9 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
             key: actions[index].key,
             value: index,
             enabled: actions[index].enabled,
-            height: actions[index].reason == null ? kMinInteractiveDimension : 96,
+            height: actions[index].reason == null
+                ? kMinInteractiveDimension
+                : 96,
             child: _actionLabel(actions[index]),
           ),
       ],
@@ -474,7 +534,7 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
   }
 
   Widget _headerCell(ZoomColumn<T> column) {
-    final sorted = widget.sortColumn == column.id;
+    final sorted = _sortedBy(column);
     final label = Row(
       mainAxisAlignment: column.numeric
           ? MainAxisAlignment.end
@@ -489,7 +549,7 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
         ),
         if (sorted)
           Icon(
-            widget.ascending ? Icons.arrow_upward : Icons.arrow_downward,
+            _sortedAscending ? Icons.arrow_upward : Icons.arrow_downward,
             size: 14,
             color: ZoomColors.ink,
           ),
@@ -499,12 +559,12 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
       padding: const EdgeInsets.symmetric(horizontal: 10),
       child: label,
     );
-    if (!column.sortable || widget.onSort == null) {
+    if (!_canSort(column)) {
       return padded;
     }
     return InkWell(
       key: Key('sort-${column.id}'),
-      onTap: () => widget.onSort!(column.id),
+      onTap: () => _tapSort(column.id),
       child: SizedBox(
         height: _rowHeight,
         child: Align(
@@ -578,6 +638,21 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
     );
   }
 
+  String _shown(ZoomColumn<T> column, String text) {
+    if (!column.numeric || _notMoney(column.id)) {
+      return text;
+    }
+    return groupAmount(text);
+  }
+
+  bool _notMoney(String id) {
+    return id == 'quantity' ||
+        id == 'minutes' ||
+        id == 'count' ||
+        id == 'days' ||
+        id == 'rate';
+  }
+
   Widget _cell(ZoomColumn<T> column, T row) {
     final custom = column.build?.call(row);
     return Padding(
@@ -589,7 +664,7 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
         child:
             custom ??
             Text(
-              column.text(row),
+              _shown(column, column.text(row)),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: column.numeric ? TextAlign.right : TextAlign.left,
@@ -619,7 +694,10 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
               child: Text(
                 index == 0
                     ? '${group.label} (${group.rows.length})'
-                    : group.totals[_visible[index].id] ?? '',
+                    : _shown(
+                        _visible[index],
+                        group.totals[_visible[index].id] ?? '',
+                      ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: ZoomType.tableHeader,
@@ -649,7 +727,10 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
                   ? Alignment.centerRight
                   : Alignment.centerLeft,
               child: Text(
-                totals[_visible[index].id] ?? (index == 0 ? label : ''),
+                _shown(
+                  _visible[index],
+                  totals[_visible[index].id] ?? (index == 0 ? label : ''),
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: ZoomType.tableHeader.copyWith(
@@ -682,7 +763,9 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
               children: [
                 if (_showBoxes)
                   Checkbox(
-                    value: key != null && (widget.selected?.contains(key) ?? false),
+                    value:
+                        key != null &&
+                        (widget.selected?.contains(key) ?? false),
                     onChanged: (value) {
                       final next = {...?widget.selected};
                       if (value == true) {
@@ -719,7 +802,10 @@ class _ZoomListViewState<T> extends State<ZoomListView<T>> {
                               : Alignment.centerLeft,
                           child:
                               column.build?.call(row) ??
-                              Text(column.text(row), style: ZoomType.tableCell),
+                              Text(
+                                _shown(column, column.text(row)),
+                                style: ZoomType.tableCell,
+                              ),
                         ),
                       ),
                     ],

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'commercial_pdf.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
@@ -466,7 +467,7 @@ class _CommercialScreenState extends State<CommercialScreen> {
           {
             'description': line.description.text.trim(),
             'quantity': line.quantity.text.trim(),
-            'unit_price': line.price.text.trim(),
+            'unit_price': plainAmount(line.price.text),
             'tax_code_id': line.taxCodeId ?? _defaultTax(),
             'revenue_account_id': _revenueId,
           },
@@ -675,7 +676,7 @@ class _CommercialScreenState extends State<CommercialScreen> {
           if (_customerId != null) 'organization_id': _customerId,
           'settles_invoice': false,
           'receipt_date': _date.text.trim(),
-          'amount': _amount.text.trim(),
+          'amount': plainAmount(_amount.text),
           'description': _description.text.trim(),
           'idempotency_key': _incomeKey,
         },
@@ -1196,6 +1197,7 @@ class _CommercialScreenState extends State<CommercialScreen> {
           ),
           TextField(
             controller: _amount,
+            inputFormatters: amountInputFormatters,
             decoration: const InputDecoration(labelText: 'Proposed proceeds'),
           ),
           TextField(
@@ -1217,6 +1219,7 @@ class _CommercialScreenState extends State<CommercialScreen> {
           }),
           TextField(
             controller: _amount,
+            inputFormatters: amountInputFormatters,
             decoration: const InputDecoration(labelText: 'Amount'),
           ),
           SwitchListTile(
@@ -1268,6 +1271,7 @@ class _CommercialScreenState extends State<CommercialScreen> {
           if (_priced)
             TextField(
               controller: line.price,
+              inputFormatters: amountInputFormatters,
               decoration: const InputDecoration(labelText: 'Price'),
             ),
         ],

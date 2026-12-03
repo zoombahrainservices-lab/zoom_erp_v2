@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
+import 'money.dart';
 import 'zoom_design.dart';
 
 /// Transaction currency. BHD is the accounting currency and needs no rate.
@@ -45,8 +47,8 @@ class CurrencyDraft {
     if (code.isEmpty) {
       code = 'BHD';
     }
-    rate.text = '${raw['accounting_rate'] ?? ''}';
-    vatRate.text = '${raw['vat_rate'] ?? ''}';
+    rate.text = groupAmount('${raw['accounting_rate'] ?? ''}');
+    vatRate.text = groupAmount('${raw['vat_rate'] ?? ''}');
     rateDate.text = '${raw['rate_date'] ?? ''}';
     source.text = '${raw['rate_source'] ?? ''}';
     note.text = '${raw['rate_note'] ?? ''}';
@@ -60,14 +62,14 @@ class CurrencyDraft {
     }
     return {
       'currency_code': code,
-      'accounting_rate': rate.text.trim(),
-      'vat_rate': vatRate.text.trim(),
+      'accounting_rate': plainAmount(rate.text),
+      'vat_rate': plainAmount(vatRate.text),
       'rate_date': rateDate.text.trim(),
       'rate_source': source.text.trim(),
       'rate_note': note.text.trim(),
       'supply_date': supplyDate.text.trim(),
       'tax_point_date': taxPoint.text.trim(),
-      if (includeSettlement) 'settlement_rate': settlementRate.text.trim(),
+      if (includeSettlement) 'settlement_rate': plainAmount(settlementRate.text),
       if (includeSettlement) 'settlement_rate_date': settlementDate.text.trim(),
       if (includeSettlement) 'settlement_rate_source': settlementSource.text.trim(),
       if (includeSettlement) 'settlement_rate_note': settlementNote.text.trim(),
@@ -163,12 +165,14 @@ class CurrencyFields extends StatelessWidget {
     return [
           TextField(
             controller: draft.rate,
+            inputFormatters: amountInputFormatters,
             enabled: enabled,
             decoration: InputDecoration(labelText: '1 ${draft.code} = … BHD'),
             onChanged: (_) => onChanged(),
           ),
           TextField(
             controller: draft.vatRate,
+            inputFormatters: amountInputFormatters,
             enabled: enabled,
             decoration: const InputDecoration(
               labelText: 'VAT rate in BHD per 1 unit (blank uses the accounting rate)',
@@ -205,6 +209,7 @@ class CurrencyFields extends StatelessWidget {
           if (includeSettlement) ...[
             TextField(
               controller: draft.settlementRate,
+              inputFormatters: amountInputFormatters,
               enabled: enabled,
               decoration: const InputDecoration(
                 labelText: 'Settlement rate in BHD per 1 unit',

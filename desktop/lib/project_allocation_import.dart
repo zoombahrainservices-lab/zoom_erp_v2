@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
+import 'money.dart';
 import 'file_drop.dart';
 import 'jobs_api.dart';
 import 'ledger_api.dart';
@@ -252,8 +254,17 @@ class _ProjectAllocationImportState extends State<ProjectAllocationImport> {
     }
     final number = _typedNumber.text.trim();
     final date = _typedDate.text.trim();
-    final amount = _typedAmount.text.trim();
-    final share = _typedShare.text.trim();
+    final String amount;
+    final String share;
+    try {
+      amount = plainAmount(_typedAmount.text);
+      share = _typedShare.text.trim().isEmpty
+          ? ''
+          : plainAmount(_typedShare.text);
+    } on MoneyException catch (error) {
+      setState(() => _error = error.message);
+      return;
+    }
     if (number.isEmpty || date.isEmpty || amount.isEmpty) {
       setState(
         () => _error = 'Enter the old number, the date, and the amount.',
@@ -307,6 +318,14 @@ class _ProjectAllocationImportState extends State<ProjectAllocationImport> {
           _error = error.message;
         });
       }
+    } on MoneyException catch (error) {
+      _typedKinds.remove(id);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = error.message;
+        });
+      }
     }
   }
 
@@ -333,6 +352,13 @@ class _ProjectAllocationImportState extends State<ProjectAllocationImport> {
         replace: false,
       );
     } on LedgerException catch (error) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = error.message;
+        });
+      }
+    } on MoneyException catch (error) {
       if (mounted) {
         setState(() {
           _busy = false;
@@ -964,6 +990,7 @@ class _ProjectAllocationImportState extends State<ProjectAllocationImport> {
           TextField(
             key: const Key('allocation-typed-amount'),
             controller: _typedAmount,
+            inputFormatters: amountInputFormatters,
             enabled: enabled,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(labelText: 'Document total'),
@@ -971,6 +998,7 @@ class _ProjectAllocationImportState extends State<ProjectAllocationImport> {
           TextField(
             key: const Key('allocation-typed-share'),
             controller: _typedShare,
+            inputFormatters: amountInputFormatters,
             enabled: enabled,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
@@ -1253,6 +1281,7 @@ class _ProjectAllocationImportState extends State<ProjectAllocationImport> {
             TextField(
               key: Key('allocation-amount-$id'),
               controller: row.amount,
+              inputFormatters: amountInputFormatters,
               keyboardType: TextInputType.text,
               decoration: const InputDecoration(labelText: 'Amount'),
               onSubmitted: (_) => _repreview(),
@@ -1348,7 +1377,7 @@ class _AllocationRow {
       'source_number': number.text,
       'source_date': date.text,
       'source_currency': '${source['currency'] ?? ''}',
-      'source_amount': amount.text,
+      'source_amount': plainAmount(amount.text),
       'source_payee': payee.text,
       'source_customer': customer.text,
       'amount_role': amountRoleChoice ?? source['amount_role'],

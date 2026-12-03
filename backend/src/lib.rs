@@ -54,6 +54,7 @@ mod recurring_bills;
 mod recurring_projects;
 mod removal;
 mod removal_http;
+mod rental_results;
 mod reports;
 mod routes;
 mod sales;

@@ -6,6 +6,8 @@ import 'date_fields.dart';
 import 'document_files.dart';
 import 'document_images.dart';
 import 'ledger_api.dart';
+import 'list_report_pdf.dart';
+import 'money.dart';
 import 'party_form.dart';
 import 'party_search_field.dart';
 import 'ledger_page.dart';
@@ -532,12 +534,28 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
           style: statementActionStyle(),
           child: const Text('Refresh'),
         ),
-        if (_view == 'activity')
+        if (_view == 'activity') ...[
           OutlinedButton(
             key: const Key('sales-activity-download-csv'),
             onPressed: _loading ? null : _downloadActivity,
             child: const Text('Download CSV'),
           ),
+          OutlinedButton(
+            key: const Key('sales-activity-download-excel'),
+            onPressed: _loading ? null : () => _downloadActivityTable(reportPdf: false),
+            child: const Text('Download Excel'),
+          ),
+          OutlinedButton(
+            key: const Key('sales-activity-download-report'),
+            onPressed: _loading ? null : () => _downloadActivityTable(reportPdf: true),
+            child: const Text('Download report'),
+          ),
+          OutlinedButton(
+            key: const Key('sales-activity-download-pdf'),
+            onPressed: _loading ? null : _downloadActivityPdfs,
+            child: const Text('Download invoice PDFs'),
+          ),
+        ],
         if (_view == 'statement') ...[
           FilledButton(
             key: const Key('sales-statement-print'),
@@ -1069,6 +1087,225 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
       'companies/${widget.companyId}/reports/receivables-activity.csv?$text',
     );
     await _saveBytes('receivables-activity.csv', bytes);
+  }
+
+  Map<String, String> _activityQuery({String? cursor, String limit = '100'}) {
+    return {
+      'view': _activityView,
+      'as_of': _asOf.text.trim(),
+      if (_activityView == 'recent') 'from': _from.text.trim(),
+      if (_activityView == 'recent') 'to': _to.text.trim(),
+      'organization_id': ?_customerId,
+      if (_documentType.isNotEmpty) 'document_type': _documentType,
+      if (_documentStatus.isNotEmpty) 'document_status': _documentStatus,
+      if (_settlement.isNotEmpty) 'settlement': _settlement,
+      if (_overdueOnly) 'overdue': 'true',
+      if (_search.text.trim().isNotEmpty) 'q': _search.text.trim(),
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      'limit': limit,
+    };
+  }
+
+  String _activityExportDetail() {
+    if (_activityView == 'outstanding') {
+      return 'Outstanding as of ${_asOf.text.trim()}';
+    }
+    final from = _from.text.trim();
+    final to = _to.text.trim();
+    return 'From ${from.isEmpty ? '…' : from} to ${to.isEmpty ? '…' : to}';
+  }
+
+  BigInt _moneyOf(Object? value) {
+    try {
+      return parseBhd('${value ?? '0'}');
+    } on MoneyException {
+      return BigInt.zero;
+    }
+  }
+
+  List<String> _activityExportRow(Map<String, dynamic> row) {
+    return [
+      '${row['document_date'] ?? ''}',
+      _number(row),
+      '${row['customer_name'] ?? ''}',
+      _typeLabel('${row['document_type']}'),
+      '${row['total'] ?? ''}',
+      _movement(row),
+      _balance(row),
+      _status(row),
+      settlementLabel('${row['settlement']}'),
+    ];
+  }
+
+  List<List<String>> _activityReportRows(List<Map<String, dynamic>> rows) {
+    var total = BigInt.zero;
+    var outstanding = BigInt.zero;
+    final table = <List<String>>[];
+    for (final row in rows) {
+      total += _moneyOf(row['total']);
+      outstanding += _moneyOf(row['outstanding']);
+      table.add(_activityExportRow(row));
+    }
+    table.add([
+      '',
+      '',
+      '',
+      'Total of ${rows.length}',
+      formatBhd(total),
+      '',
+      formatBhd(outstanding),
+      '',
+      '',
+    ]);
+    return table;
+  }
+
+  Future<List<Map<String, dynamic>>> _everyActivityRow() async {
+    final rows = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    String? cursor;
+    while (rows.length < 10000) {
+      final page = await widget.sales.activity(
+        widget.token,
+        widget.companyId,
+        _activityQuery(cursor: cursor),
+      );
+      final batch = _rows(page['rows']);
+      if (batch.isEmpty) {
+        break;
+      }
+      rows.addAll(batch);
+      final next = page['next_cursor'];
+      if (next is! String || next.isEmpty || !seen.add(next)) {
+        break;
+      }
+      cursor = next;
+    }
+    return rows;
+  }
+
+  Future<void> _downloadActivityTable({required bool reportPdf}) async {
+    if (_loading) {
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+      _notice = reportPdf
+          ? 'Preparing the activity report...'
+          : 'Preparing the activity spreadsheet...';
+    });
+    try {
+      final rows = sortRowsNewestFirst(
+        await _everyActivityRow(),
+        'document_date',
+      );
+      if (!mounted) {
+        return;
+      }
+      if (rows.isEmpty) {
+        setState(() {
+          _loading = false;
+          _error = 'There is no activity to download.';
+        });
+        return;
+      }
+      const headers = [
+        'Date',
+        'Number',
+        'Customer',
+        'Type',
+        'Total',
+        'Receipts / credits',
+        'Balance',
+        'Status',
+        'Settlement',
+      ];
+      final table = _activityReportRows(rows);
+      if (reportPdf) {
+        await _saveBytes(
+          'sales-activity-report.pdf',
+          await buildListReportPdf(
+            title: 'Sales activity',
+            companyName: widget.companyName,
+            details: [_activityExportDetail(), 'Total of ${rows.length}'],
+            headers: headers,
+            rows: table,
+            amountFrom: 4,
+          ),
+        );
+      } else {
+        await _saveBytes(
+          'sales-activity.xlsx',
+          buildReportXlsx(
+            sheetName: 'Activity',
+            title: 'Sales activity',
+            details: [_activityExportDetail()],
+            headers: headers,
+            amountFrom: 4,
+            boldRows: {table.length - 1},
+            rows: table,
+          ),
+        );
+      }
+    } on LedgerException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'The activity download could not be saved.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  /// Invoices in the same invoice-date range as this activity list.
+  Future<void> _downloadActivityPdfs() async {
+    final from = _from.text.trim();
+    final to = _to.text.trim();
+    if (_activityView == 'recent' &&
+        (dateFromApi(from) == null || dateFromApi(to) == null)) {
+      setState(() => _error = 'Enter the invoice dates before downloading.');
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+      _notice = 'Preparing invoice PDFs...';
+    });
+    try {
+      final state = switch (_documentStatus) {
+        'draft' || 'issued' || 'cancelled' => _documentStatus,
+        _ => '',
+      };
+      final parameters = <String, String>{
+        'limit': '10000',
+        if (_activityView == 'recent') 'from': from,
+        if (_activityView == 'recent') 'to': to,
+        if (_customerId != null) 'organization_id': _customerId!,
+        if (state.isNotEmpty) 'state': state,
+        if (_search.text.trim().isNotEmpty) 'search': _search.text.trim(),
+      };
+      final query = Uri(queryParameters: parameters).query;
+      final bytes = await widget.sales.download(
+        widget.token,
+        'companies/${widget.companyId}/invoices.pdfs.zip?$query',
+        timeout: const Duration(seconds: 120),
+      );
+      await _saveBytes('sales-invoices.zip', bytes);
+    } on LedgerException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
   }
 
   String _partyIdFor(String? id) {

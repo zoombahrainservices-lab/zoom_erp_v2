@@ -53,6 +53,9 @@ pub struct AgreementInput {
     pub rate_source: Option<String>,
     #[serde(default)]
     pub rate_note: Option<String>,
+    /// The property or head lease. Office Rent and Warehouse Rent stay categories.
+    #[serde(default)]
+    pub property_activity_id: Option<Uuid>,
 }
 
 fn bhd_code() -> String {
@@ -88,6 +91,7 @@ pub struct PreparedAgreement {
     pub rate_date: Option<String>,
     pub rate_source: String,
     pub rate_note: String,
+    pub property_activity_id: Option<Uuid>,
 }
 
 struct Agreement {
@@ -116,6 +120,7 @@ struct Agreement {
     rate_date: Option<String>,
     rate_source: String,
     rate_note: String,
+    property_activity_id: Option<Uuid>,
 }
 
 pub fn normalize_kind(kind: Option<&str>) -> Result<&'static str, ApiError> {
@@ -132,7 +137,7 @@ pub fn normalize_kind(kind: Option<&str>) -> Result<&'static str, ApiError> {
 
 pub fn agreement_fingerprint(agreement: &PreparedAgreement) -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         agreement.unit_label,
         agreement.rent_amount,
         agreement.currency_code,
@@ -144,6 +149,10 @@ pub fn agreement_fingerprint(agreement: &PreparedAgreement) -> String {
         agreement.due_days,
         agreement.contract_end.as_deref().unwrap_or(""),
         agreement.accounting_rate.as_deref().unwrap_or(""),
+        agreement
+            .property_activity_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
     )
 }
 
@@ -513,6 +522,25 @@ pub async fn prepare(
             "Choose an active income account for the rent invoice.",
         ));
     }
+    if let Some(property_id) = input.property_activity_id {
+        let property_ok = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM business_activities
+                WHERE id = $1 AND company_id = $2 AND rental_category_id IS NOT NULL
+                  AND archived_at IS NULL
+             )",
+        )
+        .bind(property_id)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await?;
+        if !property_ok {
+            return Err(ApiError::validation(
+                "rental_property",
+                "Choose a rental group under Office Rental or Warehouse Rental.",
+            ));
+        }
+    }
     Ok(PreparedAgreement {
         unit_label,
         rent_amount,
@@ -530,6 +558,7 @@ pub async fn prepare(
         rate_date,
         rate_source,
         rate_note,
+        property_activity_id: input.property_activity_id,
     })
 }
 
@@ -589,10 +618,11 @@ pub async fn save_agreement(
         "INSERT INTO recurring_agreements (
             company_id, job_id, unit_label, rent_amount, currency_code, tax_code_id,
             revenue_account_id, frequency, anchor_day, agreement_start, first_billing_date,
-            due_days, contract_end, accounting_rate, vat_rate, rate_date, rate_source, rate_note
+            due_days, contract_end, accounting_rate, vat_rate, rate_date, rate_source, rate_note,
+            property_activity_id
          ) VALUES (
             $1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, $10::date, $11::date, $12, $13::date,
-            $14, $15, $16::date, $17, $18
+            $14, $15, $16::date, $17, $18, $19
          )",
     )
     .bind(company_id)
@@ -613,6 +643,7 @@ pub async fn save_agreement(
     .bind(agreement.rate_date.as_deref())
     .bind(&agreement.rate_source)
     .bind(&agreement.rate_note)
+    .bind(agreement.property_activity_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -755,6 +786,7 @@ async fn history_body(pool: &PgPool, agreement: &Agreement) -> Result<Value, Api
         "anchor_day": agreement.anchor_day,
         "next_billing_date": next.map(|date| date.iso()),
         "next_payment_due_date": next.map(|date| date.add_days(agreement.due_days).iso()),
+        "property_activity_id": agreement.property_activity_id,
         "history": history,
     }))
 }
@@ -845,6 +877,18 @@ fn money_text(value: &str, minor: u8) -> String {
         scaled.rescale(u32::from(minor));
         scaled.to_string()
     }
+}
+
+/// First and last day of the months this billing date covers.
+fn covered_period(billing: CivilDate, frequency: &str) -> (String, String) {
+    let start = CivilDate {
+        year: billing.year,
+        month: billing.month,
+        day: 1,
+    };
+    let last = start.add_months(months_per_step(frequency) - 1);
+    let end = last.add_months(1).add_days(-1);
+    (start.iso(), end.iso())
 }
 
 fn period_label(date: CivilDate, frequency: &str) -> String {
@@ -1010,6 +1054,21 @@ async fn create_period(
     };
     let invoice_id = sales::insert_draft(&mut tx, agreement.company_id, actor, &input).await?;
     link_draft(&mut tx, agreement, actor, invoice_id).await?;
+    if let Some(property_id) = agreement.property_activity_id {
+        let (period_start, period_end) = covered_period(billing, &agreement.frequency);
+        sqlx::query(
+            "UPDATE sales_invoices
+             SET activity_id = $3, rental_period = $4::date, rental_period_end = $5::date
+             WHERE id = $1 AND company_id = $2 AND state = 'draft'",
+        )
+        .bind(invoice_id)
+        .bind(agreement.company_id)
+        .bind(property_id)
+        .bind(period_start)
+        .bind(period_end)
+        .execute(&mut *tx)
+        .await?;
+    }
     let inserted = sqlx::query(
         "INSERT INTO recurring_billing_periods (
             company_id, job_id, period_date, due_date, invoice_id
@@ -1282,7 +1341,7 @@ async fn load_agreements(pool: &PgPool) -> Result<Vec<Agreement>, ApiError> {
                 a.revenue_account_id, a.frequency, a.anchor_day::int, a.agreement_start::text,
                 a.first_billing_date::text,
                 a.due_days, a.contract_end::text, a.status, a.ended_on::text, a.accounting_rate,
-                a.vat_rate, a.rate_date::text, a.rate_source, a.rate_note
+                a.vat_rate, a.rate_date::text, a.rate_source, a.rate_note, a.property_activity_id
          FROM recurring_agreements a
          JOIN jobs j ON j.company_id = a.company_id AND j.id = a.job_id
          ORDER BY a.company_id, j.code",
@@ -1319,6 +1378,7 @@ struct AgreementRow {
     rate_date: Option<String>,
     rate_source: String,
     rate_note: String,
+    property_activity_id: Option<Uuid>,
 }
 
 impl From<AgreementRow> for Agreement {
@@ -1349,6 +1409,7 @@ impl From<AgreementRow> for Agreement {
             rate_date: row.rate_date,
             rate_source: row.rate_source,
             rate_note: row.rate_note,
+            property_activity_id: row.property_activity_id,
         }
     }
 }

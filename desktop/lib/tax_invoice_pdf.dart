@@ -3,6 +3,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'invoice_word.dart';
+import 'money.dart';
 import 'pdf_images.dart';
 import 'tax_invoice_docx.dart';
 
@@ -314,9 +315,9 @@ Future<pw.Document> _taxInvoiceDocument(
                                   invoice.lines[index].quantity,
                                   invoice.lines[index].unit,
                                 ),
-                                invoice.lines[index].price,
+                                groupAmount(invoice.lines[index].price),
                                 invoice.lines[index].vat,
-                                invoice.lines[index].amount,
+                                groupAmount(invoice.lines[index].amount),
                               ][column],
                               textAlign: column >= 2
                                   ? pw.TextAlign.right
@@ -485,7 +486,7 @@ pw.TableRow _totalRow(String label, String value, PdfColor navy, bool filled) {
         padding: const pw.EdgeInsets.all(4),
         child: pw.Align(
           alignment: pw.Alignment.centerRight,
-          child: pw.Text(value, style: style),
+          child: pw.Text(groupAmount(value), style: style),
         ),
       ),
     ],

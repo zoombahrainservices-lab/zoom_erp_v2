@@ -584,7 +584,7 @@ class _ProjectSourceDialogState extends State<ProjectSourceDialog> {
     final open = reportAmount(row['open']);
     return switch (figure) {
       ProjectFigure.received || ProjectFigure.paid =>
-        'BHD ${formatBhd(total - open)} of ${reportBhd(row['total'])}',
+        'BHD ${displayBhd(total - open)} of ${reportBhd(row['total'])}',
       _ => '${reportBhd(row['open'])} open of ${reportBhd(row['total'])}',
     };
   }

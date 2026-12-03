@@ -3078,17 +3078,13 @@ async fn invoice_project_summary_matches_the_job_and_the_ledger() {
     .await;
     assert_eq!(list["costs_visible"], false);
     assert!(
-        list["jobs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| {
-                row["revenue"].is_null()
-                    && row["cost"].is_null()
-                    && row["margin"].is_null()
-                    && row["budget_cost"].is_null()
-                    && row["budget_revenue"].is_null()
-            }),
+        list["jobs"].as_array().unwrap().iter().all(|row| {
+            row["revenue"].is_null()
+                && row["cost"].is_null()
+                && row["margin"].is_null()
+                && row["budget_cost"].is_null()
+                && row["budget_revenue"].is_null()
+        }),
         "{list}"
     );
     for path in ["lines", "documents"] {
@@ -6761,8 +6757,14 @@ async fn posted_cost_stays_separate_from_budget_and_a_repeat_shipment_starts_emp
     let company = company_id(&migrator, "Test Jobs Shipments").await;
     let books = setup_books(&app, &admin, &migrator, company).await;
     let features = ok(&app, "GET", "/companies", &admin, None).await;
-    assert_eq!(features["companies"][0]["features"]["logistics_shipment"], true);
-    assert_eq!(features["companies"][0]["features"]["recurring_project"], true);
+    assert_eq!(
+        features["companies"][0]["features"]["logistics_shipment"],
+        true
+    );
+    assert_eq!(
+        features["companies"][0]["features"]["recurring_project"],
+        true
+    );
 
     let budget_only = ok(
         &app,
@@ -6965,7 +6967,12 @@ async fn posted_cost_stays_separate_from_budget_and_a_repeat_shipment_starts_emp
         Some(&invoice_body(&first_id, "ship-a-2")),
     )
     .await;
-    assert_eq!(second_invoice.0, StatusCode::CONFLICT, "{}", second_invoice.1);
+    assert_eq!(
+        second_invoice.0,
+        StatusCode::CONFLICT,
+        "{}",
+        second_invoice.1
+    );
     assert!(
         second_invoice.1.contains("one customer invoice"),
         "{}",
@@ -7061,7 +7068,10 @@ async fn posted_cost_stays_separate_from_budget_and_a_repeat_shipment_starts_emp
     .fetch_one(&migrator)
     .await
     .unwrap();
-    assert_eq!(copy_invoices, 1, "the repeated shipment has its own invoice");
+    assert_eq!(
+        copy_invoices, 1,
+        "the repeated shipment has its own invoice"
+    );
     assert_eq!(copy_bills, 0, "courier bills were not copied");
 
     let ordinary = ok(

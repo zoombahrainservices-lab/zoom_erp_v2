@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'connection_screen.dart';
+import 'money.dart';
 import 'document_files.dart';
 import 'document_marks_panel.dart';
 import 'local_files.dart';
@@ -367,7 +369,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
         _busy = false;
         _uncertain = false;
         _posted = posted;
-        _refundAmount.text = '${posted['unapplied'] ?? ''}';
+        _refundAmount.text = groupAmount('${posted['unapplied'] ?? ''}');
         _notice = '${posted['document_number']} posted.';
       });
       await _savePhysical(posted);
@@ -501,7 +503,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
             {
               'correction_id': posted['id'],
               'advance_id': null,
-              'amount': _refundAmount.text.trim(),
+              'amount': plainAmount(_refundAmount.text),
             },
           ],
         },
@@ -825,6 +827,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
             _gap(
               TextField(
                 controller: _refundAmount,
+                inputFormatters: amountInputFormatters,
                 decoration: _field('Refund amount'),
               ),
             ),

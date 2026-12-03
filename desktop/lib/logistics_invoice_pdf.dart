@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'invoice_word.dart';
+import 'money.dart';
 import 'pdf_images.dart';
 import 'tax_invoice_docx.dart';
 import 'verticals.dart';
@@ -598,7 +599,11 @@ pw.Widget _totalLine(String label, String amount, {bool emphasis = false}) {
 
 String _money(String amount) {
   final value = amount.trim().isEmpty ? '0.000' : amount.trim();
-  return value.toUpperCase().endsWith('BHD') ? value : '$value BHD';
+  final hasCurrency = value.toUpperCase().endsWith('BHD');
+  final number = hasCurrency
+      ? value.substring(0, value.length - 3).trim()
+      : value;
+  return '${groupAmount(number)} BHD';
 }
 
 pw.Widget _bank(TaxInvoicePrint invoice) {

@@ -649,7 +649,7 @@ void main() {
       server.reports.single.url.queryParameters.containsKey('export'),
       isFalse,
     );
-    expect(find.text('2000.000'), findsOneWidget);
+    expect(find.text('2,000.000'), findsOneWidget);
     await _tap(tester, 'project-internal-section-expenses');
     expect(find.text('Showing 25 of 30'), findsOneWidget);
     await _tap(tester, 'project-internal-more-expenses');
@@ -791,7 +791,7 @@ void main() {
     await _tap(tester, 'projects-summary-view');
     expect(server.reports, hasLength(1));
     expect(server.reports.single.url.queryParameters['export'], isNull);
-    expect(find.text('3000.000'), findsWidgets);
+    expect(find.text('3,000.000'), findsWidgets);
     expect(find.text('Total'), findsOneWidget);
     await _download(tester, 'projects-summary-excel', saved);
     expect(server.reports.last.url.queryParameters['export'], 'true');

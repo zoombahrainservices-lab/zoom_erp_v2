@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'field_error.dart';
+import 'money.dart';
 import 'file_drop.dart';
 import 'import_api.dart';
 import 'jobs_api.dart';
@@ -1562,14 +1564,22 @@ class _ImportScreenState extends State<ImportScreen> {
     if (sessionId == null || documentId == null) {
       return;
     }
-    final fields = {
-      'document_key': _leftOutField(document, 'document_key').text.trim(),
-      'document_date': _leftOutField(document, 'document_date').text.trim(),
-      'expense_category':
-          _leftOutField(document, 'expense_category').text.trim(),
-      'file_total': _leftOutField(document, 'file_total').text.trim(),
-      'party_name': _leftOutField(document, 'party_name').text.trim(),
-    };
+    final Map<String, String> fields;
+    try {
+      fields = {
+        'document_key': _leftOutField(document, 'document_key').text.trim(),
+        'document_date': _leftOutField(document, 'document_date').text.trim(),
+        'expense_category':
+            _leftOutField(document, 'expense_category').text.trim(),
+        'file_total': plainAmount(
+          _leftOutField(document, 'file_total').text,
+        ),
+        'party_name': _leftOutField(document, 'party_name').text.trim(),
+      };
+    } on MoneyException catch (error) {
+      setState(() => _error = error.message);
+      return;
+    }
     final changed = fields.entries.any(
       (entry) => entry.value != _documentField(document, entry.key).trim(),
     );
@@ -1613,7 +1623,13 @@ class _ImportScreenState extends State<ImportScreen> {
     final ready = <Map<String, dynamic>>[];
     final stillOut = <String>[];
     for (final document in _leftOutDocuments()) {
-      final fields = _leftOutValues(document);
+      final Map<String, String> fields;
+      try {
+        fields = _leftOutValues(document);
+      } on MoneyException catch (error) {
+        stillOut.add(error.message);
+        continue;
+      }
       final amount = double.tryParse(fields['file_total']!.replaceAll(',', ''));
       final label = fields['document_key']!.isEmpty
           ? '${document['source_key']}'
@@ -1677,7 +1693,9 @@ class _ImportScreenState extends State<ImportScreen> {
       'document_date': _leftOutField(document, 'document_date').text.trim(),
       'expense_category':
           _leftOutField(document, 'expense_category').text.trim(),
-      'file_total': _leftOutField(document, 'file_total').text.trim(),
+      'file_total': plainAmount(
+        _leftOutField(document, 'file_total').text,
+      ),
       'party_name': _leftOutField(document, 'party_name').text.trim(),
     };
   }
@@ -1755,6 +1773,7 @@ class _ImportScreenState extends State<ImportScreen> {
             ),
             TextField(
               controller: _leftOutField(document, 'file_total'),
+              inputFormatters: amountInputFormatters,
               decoration: const InputDecoration(labelText: 'Amount'),
             ),
             Align(

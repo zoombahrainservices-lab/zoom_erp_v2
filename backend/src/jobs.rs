@@ -828,10 +828,7 @@ fn route_text(value: Option<&str>, field: &'static str) -> Result<Option<String>
         return Ok(None);
     };
     if text.chars().count() > 120 {
-        return Err(ApiError::validation(
-            field,
-            "Use 120 characters or fewer.",
-        ));
+        return Err(ApiError::validation(field, "Use 120 characters or fewer."));
     }
     Ok(Some(text.to_owned()))
 }
@@ -2016,13 +2013,8 @@ async fn repeat_shipment(
             return Ok(Json(json!({"job": saved})));
         }
     }
-    let code = allocate_project_code(
-        &mut tx,
-        company_id,
-        source.vertical_id,
-        group_numbering,
-    )
-    .await?;
+    let code =
+        allocate_project_code(&mut tx, company_id, source.vertical_id, group_numbering).await?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO jobs (
             company_id, vertical_id, code, name, organization_id, stage, notes, created_by,

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'money.dart';
@@ -170,7 +171,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
     final cash = bhdAtRate(_foreign.text, _rate.text);
     if (cash != null && (_amount.text.trim().isEmpty || _amountFollowsRate)) {
       _writingAmount = true;
-      _amount.text = cash;
+      _amount.text = groupAmount(cash);
       _writingAmount = false;
       _amountFollowsRate = true;
     }
@@ -198,7 +199,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
         return;
       }
       _writingAmount = true;
-      _amount.text = full;
+      _amount.text = groupAmount(full);
       _writingAmount = false;
       _amountFollowsRate = false;
     } else {
@@ -209,7 +210,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
       final cash = bhdAtRate(_foreign.text, _rate.text);
       if (cash != null) {
         _writingAmount = true;
-        _amount.text = cash;
+        _amount.text = groupAmount(cash);
         _writingAmount = false;
         _amountFollowsRate = true;
       }
@@ -250,7 +251,15 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
     }
     if (foreign) {
       final openForeign = invoice.foreignOutstanding ?? '';
-      settledForeign = _foreign.text.trim();
+      try {
+        settledForeign = plainAmount(_foreign.text);
+        if (_rate.text.trim().isNotEmpty) {
+          plainAmount(_rate.text);
+        }
+      } on MoneyException catch (error) {
+        setState(() => _error = error.message);
+        return;
+      }
       final settledUnits = _scaled(settledForeign);
       final remaining = subtractAmounts(openForeign, settledForeign);
       if (settledUnits == null ||
@@ -315,7 +324,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
           'reference': _reference.text.trim(),
           'description': 'Payment method: $_method',
           'organization_id': invoice.organizationId,
-          if (foreign) 'settlement_rate': _rate.text.trim(),
+          if (foreign) 'settlement_rate': plainAmount(_rate.text),
           if (foreign) 'settlement_rate_date': _rateDate.text.trim(),
           if (foreign) 'settlement_rate_source': _rateSource.text.trim(),
           if (foreign) 'settlement_rate_note': _rateNote.text.trim(),
@@ -415,6 +424,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
             TextField(
               key: const Key('invoice-payment-foreign'),
               controller: _foreign,
+              inputFormatters: amountInputFormatters,
               enabled: !_busy,
               decoration: InputDecoration(
                 labelText: '${invoice.currency} settled',
@@ -423,6 +433,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
             const SizedBox(height: 12),
             TextField(
               controller: _rate,
+              inputFormatters: amountInputFormatters,
               enabled: !_busy,
               decoration: InputDecoration(
                 labelText: '1 ${invoice.currency} = … BHD',
@@ -451,6 +462,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
           TextField(
             key: const Key('invoice-payment-amount'),
             controller: _amount,
+            inputFormatters: amountInputFormatters,
             enabled: !_busy,
             decoration: InputDecoration(
               labelText: foreign ? 'BHD received' : 'Amount Received',
@@ -598,7 +610,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
       }
       try {
         final left = parseBhd(invoice.outstanding) - parseBhd(paid);
-        return 'Balance remaining ${formatBhd(left)} BHD';
+        return 'Balance remaining ${displayBhd(left)} BHD';
       } on MoneyException {
         return 'Balance remaining $open BHD';
       }
@@ -640,7 +652,7 @@ class _RecordInvoicePaymentFormState extends State<RecordInvoicePaymentForm> {
 
   String? _shownBhd(String value) {
     try {
-      return formatBhd(parseBhd(value));
+      return displayBhd(parseBhd(value));
     } on MoneyException {
       return null;
     }
@@ -744,7 +756,12 @@ String? subtractAmounts(String left, String right) {
 }
 
 (BigInt, int)? _scaled(String text) {
-  final trimmed = text.trim();
+  final String trimmed;
+  try {
+    trimmed = ungroupAmount(text.trim());
+  } on MoneyException {
+    return null;
+  }
   if (trimmed.isEmpty || trimmed.startsWith('-')) {
     return null;
   }

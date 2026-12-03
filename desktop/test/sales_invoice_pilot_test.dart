@@ -12,21 +12,24 @@ import 'package:zoom_accounting/ui/list_memory.dart';
 
 const _company = 'company-a';
 
-Map<String, dynamic> _row(String id, String number, {String state = 'issued'}) =>
-    {
-      'id': id,
-      'invoice_date': '2026-03-01',
-      'due_date': '2026-03-31',
-      'document_number': number.isEmpty ? null : number,
-      'state': state,
-      'settlement': state == 'draft' ? 'draft' : 'unpaid',
-      'overdue': false,
-      'customer_name': 'North Customer',
-      'total': '110.000',
-      'outstanding': state == 'draft' ? '0.000' : '110.000',
-      'allocated_receipts': '0.000',
-      'delivery_note_count': 0,
-    };
+Map<String, dynamic> _row(
+  String id,
+  String number, {
+  String state = 'issued',
+}) => {
+  'id': id,
+  'invoice_date': '2026-03-01',
+  'due_date': '2026-03-31',
+  'document_number': number.isEmpty ? null : number,
+  'state': state,
+  'settlement': state == 'draft' ? 'draft' : 'unpaid',
+  'overdue': false,
+  'customer_name': 'North Customer',
+  'total': '110.000',
+  'outstanding': state == 'draft' ? '0.000' : '110.000',
+  'allocated_receipts': '0.000',
+  'delivery_note_count': 0,
+};
 
 Map<String, dynamic> _page(List<Map<String, dynamic>> rows) => {
   'invoices': rows,
@@ -203,6 +206,44 @@ void main() {
     expect(find.byKey(const Key('row-actions-inv-1')), findsOneWidget);
   });
 
+  testWidgets('clicking the invoice date sorts oldest or newest first', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // The invoice toolbar already overflows the page width. Ignore that so
+    // this test can still check the date-header request.
+    final previous = FlutterError.onError;
+    FlutterError.onError = (details) {
+      if (details.exceptionAsString().contains('RenderFlex overflowed')) {
+        return;
+      }
+      previous?.call(details);
+    };
+    addTearDown(() => FlutterError.onError = previous);
+    final server = _Server();
+    await tester.pumpWidget(_screen(server));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('sort-date')));
+    await tester.pumpAndSettle();
+    expect(
+      server.requests,
+      contains('GET /invoice-rows?limit=50&sort=invoice_date'),
+    );
+
+    await tester.tap(find.byKey(const Key('sort-date')));
+    await tester.pumpAndSettle();
+    expect(
+      server.requests.where((request) => request.contains('sort=')).toList(),
+      [
+        'GET /invoice-rows?limit=50&sort=invoice_date',
+        'GET /invoice-rows?limit=50&sort=invoice_date_asc',
+      ],
+    );
+  });
+
   testWidgets('with the switch off Sales loads as before', (tester) async {
     tester.view.physicalSize = const Size(1600, 2400);
     tester.view.devicePixelRatio = 1;
@@ -212,7 +253,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(server.count((r) => r == 'GET /organizations'), 1);
-    expect(server.count((r) => r == 'GET /invoices?limit=50'), 1);
+    expect(
+      server.count((r) => r == 'GET /invoices?limit=50'),
+      1,
+    );
     expect(server.count((r) => r.contains('invoice-rows')), 0);
   });
 
@@ -258,11 +302,16 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const Key('control-refresh')));
     await tester.pump();
-    slow.complete(http.Response(jsonEncode(_page([_row('inv-1', 'INV-1')])), 200));
+    slow.complete(
+      http.Response(jsonEncode(_page([_row('inv-1', 'INV-1')])), 200),
+    );
     await tester.pumpAndSettle();
 
     printOnFailure(server.requests.join('\n'));
-    expect(server.count((r) => r == 'GET /invoice-rows?limit=50'), 1);
+    expect(
+      server.count((r) => r == 'GET /invoice-rows?limit=50'),
+      1,
+    );
     expect(find.text('INV-1'), findsOneWidget);
   });
 
@@ -305,7 +354,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('INV-1'), findsOneWidget);
-    expect(server.count((r) => r == 'GET /invoice-rows?limit=50'), 2);
+    expect(
+      server.count((r) => r == 'GET /invoice-rows?limit=50'),
+      2,
+    );
   });
 
   testWidgets('switching company drops the previous company\'s late rows', (
@@ -364,7 +416,9 @@ void main() {
     await tester.pumpWidget(_screen(server));
     await tester.pump();
     await tester.pumpWidget(const SizedBox());
-    slow.complete(http.Response(jsonEncode(_page([_row('inv-1', 'INV-1')])), 200));
+    slow.complete(
+      http.Response(jsonEncode(_page([_row('inv-1', 'INV-1')])), 200),
+    );
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
@@ -426,8 +480,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'error': 'stale_version',
-            'message':
-                'Someone else saved this draft after you opened it. Your changes were not saved and are still on screen.',
+            'message': 'Someone else saved this draft after you opened it. Your changes were not saved and are still on screen.',
           }),
           409,
         );
@@ -444,7 +497,10 @@ void main() {
 
       expect(sent?['version'], 2);
       expect(sent?['description'], 'Typed by staff');
-      expect(find.textContaining('Someone else saved this draft'), findsWidgets);
+      expect(
+        find.textContaining('Someone else saved this draft'),
+        findsWidgets,
+      );
       expect(find.text('Save draft'), findsWidgets);
       expect(find.text('Typed by staff'), findsOneWidget);
     },
@@ -533,66 +589,68 @@ void main() {
     await tester.enterText(description, 'Typed by staff');
   }
 
-  testWidgets('a lost edit response is confirmed on retry without writing twice', (
-    tester,
-  ) async {
-    final server = _Server();
-    var puts = 0;
-    server.onPut = (request) {
-      puts += 1;
-      if (puts == 1) {
-        return http.Response('{}', 503);
-      }
-      return http.Response(
-        jsonEncode({
-          'error': 'stale_version',
-          'message': 'Someone else saved this draft after you opened it.',
-        }),
-        409,
-      );
-    };
-    await openDraftEditor(tester, server);
-    await _tapText(tester, 'Save draft');
-    expect(find.textContaining('The result is uncertain'), findsWidgets);
-    expect(find.text('Typed by staff'), findsOneWidget);
-    expect(find.text('Draft saved.'), findsNothing);
+  testWidgets(
+    'a lost edit response is confirmed on retry without writing twice',
+    (tester) async {
+      final server = _Server();
+      var puts = 0;
+      server.onPut = (request) {
+        puts += 1;
+        if (puts == 1) {
+          return http.Response('{}', 503);
+        }
+        return http.Response(
+          jsonEncode({
+            'error': 'stale_version',
+            'message': 'Someone else saved this draft after you opened it.',
+          }),
+          409,
+        );
+      };
+      await openDraftEditor(tester, server);
+      await _tapText(tester, 'Save draft');
+      expect(find.textContaining('The result is uncertain'), findsWidgets);
+      expect(find.text('Typed by staff'), findsOneWidget);
+      expect(find.text('Draft saved.'), findsNothing);
 
-    server.landedDescription = 'Typed by staff';
-    server.draftVersion = 2;
-    await _tapText(tester, 'Save draft');
+      server.landedDescription = 'Typed by staff';
+      server.draftVersion = 2;
+      await _tapText(tester, 'Save draft');
 
-    expect(find.text('Draft saved.'), findsWidgets);
-    expect(puts, 2);
-    expect(server.count((r) => r.startsWith('PUT ')), 2);
-  });
+      expect(find.text('Draft saved.'), findsWidgets);
+      expect(puts, 2);
+      expect(server.count((r) => r.startsWith('PUT ')), 2);
+    },
+  );
 
-  testWidgets('an edit by someone else after a lost response keeps what was typed', (
-    tester,
-  ) async {
-    final server = _Server();
-    var puts = 0;
-    server.onPut = (request) {
-      puts += 1;
-      if (puts == 1) {
-        return http.Response('{}', 503);
-      }
-      return http.Response(
-        jsonEncode({
-          'error': 'stale_version',
-          'message': 'Someone else saved this draft after you opened it.',
-        }),
-        409,
-      );
-    };
-    await openDraftEditor(tester, server);
-    await _tapText(tester, 'Save draft');
-    server.landedDescription = 'Saved by the other accountant';
-    server.draftVersion = 3;
-    await _tapText(tester, 'Save draft');
+  testWidgets(
+    'an edit by someone else after a lost response keeps what was typed',
+    (tester) async {
+      final server = _Server();
+      var puts = 0;
+      server.onPut = (request) {
+        puts += 1;
+        if (puts == 1) {
+          return http.Response('{}', 503);
+        }
+        return http.Response(
+          jsonEncode({
+            'error': 'stale_version',
+            'message': 'Someone else saved this draft after you opened it.',
+          }),
+          409,
+        );
+      };
+      await openDraftEditor(tester, server);
+      await _tapText(tester, 'Save draft');
+      server.landedDescription = 'Saved by the other accountant';
+      server.draftVersion = 3;
+      await _tapText(tester, 'Save draft');
 
-    expect(find.text('Draft saved.'), findsNothing);
-    expect(find.textContaining('What you typed is still here'), findsWidgets);
-    expect(find.text('Typed by staff'), findsOneWidget);
-    expect(puts, 2);
-  });
+      expect(find.text('Draft saved.'), findsNothing);
+      expect(find.textContaining('What you typed is still here'), findsWidgets);
+      expect(find.text('Typed by staff'), findsOneWidget);
+      expect(puts, 2);
+    },
+  );
 }

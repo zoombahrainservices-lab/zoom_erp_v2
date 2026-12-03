@@ -66,6 +66,8 @@ pub struct PageFilter<'a> {
     pub vertical: RowFilter,
     /// An escaped `ILIKE` pattern matched against number, party, and references.
     pub search: Option<String>,
+    /// `invoice_date` (newest first) or `invoice_date_asc`. Absent keeps creation order.
+    pub sort: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1096,6 +1098,42 @@ pub async fn convert_quotation(
     invoice(pool, company_id, invoice_id).await
 }
 
+struct InvoiceListOrder {
+    by_date: bool,
+    due: bool,
+    newest_first: bool,
+    cursor_created_at: Option<String>,
+    cursor_id: Option<Uuid>,
+    cursor_date: Option<String>,
+}
+
+/// Invoice lists page by creation time unless `sort` asks for a date column.
+/// The cursor then follows that same key, so the next page continues the order.
+fn invoice_list_order(filter: &PageFilter<'_>) -> Result<InvoiceListOrder, LedgerError> {
+    let (by_date, due, newest_first) = match filter.sort {
+        None => (false, false, true),
+        Some("invoice_date") => (true, false, true),
+        Some("invoice_date_asc") => (true, false, false),
+        Some("due_date") => (true, true, true),
+        Some("due_date_asc") => (true, true, false),
+        Some(_) => {
+            return Err(LedgerError::Validation(
+                "invoice_sort",
+                "Sort the invoice list by invoice date or due date.",
+            ));
+        }
+    };
+    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    Ok(InvoiceListOrder {
+        by_date,
+        due,
+        newest_first,
+        cursor_created_at: if by_date { None } else { cursor_time.clone() },
+        cursor_id,
+        cursor_date: if by_date { cursor_time } else { None },
+    })
+}
+
 pub async fn list_invoices(
     pool: &PgPool,
     company_id: Uuid,
@@ -1103,7 +1141,7 @@ pub async fn list_invoices(
 ) -> Result<InvoicePage, LedgerError> {
     let state = invoice_state_filter(filter.state)?;
     let (from, to) = optional_range(filter.from, filter.to)?;
-    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    let order = invoice_list_order(&filter)?;
     let limit = filter.limit.clamp(1, 10_000);
     let today = current_date(pool).await?;
     let rows = sqlx::query_as::<_, InvoiceSummaryRow>(
@@ -1160,10 +1198,27 @@ pub async fn list_invoices(
            AND ($3::uuid IS NULL OR i.organization_id = $3)
            AND ($4::date IS NULL OR i.invoice_date >= $4::date)
            AND ($5::date IS NULL OR i.invoice_date <= $5::date)
-           AND ($6::timestamptz IS NULL OR (i.created_at, i.id) < ($6::timestamptz, $7::uuid))
+           AND (
+             ($6::timestamptz IS NULL AND $14::date IS NULL)
+             OR ($6::timestamptz IS NOT NULL
+                 AND (i.created_at, i.id) < ($6::timestamptz, $7::uuid))
+             OR ($14::date IS NOT NULL AND $13::boolean
+                 AND ((CASE WHEN $15::boolean THEN i.due_date ELSE i.invoice_date END), i.id)
+                     < ($14::date, $7::uuid))
+             OR ($14::date IS NOT NULL AND NOT $13::boolean
+                 AND ((CASE WHEN $15::boolean THEN i.due_date ELSE i.invoice_date END), i.id)
+                     > ($14::date, $7::uuid))
+           )
            AND ($9::uuid[] IS NULL OR i.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND i.vertical_id IS NULL))
            AND ($11::text IS NULL OR concat_ws(' ', i.document_number, i.customer_name, o.name, i.reference, i.operation_reference) ILIKE $11)
-         ORDER BY i.created_at DESC, i.id DESC
+         ORDER BY
+           CASE WHEN NOT $12::boolean THEN i.created_at END DESC,
+           CASE WHEN $12::boolean AND $13::boolean AND NOT $15::boolean THEN i.invoice_date END DESC,
+           CASE WHEN $12::boolean AND $13::boolean AND $15::boolean THEN i.due_date END DESC,
+           CASE WHEN $12::boolean AND NOT $13::boolean AND NOT $15::boolean THEN i.invoice_date END ASC,
+           CASE WHEN $12::boolean AND NOT $13::boolean AND $15::boolean THEN i.due_date END ASC,
+           CASE WHEN NOT $12::boolean OR $13::boolean THEN i.id END DESC,
+           CASE WHEN $12::boolean AND NOT $13::boolean THEN i.id END ASC
          LIMIT $8",
     )
     .bind(company_id)
@@ -1171,12 +1226,16 @@ pub async fn list_invoices(
     .bind(filter.organization_id)
     .bind(from.clone())
     .bind(to.clone())
-    .bind(cursor_time)
-    .bind(cursor_id)
+    .bind(order.cursor_created_at)
+    .bind(order.cursor_id)
     .bind(limit)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
     .bind(filter.search.as_deref())
+    .bind(order.by_date)
+    .bind(order.newest_first)
+    .bind(order.cursor_date)
+    .bind(order.due)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -1236,16 +1295,23 @@ pub async fn list_invoices(
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
+    let mut last = None;
+    let invoices = rows
+        .into_iter()
+        .map(|row| {
+            let key = row.page_cursor(order.by_date, order.due);
+            let id = row.id;
+            last = Some((key, id));
+            row.into_summary(&today)
+        })
+        .collect::<Vec<_>>();
     let next_cursor = next_cursor(
-        rows.len() as i64,
+        invoices.len() as i64,
         limit,
-        rows.last().map(|row| (row.created_at.as_str(), row.id)),
+        last.as_ref().map(|(time, id)| (time.as_str(), *id)),
     );
     Ok(InvoicePage {
-        invoices: rows
-            .into_iter()
-            .map(|row| row.into_summary(&today))
-            .collect(),
+        invoices,
         next_cursor,
         total_count: totals.0,
         total_amount: canonical_money_text(&totals.1)?,
@@ -1264,7 +1330,7 @@ pub async fn list_invoice_rows(
 ) -> Result<InvoiceRowPage, LedgerError> {
     let state = invoice_state_filter(filter.state)?;
     let (from, to) = optional_range(filter.from, filter.to)?;
-    let (cursor_time, cursor_id) = decode_cursor(filter.cursor)?;
+    let order = invoice_list_order(&filter)?;
     let limit = filter.limit.clamp(1, 100);
     let rows = sqlx::query_as::<_, InvoiceListRow>(
         "WITH filtered AS (
@@ -1316,8 +1382,25 @@ pub async fn list_invoice_rows(
                      WHERE d.company_id = $1 AND d.invoice_id = s.id
                        AND d.state <> 'cancelled') AS delivery_note_count
              FROM scoped s
-             WHERE ($6::timestamptz IS NULL OR (s.created_at, s.id) < ($6::timestamptz, $7::uuid))
-             ORDER BY s.created_at DESC, s.id DESC
+             WHERE (
+               ($6::timestamptz IS NULL AND $14::date IS NULL)
+               OR ($6::timestamptz IS NOT NULL
+                   AND (s.created_at, s.id) < ($6::timestamptz, $7::uuid))
+               OR ($14::date IS NOT NULL AND $13::boolean
+                   AND ((CASE WHEN $15::boolean THEN s.due_date ELSE s.invoice_date END), s.id)
+                       < ($14::date, $7::uuid))
+               OR ($14::date IS NOT NULL AND NOT $13::boolean
+                   AND ((CASE WHEN $15::boolean THEN s.due_date ELSE s.invoice_date END), s.id)
+                       > ($14::date, $7::uuid))
+             )
+             ORDER BY
+               CASE WHEN NOT $12::boolean THEN s.created_at END DESC,
+               CASE WHEN $12::boolean AND $13::boolean AND NOT $15::boolean THEN s.invoice_date END DESC,
+               CASE WHEN $12::boolean AND $13::boolean AND $15::boolean THEN s.due_date END DESC,
+               CASE WHEN $12::boolean AND NOT $13::boolean AND NOT $15::boolean THEN s.invoice_date END ASC,
+               CASE WHEN $12::boolean AND NOT $13::boolean AND $15::boolean THEN s.due_date END ASC,
+               CASE WHEN NOT $12::boolean OR $13::boolean THEN s.id END DESC,
+               CASE WHEN $12::boolean AND NOT $13::boolean THEN s.id END ASC
              LIMIT $11
          )
          SELECT t.total_count, t.total_amount, t.total_outstanding, CURRENT_DATE::text AS today,
@@ -1329,19 +1412,30 @@ pub async fn list_invoice_rows(
                 p.delivery_note_count, p.created_at::text AS created_at
          FROM totals t
          LEFT JOIN page p ON true
-         ORDER BY p.created_at DESC, p.id DESC",
+         ORDER BY
+           CASE WHEN NOT $12::boolean THEN p.created_at END DESC,
+           CASE WHEN $12::boolean AND $13::boolean AND NOT $15::boolean THEN p.invoice_date END DESC,
+           CASE WHEN $12::boolean AND $13::boolean AND $15::boolean THEN p.due_date END DESC,
+           CASE WHEN $12::boolean AND NOT $13::boolean AND NOT $15::boolean THEN p.invoice_date END ASC,
+           CASE WHEN $12::boolean AND NOT $13::boolean AND $15::boolean THEN p.due_date END ASC,
+           CASE WHEN NOT $12::boolean OR $13::boolean THEN p.id END DESC,
+           CASE WHEN $12::boolean AND NOT $13::boolean THEN p.id END ASC",
     )
     .bind(company_id)
     .bind(state)
     .bind(filter.organization_id)
     .bind(from)
     .bind(to)
-    .bind(cursor_time)
-    .bind(cursor_id)
+    .bind(order.cursor_created_at)
+    .bind(order.cursor_id)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
     .bind(filter.search.as_deref())
     .bind(limit)
+    .bind(order.by_date)
+    .bind(order.newest_first)
+    .bind(order.cursor_date)
+    .bind(order.due)
     .fetch_all(pool)
     .await
     .map_err(ledger::database)?;
@@ -1355,8 +1449,8 @@ pub async fn list_invoice_rows(
     let mut invoices = Vec::with_capacity(rows.len());
     let mut last = None;
     for row in rows {
-        if let Some((invoice, created_at)) = row.into_row(&today) {
-            last = Some((created_at, invoice.id));
+        if let Some((invoice, cursor)) = row.into_row(&today, order.by_date, order.due) {
+            last = Some((cursor, invoice.id));
             invoices.push(invoice);
         }
     }

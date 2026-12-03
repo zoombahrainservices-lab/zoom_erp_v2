@@ -1807,10 +1807,10 @@ List<Map<String, dynamic>> _rows(Object? value) {
 String _bhd(String? amount) {
   final raw = amount ?? '0.000';
   if (raw.startsWith('-')) {
-    return 'BHD $raw';
+    return 'BHD ${groupAmount(raw)}';
   }
   try {
-    return 'BHD ${formatBhd(parseBhd(raw))}';
+    return 'BHD ${displayBhd(parseBhd(raw))}';
   } on MoneyException {
     return 'BHD $raw';
   }

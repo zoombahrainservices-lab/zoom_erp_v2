@@ -147,6 +147,10 @@ pub struct ExpenseListFilter {
     pub vertical: RowFilter,
     pub category_id: Option<Uuid>,
     pub uncategorised: bool,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// `expense_date` (newest first) or `expense_date_asc`. Absent keeps creation order.
+    pub sort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -753,13 +757,58 @@ pub async fn bill(pool: &PgPool, company_id: Uuid, bill_id: Uuid) -> Result<Bill
     load_bill(&mut conn, company_id, bill_id).await
 }
 
+struct ExpenseListOrder {
+    by_date: bool,
+    newest_first: bool,
+    cursor_created_at: Option<String>,
+    cursor_id: Option<Uuid>,
+    cursor_date: Option<String>,
+}
+
+/// Expense lists page by creation time unless `sort` asks for the expense date.
+fn expense_list_order(filter: &ExpenseListFilter) -> Result<ExpenseListOrder, LedgerError> {
+    let (by_date, newest_first) = match filter.sort.as_deref() {
+        None => (false, true),
+        Some("expense_date") => (true, true),
+        Some("expense_date_asc") => (true, false),
+        Some(_) => {
+            return Err(LedgerError::Validation(
+                "expense_sort",
+                "Sort the expense list by expense date.",
+            ));
+        }
+    };
+    let (cursor_time, cursor_id) = expense_cursor(filter.cursor.as_deref())?;
+    Ok(ExpenseListOrder {
+        by_date,
+        newest_first,
+        cursor_created_at: if by_date {
+            None
+        } else {
+            cursor_time.clone()
+        },
+        cursor_id,
+        cursor_date: if by_date { cursor_time } else { None },
+    })
+}
+
 pub async fn list_expenses(
     pool: &PgPool,
     company_id: Uuid,
     filter: ExpenseListFilter,
 ) -> Result<ExpensePage, LedgerError> {
     let state = expense_state_filter(filter.state.as_deref())?;
-    let (cursor_time, cursor_id) = expense_cursor(filter.cursor.as_deref())?;
+    let order = expense_list_order(&filter)?;
+    let from = expense_filter_date(filter.from.as_deref())?;
+    let to = expense_filter_date(filter.to.as_deref())?;
+    if let (Some(from), Some(to)) = (&from, &to)
+        && from > to
+    {
+        return Err(LedgerError::Validation(
+            "date_range",
+            "The start date cannot be after the end date.",
+        ));
+    }
     let limit = filter.limit.clamp(1, 10_000);
     let rows = sqlx::query_as::<_, ExpenseSummaryRow>(
         "SELECT e.id, e.expense_date::text AS expense_date, e.document_number, e.state, e.settlement,
@@ -779,22 +828,42 @@ pub async fn list_expenses(
            AND ($2::text IS NULL OR e.state = $2)
            AND ($3::text IS NULL OR concat_ws(' ', COALESCE(e.document_number, ''), e.payee_name,
                 COALESCE(o.name, ''), COALESCE(c.name, ''), e.reference, e.description) ILIKE $3 ESCAPE '\\')
-           AND ($4::timestamptz IS NULL OR (e.created_at, e.id) < ($4::timestamptz, $5::uuid))
+           AND (
+             ($4::timestamptz IS NULL AND $13::date IS NULL)
+             OR ($4::timestamptz IS NOT NULL
+                 AND (e.created_at, e.id) < ($4::timestamptz, $5::uuid))
+             OR ($13::date IS NOT NULL AND $12::boolean
+                 AND (e.expense_date, e.id) < ($13::date, $5::uuid))
+             OR ($13::date IS NOT NULL AND NOT $12::boolean
+                 AND (e.expense_date, e.id) > ($13::date, $5::uuid))
+           )
            AND ($6::uuid[] IS NULL OR e.vertical_id = ANY($6::uuid[]) OR ($7::boolean AND e.vertical_id IS NULL))
            AND ($8::boolean = false OR e.category_id IS NULL)
            AND ($9::uuid IS NULL OR e.category_id = $9)
-         ORDER BY e.created_at DESC, e.id DESC
-         LIMIT $10",
+           AND ($11::date IS NULL OR e.expense_date >= $11::date)
+           AND ($14::date IS NULL OR e.expense_date <= $14::date)
+         ORDER BY
+           CASE WHEN NOT $10::boolean THEN e.created_at END DESC,
+           CASE WHEN $10::boolean AND $12::boolean THEN e.expense_date END DESC,
+           CASE WHEN $10::boolean AND NOT $12::boolean THEN e.expense_date END ASC,
+           CASE WHEN NOT $10::boolean OR $12::boolean THEN e.id END DESC,
+           CASE WHEN $10::boolean AND NOT $12::boolean THEN e.id END ASC
+         LIMIT $15",
     )
     .bind(company_id)
     .bind(state.clone())
     .bind(filter.search.clone())
-    .bind(cursor_time)
-    .bind(cursor_id)
+    .bind(order.cursor_created_at)
+    .bind(order.cursor_id)
     .bind(filter.vertical.ids.clone())
     .bind(filter.vertical.unassigned)
     .bind(filter.uncategorised)
     .bind(filter.category_id)
+    .bind(order.by_date)
+    .bind(from.clone())
+    .bind(order.newest_first)
+    .bind(order.cursor_date)
+    .bind(to.clone())
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -818,7 +887,9 @@ pub async fn list_expenses(
                 COALESCE(o.name, ''), COALESCE(c.name, ''), e.reference, e.description) ILIKE $3 ESCAPE '\\')
            AND ($4::uuid[] IS NULL OR e.vertical_id = ANY($4::uuid[]) OR ($5::boolean AND e.vertical_id IS NULL))
            AND ($6::boolean = false OR e.category_id IS NULL)
-           AND ($7::uuid IS NULL OR e.category_id = $7)",
+           AND ($7::uuid IS NULL OR e.category_id = $7)
+           AND ($8::date IS NULL OR e.expense_date >= $8::date)
+           AND ($9::date IS NULL OR e.expense_date <= $9::date)",
     )
     .bind(company_id)
     .bind(state)
@@ -827,12 +898,19 @@ pub async fn list_expenses(
     .bind(filter.vertical.unassigned)
     .bind(filter.uncategorised)
     .bind(filter.category_id)
+    .bind(from)
+    .bind(to)
     .fetch_one(pool)
     .await
     .map_err(ledger::database)?;
     let next_cursor = if rows.len() as i64 == limit {
-        rows.last()
-            .map(|row| format!("{}|{}", row.created_at, row.id))
+        rows.last().map(|row| {
+            if order.by_date {
+                format!("{}|{}", row.expense_date, row.id)
+            } else {
+                format!("{}|{}", row.created_at, row.id)
+            }
+        })
     } else {
         None
     };
@@ -858,6 +936,13 @@ pub async fn list_expenses(
         total_amount: format_bhd(parse_money(&totals.1)),
         total_outstanding: format_bhd(parse_money(&totals.2)),
     })
+}
+
+fn expense_filter_date(value: Option<&str>) -> Result<Option<String>, LedgerError> {
+    match value.map(str::trim).filter(|text| !text.is_empty()) {
+        None => Ok(None),
+        Some(text) => Ok(Some(ledger::parse_date(text)?)),
+    }
 }
 
 fn expense_state_filter(state: Option<&str>) -> Result<Option<String>, LedgerError> {

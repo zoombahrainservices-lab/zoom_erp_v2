@@ -134,7 +134,11 @@ const zoomModules = <ZoomModule>[
         creates: true,
       ),
       ZoomMenuItem(id: 'sales-orders', label: 'Sales Orders', creates: true),
-      ZoomMenuItem(id: 'delivery-notes', label: 'Delivery Notes', creates: true),
+      ZoomMenuItem(
+        id: 'delivery-notes',
+        label: 'Delivery Notes',
+        creates: true,
+      ),
       ZoomMenuItem(
         id: 'customer-corrections',
         label: 'Sales Returns / Credit Notes',
@@ -157,6 +161,7 @@ const zoomModules = <ZoomModule>[
     items: [
       ZoomMenuItem(id: 'bills', label: 'Supplier bills'),
       ZoomMenuItem(id: 'expenses', label: 'Expenses'),
+      ZoomMenuItem(id: 'expense-activity', label: 'Expense activity'),
       ZoomMenuItem(id: 'supplier-corrections', label: 'Supplier credits'),
       ZoomMenuItem(id: 'obligations', label: 'Account reminders'),
     ],
@@ -253,11 +258,7 @@ const zoomModules = <ZoomModule>[
       ZoomMenuItem(id: 'attendance', label: 'Attendance', shown: false),
       ZoomMenuItem(id: 'fleet-vehicles', label: 'Vehicles'),
       ZoomMenuItem(id: 'document-reminders', label: 'Reminders'),
-      ZoomMenuItem(
-        id: 'fleet-assignments',
-        label: 'Assignments',
-        shown: false,
-      ),
+      ZoomMenuItem(id: 'fleet-assignments', label: 'Assignments', shown: false),
       ZoomMenuItem(
         id: 'fleet-maintenance',
         label: 'Maintenance & inspections',
@@ -280,9 +281,7 @@ const zoomModules = <ZoomModule>[
     id: 'operations',
     label: 'Operations',
     icon: Icons.insights_outlined,
-    items: [
-      ZoomMenuItem(id: 'job-profitability', label: 'Job profitability'),
-    ],
+    items: [ZoomMenuItem(id: 'job-profitability', label: 'Job profitability')],
   ),
   ZoomModule(
     id: 'reports',

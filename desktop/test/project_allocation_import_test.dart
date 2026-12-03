@@ -944,7 +944,7 @@ void main() {
     expect(find.text('Already linked'), findsOneWidget);
     expect(find.text('No match'), findsOneWidget);
     expect(find.text('00042'), findsWidgets);
-    expect(find.text('BHD 1770.000'), findsOneWidget);
+    expect(find.text('BHD 1,770.000'), findsOneWidget);
     expect(find.textContaining('66.67'), findsNothing);
     expect(
       api.requests.where(

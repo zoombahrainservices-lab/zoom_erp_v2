@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../money.dart';
 import '../work_context.dart';
 import '../zoom_design.dart';
 import '../zoom_layout.dart';
@@ -184,11 +185,40 @@ class ZoomField {
   final Key? key;
 
   /// Read-only text, such as a saved document number.
-  factory ZoomField.text(String label, String value, {Key? key}) => ZoomField(
-    label,
-    Text(value.isEmpty ? '—' : value, style: ZoomType.body),
-    key: key,
-  );
+  factory ZoomField.text(String label, String value, {Key? key}) {
+    final shown = _amountLabel(label) ? groupMoneyLabel(value) : value;
+    return ZoomField(
+      label,
+      Text(shown.isEmpty ? '—' : shown, style: ZoomType.body),
+      key: key,
+    );
+  }
+}
+
+bool _amountLabel(String label) {
+  final name = label.toLowerCase();
+  const skipped = [
+    'quantity',
+    'qty',
+    'percent',
+    'minute',
+    'phone',
+    'date',
+    'number',
+    'code',
+    'reference',
+    'invoice',
+    'status',
+    'name',
+    'email',
+    'address',
+  ];
+  for (final word in skipped) {
+    if (name.contains(word)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class ZoomFieldGroup extends StatelessWidget {

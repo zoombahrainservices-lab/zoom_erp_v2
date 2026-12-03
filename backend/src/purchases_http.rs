@@ -147,6 +147,9 @@ async fn list_expenses(
                     query.category_id
                 },
                 uncategorised: query.uncategorised,
+                from: query.from,
+                to: query.to,
+                sort: query.sort,
             },
         )
         .await?,
@@ -704,6 +707,9 @@ struct ExpenseListQuery {
     category_id: Option<Uuid>,
     #[serde(default)]
     uncategorised: bool,
+    from: Option<String>,
+    to: Option<String>,
+    sort: Option<String>,
 }
 
 #[derive(Deserialize)]

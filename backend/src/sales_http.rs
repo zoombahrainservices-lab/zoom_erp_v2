@@ -1322,6 +1322,7 @@ struct ListQuery {
     limit: Option<i64>,
     vertical: Option<String>,
     search: Option<String>,
+    sort: Option<String>,
 }
 
 impl ListQuery {
@@ -1336,6 +1337,7 @@ impl ListQuery {
             limit: self.limit.unwrap_or(25),
             vertical,
             search: crate::api_error::like_pattern(self.search.as_deref()),
+            sort: self.sort.map(|value| value.leak() as &str),
         })
     }
 }

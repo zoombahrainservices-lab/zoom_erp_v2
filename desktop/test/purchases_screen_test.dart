@@ -641,7 +641,7 @@ void main() {
     expect(find.text('Settles'), findsNothing);
     await tester.tap(find.text('No bill — this stays as an advance'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('BILL-6 still owes 1200.000').last);
+    await tester.tap(find.text('BILL-6 still owes 1,200.000').last);
     await tester.pumpAndSettle();
     final amount = tester.widget<TextField>(
       find.widgetWithText(TextField, 'Amount'),
@@ -1134,6 +1134,39 @@ void main() {
     );
     expect(tax.dx, greaterThan(price.dx));
     expect((tax.dy - price.dy).abs(), lessThan(2));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Price').first,
+      '100000',
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Price').first)
+          .controller!
+          .text,
+      '100,000',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Price').first,
+      '100,000.125',
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Price').first)
+          .controller!
+          .text,
+      '100,000.125',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Price').first,
+      '10,00',
+    );
+    await tester.pump();
+    await tester.ensureVisible(find.text('Issue'));
+    await tester.tap(find.text('Issue'));
+    await tester.pump();
+    expect(find.textContaining('10,000 or 10000'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 

@@ -111,6 +111,16 @@ pub(super) struct InvoiceSummaryRow {
 }
 
 impl InvoiceSummaryRow {
+    pub(super) fn page_cursor(&self, by_date: bool, due: bool) -> String {
+        if !by_date {
+            self.created_at.clone()
+        } else if due {
+            self.due_date.clone()
+        } else {
+            self.invoice_date.clone()
+        }
+    }
+
     pub(super) fn into_summary(self, today: &str) -> InvoiceSummary {
         let total = money_text(&self.total);
         let outstanding = money_text(&self.outstanding);
@@ -168,8 +178,14 @@ pub(super) struct InvoiceListRow {
 }
 
 impl InvoiceListRow {
-    /// The row and its page cursor time, or `None` for the totals-only row.
-    pub(super) fn into_row(self, today: &str) -> Option<(InvoiceRow, String)> {
+    /// The row and its page cursor, or `None` for the totals-only row.
+    /// The cursor is the invoice date or due date when the list is sorted by that column.
+    pub(super) fn into_row(
+        self,
+        today: &str,
+        by_date: bool,
+        due: bool,
+    ) -> Option<(InvoiceRow, String)> {
         let id = self.id?;
         let state = self.state.unwrap_or_default();
         let due_date = self.due_date.unwrap_or_default();
@@ -186,10 +202,18 @@ impl InvoiceListRow {
             &due_date,
             today,
         );
+        let invoice_date = self.invoice_date.unwrap_or_default();
+        let cursor = if !by_date {
+            self.created_at.unwrap_or_default()
+        } else if due {
+            due_date.clone()
+        } else {
+            invoice_date.clone()
+        };
         Some((
             InvoiceRow {
                 id,
-                invoice_date: self.invoice_date.unwrap_or_default(),
+                invoice_date,
                 due_date,
                 document_number: self.document_number,
                 state,
@@ -201,7 +225,7 @@ impl InvoiceListRow {
                 allocated_receipts: receipts,
                 delivery_note_count: self.delivery_note_count.unwrap_or(0),
             },
-            self.created_at.unwrap_or_default(),
+            cursor,
         ))
     }
 }
@@ -1232,9 +1256,18 @@ pub(super) fn invoice_print_lines(document: &Invoice) -> Vec<String> {
         format!("Due date: {}", document.due_date),
         format!("State: {}", document.state),
         format!("Settlement: {}", document.settlement),
-        format!("Outstanding: {}", document.outstanding),
-        format!("Allocated receipts: {}", document.allocated_receipts),
-        format!("Applied credits: {}", document.applied_credits),
+        format!(
+            "Outstanding: {}",
+            crate::money::group_amount(&document.outstanding)
+        ),
+        format!(
+            "Allocated receipts: {}",
+            crate::money::group_amount(&document.allocated_receipts)
+        ),
+        format!(
+            "Applied credits: {}",
+            crate::money::group_amount(&document.applied_credits)
+        ),
         currency_line(&document.currency),
     ];
     if document.state == "draft" {
@@ -1283,11 +1316,23 @@ pub(super) fn receipt_print_lines(document: &Receipt) -> Vec<String> {
         format!("Number: {}", document.document_number),
         format!("Date: {}", document.receipt_date),
         format!("State: {}", document.state),
-        format!("Amount: {}", document.amount),
-        format!("Allocated: {}", document.allocated_total),
-        format!("Unallocated: {}", document.unallocated_amount),
-        format!("BHD paid: {}", document.bhd_paid),
-        format!("Carrying amount: {}", document.amount),
+        format!("Amount: {}", crate::money::group_amount(&document.amount)),
+        format!(
+            "Allocated: {}",
+            crate::money::group_amount(&document.allocated_total)
+        ),
+        format!(
+            "Unallocated: {}",
+            crate::money::group_amount(&document.unallocated_amount)
+        ),
+        format!(
+            "BHD paid: {}",
+            crate::money::group_amount(&document.bhd_paid)
+        ),
+        format!(
+            "Carrying amount: {}",
+            crate::money::group_amount(&document.amount)
+        ),
         document.policy.clone(),
     ];
     lines.extend(company_customer(
@@ -1313,7 +1358,7 @@ pub(super) fn receipt_print_lines(document: &Receipt) -> Vec<String> {
             "Allocation {} {} {} released {}",
             allocation.invoice_number.as_deref().unwrap_or(""),
             allocation.allocation_date,
-            allocation.amount,
+            crate::money::group_amount(&allocation.amount),
             allocation.release_date.as_deref().unwrap_or("-")
         ));
     }
@@ -1406,21 +1451,22 @@ fn push_commercial(
     total: &str,
 ) {
     for line in document_lines {
-        let price = line
-            .foreign_unit_price
-            .as_deref()
-            .unwrap_or(&line.unit_price);
+        let price = crate::money::group_amount(
+            line.foreign_unit_price
+                .as_deref()
+                .unwrap_or(&line.unit_price),
+        );
         lines.push(format!(
             "{} qty {} price {} discount {} {} net {} tax {} {} total {}",
             line.description,
             line.quantity,
             price,
             line.discount_kind,
-            line.discount_value,
-            line.foreign_net.as_deref().unwrap_or(&line.net_amount),
+            crate::money::group_amount(&line.discount_value),
+            crate::money::group_amount(line.foreign_net.as_deref().unwrap_or(&line.net_amount)),
             line.tax_treatment,
-            line.tax_amount,
-            line.line_total
+            crate::money::group_amount(&line.tax_amount),
+            crate::money::group_amount(&line.line_total)
         ));
         if line.tax_treatment == "exempt" {
             lines.push(format!("{}: exempt from VAT", line.description));
@@ -1429,10 +1475,16 @@ fn push_commercial(
             lines.push(format!("{}: zero-rated VAT", line.description));
         }
     }
-    lines.push(format!("Subtotal: {subtotal}"));
-    lines.push(format!("Discount: {discount_total}"));
-    lines.push(format!("Tax: {tax_total}"));
-    lines.push(format!("Total: {total}"));
+    lines.push(format!(
+        "Subtotal: {}",
+        crate::money::group_amount(subtotal)
+    ));
+    lines.push(format!(
+        "Discount: {}",
+        crate::money::group_amount(discount_total)
+    ));
+    lines.push(format!("Tax: {}", crate::money::group_amount(tax_total)));
+    lines.push(format!("Total: {}", crate::money::group_amount(total)));
 }
 
 fn currency_line(currency: &crate::currencies::CurrencyView) -> String {
@@ -1445,8 +1497,8 @@ fn currency_line(currency: &crate::currencies::CurrencyView) -> String {
         currency.rate_direction,
         currency.vat_direction,
         currency.tax_point_date,
-        currency.foreign_total.as_deref().unwrap_or(""),
-        currency.bhd_equivalent
+        crate::money::group_amount(currency.foreign_total.as_deref().unwrap_or("")),
+        crate::money::group_amount(&currency.bhd_equivalent)
     )
 }
 

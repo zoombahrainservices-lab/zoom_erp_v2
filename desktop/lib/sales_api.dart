@@ -125,9 +125,15 @@ class SalesApi {
     String token,
     String companyId,
     String collection,
-    String id,
-  ) {
-    return _json('GET', 'companies/$companyId/$collection/$id', token);
+    String id, {
+    Duration? timeout,
+  }) {
+    return _json(
+      'GET',
+      'companies/$companyId/$collection/$id',
+      token,
+      timeout: timeout,
+    );
   }
 
   Future<Map<String, dynamic>> saveDocument(

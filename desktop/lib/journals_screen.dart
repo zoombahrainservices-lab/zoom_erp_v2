@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
 import 'record_removal.dart';
 import 'ledger_api.dart';
@@ -386,8 +387,8 @@ class _JournalsScreenState extends State<JournalsScreen> {
           final editors = _LineEditors(_onEdit)
             ..accountId = line.accountId
             ..description.text = line.description
-            ..debit.text = line.debit
-            ..credit.text = line.credit;
+            ..debit.text = groupAmount(line.debit)
+            ..credit.text = groupAmount(line.credit);
           return editors;
         }),
       );
@@ -1089,6 +1090,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
     final debit = TextField(
       key: Key('debit-$index'),
       controller: line.debit,
+      inputFormatters: amountInputFormatters,
       enabled: !readOnly && !_busy,
       textAlign: TextAlign.right,
       decoration: _journalCompact('Debit'),
@@ -1097,6 +1099,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
     final credit = TextField(
       key: Key('credit-$index'),
       controller: line.credit,
+      inputFormatters: amountInputFormatters,
       enabled: !readOnly && !_busy,
       textAlign: TextAlign.right,
       decoration: _journalCompact('Credit'),

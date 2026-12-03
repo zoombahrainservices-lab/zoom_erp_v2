@@ -82,6 +82,35 @@ void main() {
     expect(large.difference, '0.001');
   });
 
+  test('groups display amounts without changing stored decimals', () {
+    expect(groupAmount('100000.000'), '100,000.000');
+    expect(groupAmount('100000.00'), '100,000.00');
+    expect(groupAmount('-100000.125'), '-100,000.125');
+    expect(groupAmount('100,000.000'), '100,000.000');
+    expect(groupAmount('10,00'), '10,00');
+    expect(groupAmount('1000'), '1000');
+    expect(groupMoneyLabel('BHD 13780.000'), 'BHD 13,780.000');
+    expect(displayBhd(parseBhd('100000')), '100,000.000');
+    expect(formatBhd(parseBhd('100,000')), '100000.000');
+    expect(formatBhd(parseBhd('100000.125')), '100000.125');
+    expect(canonicalBhd('100,000.125'), '100000.125');
+    expect(canonicalBhd('100000'), '100000.000');
+    expect(
+      () => parseBhd('10,00'),
+      throwsA(
+        predicate(
+          (error) =>
+              error is MoneyException &&
+              error.message.contains('10,000') &&
+              error.message.contains('10000'),
+        ),
+      ),
+    );
+    expect(() => ungroupAmount('10,00.125'), throwsA(isA<MoneyException>()));
+    expect(ungroupAmount('1,000,000.125'), '1000000.125');
+    expect(parseBhd('99,999,999,999,999,999.999'), parseBhd(maximumLine));
+  });
+
   test('serializes money as decimal strings', () {
     final payload = jsonEncode({
       'debit': canonicalBhd(maximumLine),

@@ -57,6 +57,7 @@ const workspacePageIds = <String>{
   'sales-activity',
   'bills',
   'expenses',
+  'expense-activity',
   'supplier-corrections',
   'customers',
   'suppliers',
@@ -149,6 +150,7 @@ const _salesAreaFor = {
 const _purchaseAreaFor = {
   'bills': 'bills',
   'expenses': 'expenses',
+  'expense-activity': 'activity',
   'supplier-payments': 'payments',
   'supplier-corrections': 'corrections',
   'supplier-statements': 'statement',
@@ -166,6 +168,8 @@ const _ownHeader = <String>{
   'other-income',
   'customer-corrections',
   'bills',
+  'expenses',
+  'expense-activity',
   'activities',
   'receivables',
   'receivables-customers',
@@ -578,7 +582,8 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
             _PageHeader(onRefresh: _refresh.changed),
           if (widget.scope != null &&
               location.module.id != 'sales' &&
-              pageId != 'expenses')
+              pageId != 'expenses' &&
+              pageId != 'expense-activity')
             Padding(
               padding: const EdgeInsets.only(bottom: ZoomSpace.field),
               child: Text(
@@ -700,6 +705,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           companyId: company.id,
           companyName: company.name,
           canWrite: _canWrite,
+          initialFilters: args.filters,
           onSignedOut: widget.onSignOut,
         );
       case 'report-day-book':

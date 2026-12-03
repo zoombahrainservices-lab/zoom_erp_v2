@@ -1,3 +1,5 @@
+import 'money.dart';
+
 class InvoiceWordLine {
   const InvoiceWordLine({
     required this.item,
@@ -176,9 +178,9 @@ String invoiceWordDocument({
       '<td>${index + 1}</td>'
       '<td>${_xml(line.item)}</td>'
       '<td>${_xml(invoiceQuantityLabel(line.quantity, line.unit))}</td>'
-      '<td>${_xml(line.price)}</td>'
+      '<td>${_xml(groupAmount(line.price))}</td>'
       '<td>${_xml(line.vat)}</td>'
-      '<td>${_xml(line.amount)}</td>'
+      '<td>${_xml(groupAmount(line.amount))}</td>'
       '</tr>',
     );
   }
@@ -219,9 +221,9 @@ td.num, th.num { text-align: right; }
 </tr>
 ${rows.join()}
 </table>
-<p style="text-align:right">Subtotal: ${_xml(subtotal)}<br/>
-VAT: ${_xml(vat)}<br/>
-<b>Total: ${_xml(total)}</b></p>
+<p style="text-align:right">Subtotal: ${_xml(groupAmount(subtotal))}<br/>
+VAT: ${_xml(groupAmount(vat))}<br/>
+<b>Total: ${_xml(groupAmount(total))}</b></p>
 <p><b>In words:</b> ${_xml(bhdInWords(total))}</p>
 <p><b>Invoice Description:</b> ${_xml(scope.trim().isEmpty ? '—' : scope)}</p>
 <p><b>Bank Details:</b><br/>

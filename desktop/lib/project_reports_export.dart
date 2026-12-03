@@ -3,6 +3,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'local_files_types.dart';
+import 'money.dart';
 import 'report_excel.dart';
 
 /// Detail sections of the internal report, in the order the server sends them.
@@ -1125,7 +1126,7 @@ pw.Widget _cell(String text, {bool header = false, bool amount = false}) =>
       child: pw.Align(
         alignment: amount ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
         child: pw.Text(
-          text,
+          amount ? groupAmount(text) : text,
           textAlign: amount ? pw.TextAlign.right : pw.TextAlign.left,
           style: pw.TextStyle(
             color: header ? PdfColors.white : PdfColors.black,
@@ -1153,4 +1154,4 @@ String _text(Object? value, {String empty = ''}) {
   return text.isEmpty ? empty : text;
 }
 
-String _money(Object? value) => _text(value, empty: '0.000');
+String _money(Object? value) => groupAmount(_text(value, empty: '0.000'));

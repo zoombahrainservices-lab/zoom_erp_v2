@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'local_files.dart';
+import 'money.dart';
 
 class ExcelSheet {
   const ExcelSheet({
@@ -218,7 +219,7 @@ String workbookFilePart(String value) {
 const _styles =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-    '<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.000;[Red]-#,##0.000"/></numFmts>'
+    '<numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.000;[Red]-#,##0.000"/><numFmt numFmtId="165" formatCode="#,##0.00;[Red]-#,##0.00"/></numFmts>'
     '<fonts count="5">'
     '<font><sz val="11"/><color rgb="FF1F2933"/><name val="Calibri"/></font>'
     '<font><b/><sz val="11"/><color rgb="FF1F2933"/><name val="Calibri"/></font>'
@@ -244,7 +245,7 @@ const _styles =
     '</border>'
     '</borders>'
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    '<cellXfs count="11">'
+    '<cellXfs count="15">'
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
     '<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
     '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
@@ -256,6 +257,10 @@ const _styles =
     '<xf numFmtId="164" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
     '<xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
     '<xf numFmtId="164" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+    '<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+    '<xf numFmtId="165" fontId="1" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+    '<xf numFmtId="165" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+    '<xf numFmtId="165" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
     '</cellXfs></styleSheet>';
 
 String _contentTypes(int count) {
@@ -372,7 +377,7 @@ String _worksheet(ExcelSheet sheet) {
         columns,
         styleAt: (column, value) {
           final amount =
-              column >= sheet.amountFrom && double.tryParse(value) != null;
+              column >= sheet.amountFrom && excelAmount(value) != null;
           if (bold) {
             return amount ? 8 : 7;
           }
@@ -431,10 +436,10 @@ String _styledRow(
   for (var index = 0; index < columns; index += 1) {
     final value = index < cells.length ? cells[index] : '';
     final ref = '${_column(index)}$number';
-    final style = styleAt(index, value);
-    final amount = index >= numericFrom ? double.tryParse(value) : null;
-    if (amount != null && value.isNotEmpty) {
-      out.write('<c r="$ref" s="$style"><v>$value</v></c>');
+    final canonical = index >= numericFrom ? excelAmount(value) : null;
+    final style = _scaleStyle(styleAt(index, value), canonical);
+    if (canonical != null) {
+      out.write('<c r="$ref" s="$style"><v>$canonical</v></c>');
     } else if (value.isEmpty) {
       out.write('<c r="$ref" s="$style"/>');
     } else {
@@ -469,6 +474,41 @@ double _width(ExcelSheet sheet, int column) {
     return width.clamp(14, 18);
   }
   return width.clamp(12, 46);
+}
+
+/// Ungrouped decimal for a numeric Excel cell, or null when [value] is text.
+String? excelAmount(String value) {
+  final text = value.trim();
+  if (text.isEmpty) {
+    return null;
+  }
+  try {
+    final plain = ungroupAmount(text);
+    if (!RegExp(r'^-?(?:0|[1-9]\d*)(?:\.\d+)?$').hasMatch(plain)) {
+      return null;
+    }
+    return plain;
+  } on MoneyException {
+    return null;
+  }
+}
+
+int _scaleStyle(int style, String? canonical) {
+  if (canonical == null) {
+    return style;
+  }
+  final dot = canonical.indexOf('.');
+  final places = dot < 0 ? 0 : canonical.length - dot - 1;
+  if (places != 2) {
+    return style;
+  }
+  return switch (style) {
+    2 => 11,
+    3 => 12,
+    8 => 13,
+    10 => 14,
+    _ => style,
+  };
 }
 
 String _kindLabel(String kind) {

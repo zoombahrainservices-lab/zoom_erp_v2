@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'date_fields.dart';
+import 'money.dart';
 import 'job_workspace.dart';
 import 'jobs_api.dart';
 import 'ledger_api.dart';
@@ -402,9 +404,10 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
       );
     }
     final memory = _memory;
-    final view = widget.profitability
+    final storedView = memory.filters['view'] ?? 'list';
+    final view = widget.profitability || storedView == 'kanban'
         ? 'list'
-        : (memory.filters['view'] ?? 'list');
+        : storedView;
     final stage = _stageQuery(memory);
     final mine = memory.filters['responsible'] == 'me';
     final shown = _shownRows(memory);
@@ -432,14 +435,6 @@ class _JobsScreenState extends State<JobsScreen> with RefreshOnChange {
           onSecondary: () => setState(() => _summary = true),
           onRefresh: _load,
           refreshing: _loading,
-          views: widget.profitability
-              ? const []
-              : const [
-                  ZoomViewOption('list', 'List', Icons.view_list_outlined),
-                  ZoomViewOption('kanban', 'Board', Icons.view_kanban_outlined),
-                ],
-          view: view,
-          onView: (id) => setState(() => memory.filters['view'] = id),
           search: ZoomSearchBar(
             text: memory.search,
             hint: 'Search project number, name, or customer',
@@ -906,10 +901,10 @@ class _JobEditDialogState extends State<JobEditDialog> {
   );
   late final _end = TextEditingController(text: '${_seed?['end_date'] ?? ''}');
   late final _budgetRevenue = TextEditingController(
-    text: '${_seed?['budget_revenue'] ?? ''}',
+    text: groupAmount('${_seed?['budget_revenue'] ?? ''}'),
   );
   late final _budgetCost = TextEditingController(
-    text: '${_seed?['budget_cost'] ?? ''}',
+    text: groupAmount('${_seed?['budget_cost'] ?? ''}'),
   );
   late final _notes = TextEditingController(text: '${_seed?['notes'] ?? ''}');
   late final _origin = TextEditingController(text: '${_seed?['origin'] ?? ''}');
@@ -925,6 +920,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
   late String? _defaultActivityId = _seed?['default_activity_id'] as String?;
   late String? _defaultCategoryId =
       _seed?['default_expense_category_id'] as String?;
+  String? _propertyId;
   List<Map<String, dynamic>> _activities = const [];
   List<Map<String, dynamic>> _categories = const [];
   List<CompanyPerson> _people = const [];
@@ -1098,6 +1094,13 @@ class _JobEditDialogState extends State<JobEditDialog> {
     return text.isEmpty ? null : text;
   }
 
+  String? _amountOrNull(TextEditingController controller) {
+    if (controller.text.trim().isEmpty) {
+      return null;
+    }
+    return plainAmount(controller.text);
+  }
+
   /// Creating inside a vertical already chooses it. The whole-company view
   /// still asks, unless the company has only one vertical.
   bool get _verticalFixed {
@@ -1174,6 +1177,12 @@ class _JobEditDialogState extends State<JobEditDialog> {
         setState(() => _error = 'Choose the customer for this rental agreement.');
         return;
       }
+      if (_propertyId == null || _propertyId!.isEmpty) {
+        setState(
+          () => _error = 'Choose the rental group for this tenant.',
+        );
+        return;
+      }
       if (_responsibleId == null) {
         setState(
           () => _error = 'Choose the staff member who reviews the rent invoices.',
@@ -1186,6 +1195,15 @@ class _JobEditDialogState extends State<JobEditDialog> {
       }
       if (_rent.text.trim().isEmpty) {
         setState(() => _error = 'Enter the rent amount.');
+        return;
+      }
+      try {
+        plainAmount(_rent.text);
+        if (currency != 'BHD') {
+          plainAmount(_rate.text);
+        }
+      } on MoneyException catch (error) {
+        setState(() => _error = error.message);
         return;
       }
       if (_taxCodeId == null) {
@@ -1247,8 +1265,9 @@ class _JobEditDialogState extends State<JobEditDialog> {
           if (_creating && (_shipments || _recurringProjects)) 'kind': _kind,
           if (_creating && _kind == 'recurring')
             'recurring': {
+              'property_activity_id': _propertyId,
               'unit_label': _unit.text.trim(),
-              'rent_amount': _rent.text.trim(),
+              'rent_amount': plainAmount(_rent.text),
               'currency_code': _currency.text.trim().toUpperCase(),
               'tax_code_id': _taxCodeId,
               'revenue_account_id': _incomeAccountId,
@@ -1259,7 +1278,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
               if (dateFromApi(_contractEnd.text) != null)
                 'contract_end': dateToApi(dateFromApi(_contractEnd.text)!),
               if (_currency.text.trim().toUpperCase() != 'BHD') ...{
-                'accounting_rate': _rate.text.trim(),
+                'accounting_rate': plainAmount(_rate.text),
                 'rate_date': dateToApi(dateFromApi(_rateDate.text)!),
                 'rate_source': _rateSource.text.trim(),
               },
@@ -1272,8 +1291,8 @@ class _JobEditDialogState extends State<JobEditDialog> {
           'stage': _stage,
           'start_date': _text(_start),
           'end_date': _text(_end),
-          'budget_revenue': _text(_budgetRevenue),
-          'budget_cost': _text(_budgetCost),
+          'budget_revenue': _amountOrNull(_budgetRevenue),
+          'budget_cost': _amountOrNull(_budgetCost),
           if (_shipments) ...{
             'origin': _text(_origin),
             'destination': _text(_destination),
@@ -1295,6 +1314,14 @@ class _JobEditDialogState extends State<JobEditDialog> {
             : saved,
       );
     } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _saving = false;
+        _error = error.message;
+      });
+    } on MoneyException catch (error) {
       if (!mounted) {
         return;
       }
@@ -1373,7 +1400,35 @@ class _JobEditDialogState extends State<JobEditDialog> {
 
   List<Widget> _recurringFields() {
     final foreign = _currency.text.trim().toUpperCase() != 'BHD';
+    final properties = [
+      for (final row in _activities)
+        if (row['rental_category_id'] != null && row['archived'] != true) row,
+    ];
+    final known = properties.any((row) => row['id'] == _propertyId);
     return [
+      if (properties.isEmpty)
+        const Text(
+          'Add a rental group under Office Rental or Warehouse Rental before this agreement.',
+        )
+      else
+        DropdownButtonFormField<String>(
+          key: ValueKey('job-recurring-property-$_propertyId'),
+          initialValue: known ? _propertyId : null,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Rental group',
+            helperText:
+                'Edama Offices covers every office unit. Each warehouse is its own group. The unit stays on this agreement.',
+          ),
+          items: [
+            for (final property in properties)
+              DropdownMenuItem(
+                value: '${property['id']}',
+                child: Text('${property['name']}'),
+              ),
+          ],
+          onChanged: (value) => setState(() => _propertyId = value),
+        ),
       TextField(
         key: const Key('job-recurring-unit'),
         controller: _unit,
@@ -1384,6 +1439,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
       TextField(
         key: const Key('job-recurring-rent'),
         controller: _rent,
+        inputFormatters: amountInputFormatters,
         decoration: const InputDecoration(
           labelText: 'Rent amount',
           helperText: 'BHD uses 3 decimals, such as 500.000.',
@@ -1399,6 +1455,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
         TextField(
           key: const Key('job-recurring-rate'),
           controller: _rate,
+          inputFormatters: amountInputFormatters,
           decoration: const InputDecoration(labelText: 'Exchange rate into BHD'),
         ),
         AccountingDateField(
@@ -1825,6 +1882,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
                     Expanded(
                       child: TextField(
                         controller: _budgetRevenue,
+                        inputFormatters: amountInputFormatters,
                         decoration: const InputDecoration(
                           labelText: 'Budget revenue (BHD)',
                         ),
@@ -1834,6 +1892,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
                     Expanded(
                       child: TextField(
                         controller: _budgetCost,
+                        inputFormatters: amountInputFormatters,
                         decoration: const InputDecoration(
                           labelText: 'Budget cost (BHD)',
                         ),

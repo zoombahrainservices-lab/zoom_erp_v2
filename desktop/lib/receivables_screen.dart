@@ -5,6 +5,8 @@ import 'jobs_api.dart';
 import 'ledger_api.dart';
 import 'record_api.dart';
 import 'report_chart.dart';
+import 'list_report_pdf.dart';
+import 'local_files.dart';
 import 'report_excel.dart';
 import 'sales_api.dart';
 import 'shell/zoom_nav.dart';
@@ -199,7 +201,7 @@ class _ReceivablesScreenState extends State<ReceivablesScreen>
     _load();
   }
 
-  Future<void> _export() async {
+  Future<void> _export({bool reportPdf = false}) async {
     setState(() {
       _exporting = true;
       _notice = null;
@@ -304,23 +306,35 @@ class _ReceivablesScreenState extends State<ReceivablesScreen>
       final title = widget.customers
           ? 'Overdue customers and ageing'
           : 'Unpaid and overdue invoices';
-      final bytes = buildReportXlsx(
-        sheetName: widget.customers ? 'Customers' : 'Invoices',
-        title: title,
-        details: [
-          widget.companyName,
-          'As of ${page['as_of'] ?? _asOf.text}',
-          if ('${page['scope'] ?? ''}'.isNotEmpty) '${page['scope']}',
-        ],
-        headers: headers,
-        rows: body,
-        boldRows: {body.length - 1},
-        amountFrom: widget.customers ? 2 : 7,
-      );
-      final path = await saveWorkbookDownload(
-        '${workbookFilePart(title)}-${page['as_of'] ?? _asOf.text}.xlsx',
-        bytes,
-      );
+      final details = [
+        'As of ${page['as_of'] ?? _asOf.text}',
+        if ('${page['scope'] ?? ''}'.isNotEmpty) '${page['scope']}',
+      ];
+      final amountFrom = widget.customers ? 2 : 7;
+      final path = reportPdf
+          ? await saveToDownloads(
+              '${workbookFilePart(title)}-${page['as_of'] ?? _asOf.text}-report.pdf',
+              await buildListReportPdf(
+                title: title,
+                companyName: widget.companyName,
+                details: details,
+                headers: headers,
+                rows: body,
+                amountFrom: amountFrom,
+              ),
+            )
+          : await saveWorkbookDownload(
+              '${workbookFilePart(title)}-${page['as_of'] ?? _asOf.text}.xlsx',
+              buildReportXlsx(
+                sheetName: widget.customers ? 'Customers' : 'Invoices',
+                title: title,
+                details: [widget.companyName, ...details],
+                headers: headers,
+                rows: body,
+                boldRows: {body.length - 1},
+                amountFrom: amountFrom,
+              ),
+            );
       if (mounted) {
         setState(() => _notice = 'Saved to $path');
       }
@@ -388,7 +402,14 @@ class _ReceivablesScreenState extends State<ReceivablesScreen>
             ZoomActionItem(
               key: const Key('receivables-export'),
               label: _exporting ? 'Exporting...' : 'Export to Excel',
-              onPressed: _exporting ? null : _export,
+              onPressed: _exporting ? null : () => _export(),
+            ),
+            ZoomActionItem(
+              key: const Key('receivables-export-report'),
+              label: _exporting ? 'Exporting...' : 'Download report',
+              onPressed: _exporting
+                  ? null
+                  : () => _export(reportPdf: true),
             ),
           ],
           onRefresh: _load,

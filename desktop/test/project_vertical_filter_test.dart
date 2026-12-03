@@ -56,7 +56,7 @@ void main() {
     );
   });
 
-  testWidgets('the projects filter keeps one vertical in list and board', (
+  testWidgets('the projects filter keeps one vertical in the list', (
     tester,
   ) async {
     final requests = <Uri>[];
@@ -119,16 +119,8 @@ void main() {
       'logistics-id',
     );
 
-    await tester.tap(find.byKey(const Key('view-kanban')));
-    await tester.pumpAndSettle();
-    expect(find.text('MIT-001'), findsNothing);
-    expect(find.text('CAB-14'), findsOneWidget);
-    expect(find.text('SHIP-7'), findsOneWidget);
-    expect(find.text('Planned (1)'), findsOneWidget);
-    expect(find.text('Completed (1)'), findsOneWidget);
-    expect(find.byKey(const Key('board-pending')), findsNothing);
-    expect(find.byKey(const Key('board-in_progress')), findsNothing);
-    expect(find.byKey(const Key('board-cancelled')), findsNothing);
+    expect(find.byKey(const Key('view-list')), findsNothing);
+    expect(find.byKey(const Key('view-kanban')), findsNothing);
 
     await tester.tap(find.byKey(const Key('status-menu')));
     await tester.pumpAndSettle();
@@ -145,8 +137,6 @@ void main() {
     expect(find.text('EVN-999'), findsOneWidget);
     expect(find.text('CAB-14'), findsNothing);
     expect(find.text('MIT-001'), findsNothing);
-    expect(find.text('Planned (1)'), findsOneWidget);
-    expect(find.byKey(const Key('board-done')), findsNothing);
     expect(
       requests.where((uri) => uri.path.endsWith('/jobs')).last.queryParameters['vertical'],
       'unassigned',
@@ -156,23 +146,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(_menuItem('All verticals'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('board-pending')), findsOneWidget);
-    expect(find.byKey(const Key('board-planned')), findsOneWidget);
-    expect(find.byKey(const Key('board-in_progress')), findsOneWidget);
-    expect(find.byKey(const Key('board-done')), findsOneWidget);
-    expect(find.byKey(const Key('board-cancelled')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('status-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(_menuItem('Completed'));
-    await tester.pumpAndSettle();
-    expect(find.text('Completed (1)'), findsOneWidget);
+    expect(find.text('MIT-001'), findsOneWidget);
+    expect(find.text('CAB-14'), findsOneWidget);
     expect(find.text('SHIP-7'), findsOneWidget);
-    expect(find.byKey(const Key('board-done')), findsOneWidget);
-    expect(find.byKey(const Key('board-pending')), findsNothing);
-    expect(find.byKey(const Key('board-planned')), findsNothing);
-    expect(find.byKey(const Key('board-in_progress')), findsNothing);
-    expect(find.byKey(const Key('board-cancelled')), findsNothing);
+    expect(find.text('EVN-999'), findsOneWidget);
   });
 
   testWidgets('a logistics-only workspace hides the other vertical', (

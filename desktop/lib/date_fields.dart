@@ -25,6 +25,22 @@ String dateToApi(DateTime date) {
   return '${date.year}-$month-$day';
 }
 
+/// Newest document date first, then id, so report downloads stay in date order.
+List<Map<String, dynamic>> sortRowsNewestFirst(
+  List<Map<String, dynamic>> rows,
+  String dateKey,
+) {
+  final sorted = [...rows];
+  sorted.sort((left, right) {
+    final byDate = '${right[dateKey] ?? ''}'.compareTo('${left[dateKey] ?? ''}');
+    if (byDate != 0) {
+      return byDate;
+    }
+    return '${right['id'] ?? ''}'.compareTo('${left['id'] ?? ''}');
+  });
+  return sorted;
+}
+
 /// A stored date plus a number of calendar days, or the original text when
 /// it is not a real date.
 String dateAfterDays(String apiDate, int days) {

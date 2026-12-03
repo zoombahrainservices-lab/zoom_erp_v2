@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'field_error.dart';
 import 'ledger_api.dart';
 import 'money.dart';
@@ -449,7 +450,7 @@ class PartyEditorState extends State<PartyEditor> {
     _social.text = '${existing['social_media'] ?? ''}';
     _tax.text = '${existing['tax_identifier'] ?? ''}';
     final credit = existing['credit_limit'];
-    _creditLimit.text = credit == null ? '' : '$credit'.trim();
+    _creditLimit.text = credit == null ? '' : groupAmount('$credit'.trim());
     _customer = existing['is_customer'] == true;
     _supplier = existing['is_supplier'] == true;
     _active = existing['active'] != false;
@@ -819,6 +820,7 @@ class PartyEditorState extends State<PartyEditor> {
             child: TextField(
               key: const Key('party-credit-limit'),
               controller: _creditLimit,
+              inputFormatters: amountInputFormatters,
               enabled: !_busy,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,

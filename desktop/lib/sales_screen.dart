@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 
+import 'amount_input.dart';
 import 'attachments_panel.dart';
 import 'banking_api.dart';
 import 'commercial_pdf.dart';
@@ -21,6 +22,7 @@ import 'invoice_pack.dart';
 import 'invoice_payment_form.dart';
 import 'invoice_word.dart';
 import 'ledger_api.dart';
+import 'list_report_pdf.dart';
 import 'local_files.dart';
 import 'ledger_page.dart';
 import 'operation_recovery.dart';
@@ -161,6 +163,8 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   final _reason = TextEditingController();
   final _from = TextEditingController();
   final _to = TextEditingController();
+  final _listFrom = TextEditingController();
+  final _listTo = TextEditingController();
   final _asOf = TextEditingController();
   final _taxCode = TextEditingController();
   final _taxName = TextEditingController();
@@ -245,7 +249,10 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   final _selectedRows = <String>{};
   var _selecting = false;
   final _documentArtCache =
-      <String, Future<({Uint8List logo, Uint8List? stamp, Uint8List? signature})>>{};
+      <
+        String,
+        Future<({Uint8List logo, Uint8List? stamp, Uint8List? signature})>
+      >{};
 
   String? get _removalKind => switch (_area) {
     'invoices' => 'sales_invoice',
@@ -839,6 +846,8 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       _reason,
       _from,
       _to,
+      _listFrom,
+      _listTo,
       _asOf,
       _taxCode,
       _taxName,
@@ -1256,6 +1265,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       if (memory.search.isNotEmpty) 'search': memory.search,
       if (memory.filters['state'] != null) 'state': memory.filters['state']!,
       if (_cursors.last != null) 'cursor': _cursors.last!,
+      if (area == 'invoices' && _invoiceDateSortParam() != null)
+        'sort': _invoiceDateSortParam()!,
+      ..._listDateQuery(),
     };
     final pilot = _pilot;
     final path =
@@ -1310,8 +1322,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     }
   }
 
-  /// Every invoice matching the list search and status, not only this page.
-  Future<List<Map<String, dynamic>>> _everyInvoiceRow() async {
+  /// Every row matching the list search and filters, not only this page.
+  Future<List<Map<String, dynamic>>> _everyListRow([String? area]) async {
+    final target = area ?? _area;
     final memory = _memory;
     final rows = <Map<String, dynamic>>[];
     final seen = <String>{};
@@ -1322,13 +1335,18 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         if (memory.search.isNotEmpty) 'search': memory.search,
         'state': ?memory.filters['state'],
         'cursor': ?cursor,
+        if (target == 'invoices' && _invoiceDateSortParam() != null)
+          'sort': _invoiceDateSortParam()!,
+        if (target == 'invoices') ..._listDateQuery(),
       };
-      final collection = _pilot ? 'invoice-rows' : 'invoices';
+      final collection = target == 'invoices' && _pilot
+          ? 'invoice-rows'
+          : target;
       final page = await widget.sales.get(
         widget.token,
         'companies/${widget.companyId}/$collection?${Uri(queryParameters: parameters).query}',
       );
-      final batch = _rows(page['invoices']);
+      final batch = _rows(page[target]);
       if (batch.isEmpty) {
         break;
       }
@@ -1342,6 +1360,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     return rows;
   }
 
+  Future<List<Map<String, dynamic>>> _everyInvoiceRow() =>
+      _everyListRow('invoices');
+
   String _invoiceStatus(Map<String, dynamic> row) {
     if (row['overdue'] == true) {
       return 'Overdue';
@@ -1349,40 +1370,62 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     return settlementLabel('${row['settlement'] ?? row['state'] ?? ''}');
   }
 
-  Future<void> _downloadInvoiceList({required bool pdf}) async {
-    if (_area != 'invoices' || _busy) {
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _notice = pdf
-          ? 'Downloading invoice PDFs from the server...'
-          : 'Preparing the invoice list...';
-    });
+  BigInt _moneyOf(Object? value) {
     try {
-      if (pdf) {
-        // Fast path: one list fetch, then many small server PDF downloads in
-        // parallel (branded client PDFs were too slow for hundreds of invoices).
-        await _downloadInvoicePdfsZip();
-        return;
-      }
+      return parseBhd('${value ?? '0'}');
+    } on MoneyException {
+      return BigInt.zero;
+    }
+  }
 
-      final rows = await _everyInvoiceRow();
-      if (!mounted) {
-        return;
-      }
-      if (rows.isEmpty) {
-        setState(() {
-          _busy = false;
-          _error = 'There are no invoices to download.';
-        });
-        return;
-      }
-      final bytes = buildReportXlsx(
-        sheetName: 'Invoices',
-        title: 'Sales invoices',
-        headers: const [
+  String _listReportDetail(String label) {
+    final from = _memory.filters['from'] ?? '';
+    final to = _memory.filters['to'] ?? '';
+    if (from.isEmpty && to.isEmpty) {
+      return 'All $label';
+    }
+    return 'From ${from.isEmpty ? '…' : from} to ${to.isEmpty ? '…' : to}';
+  }
+
+  (String title, String fileStem, List<String> headers, int amountFrom,
+      List<List<String>> Function(List<Map<String, dynamic>>) buildRows)
+  _listReportSpec() {
+    return switch (_area) {
+      'receipts' => (
+        'Payments received',
+        'sales-receipts',
+        const [
+          'Date',
+          'Number',
+          'Customer',
+          'Reference',
+          'Where received',
+          'Status',
+          'Received',
+          'Still on account',
+        ],
+        6,
+        _receiptReportRows,
+      ),
+      'quotations' => (
+        'Quotations',
+        'sales-quotations',
+        const [
+          'Date',
+          'Number',
+          'Reference',
+          'Customer',
+          'Operation ref.',
+          'Status',
+          'Total',
+        ],
+        6,
+        _quotationReportRows,
+      ),
+      _ => (
+        'Sales invoices',
+        'sales-invoices',
+        const [
           'Invoice date',
           'Number',
           'Customer',
@@ -1391,28 +1434,192 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
           'Total',
           'Outstanding',
         ],
-        amountFrom: 5,
-        rows: [
-          for (final row in rows)
-            [
-              _day(row['invoice_date']),
-              _numberOf(row),
-              '${row['customer_name'] ?? ''}',
-              _day(row['due_date']),
-              _invoiceStatus(row),
-              '${row['total'] ?? ''}',
-              '${row['outstanding'] ?? ''}',
-            ],
-        ],
-      );
-      final saved = await saveToDownloads('sales-invoices.xlsx', bytes);
+        5,
+        _invoiceReportRows,
+      ),
+    };
+  }
+
+  List<List<String>> _invoiceReportRows(List<Map<String, dynamic>> rows) {
+    var total = BigInt.zero;
+    var outstanding = BigInt.zero;
+    final table = <List<String>>[];
+    for (final row in rows) {
+      total += _moneyOf(row['total']);
+      outstanding += _moneyOf(row['outstanding']);
+      table.add([
+        _day(row['invoice_date']),
+        _numberOf(row),
+        '${row['customer_name'] ?? ''}',
+        _day(row['due_date']),
+        _invoiceStatus(row),
+        '${row['total'] ?? ''}',
+        '${row['outstanding'] ?? ''}',
+      ]);
+    }
+    table.add([
+      '',
+      '',
+      '',
+      '',
+      'Total of ${rows.length}',
+      formatBhd(total),
+      formatBhd(outstanding),
+    ]);
+    return table;
+  }
+
+  List<List<String>> _receiptReportRows(List<Map<String, dynamic>> rows) {
+    var amount = BigInt.zero;
+    var unallocated = BigInt.zero;
+    final table = <List<String>>[];
+    for (final row in rows) {
+      amount += _moneyOf(row['amount']);
+      unallocated += _moneyOf(row['unallocated_amount']);
+      table.add([
+        _day(row['receipt_date']),
+        _numberOf(row),
+        '${row['customer_name'] ?? ''}',
+        '${row['reference'] ?? ''}',
+        _whereReceived(row),
+        _receiptStatus(row),
+        '${row['amount'] ?? ''}',
+        '${row['unallocated_amount'] ?? ''}',
+      ]);
+    }
+    table.add([
+      '',
+      '',
+      '',
+      '',
+      '',
+      'Total of ${rows.length}',
+      formatBhd(amount),
+      formatBhd(unallocated),
+    ]);
+    return table;
+  }
+
+  List<List<String>> _quotationReportRows(List<Map<String, dynamic>> rows) {
+    var total = BigInt.zero;
+    final table = <List<String>>[];
+    for (final row in rows) {
+      total += _moneyOf(row['total']);
+      table.add([
+        _day(row['quotation_date']),
+        _numberOf(row),
+        '${row['reference'] ?? ''}',
+        '${row['customer_name'] ?? ''}',
+        '${row['operation_reference'] ?? ''}',
+        zoomStateLabel('${row['state'] ?? ''}'),
+        '${row['total'] ?? ''}',
+      ]);
+    }
+    table.add([
+      '',
+      '',
+      '',
+      '',
+      '',
+      'Total of ${rows.length}',
+      formatBhd(total),
+    ]);
+    return table;
+  }
+
+  Future<void> _downloadListReport({required bool reportPdf}) async {
+    if (!_listAreas.contains(_area) || _busy) {
+      return;
+    }
+    final area = _area;
+    final spec = _listReportSpec();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = reportPdf
+          ? 'Preparing the ${spec.$1.toLowerCase()} report...'
+          : 'Preparing the ${spec.$1.toLowerCase()} list...';
+    });
+    try {
+      final dateKey = switch (area) {
+        'receipts' => 'receipt_date',
+        'quotations' => 'quotation_date',
+        _ => 'invoice_date',
+      };
+      final rows = sortRowsNewestFirst(await _everyListRow(area), dateKey);
+      if (!mounted) {
+        return;
+      }
+      if (rows.isEmpty) {
+        setState(() {
+          _busy = false;
+          _error = 'There are no ${spec.$1.toLowerCase()} to download.';
+        });
+        return;
+      }
+      final table = spec.$5(rows);
+      final detail = _listReportDetail(spec.$1.toLowerCase());
+      final saved = reportPdf
+          ? await saveToDownloads(
+              '${spec.$2}-report.pdf',
+              await buildListReportPdf(
+                title: spec.$1,
+                companyName: widget.companyName,
+                details: [detail, 'Total of ${rows.length}'],
+                headers: spec.$3,
+                rows: table,
+                amountFrom: spec.$4,
+              ),
+            )
+          : await saveToDownloads(
+              '${spec.$2}.xlsx',
+              buildReportXlsx(
+                sheetName: spec.$1,
+                title: spec.$1,
+                details: [detail],
+                headers: spec.$3,
+                amountFrom: spec.$4,
+                boldRows: {table.length - 1},
+                rows: table,
+              ),
+            );
       if (!mounted) {
         return;
       }
       setState(() {
         _busy = false;
-        _notice = '$saved ${rows.length} invoices.';
+        _notice = '$saved ${rows.length} ${spec.$1.toLowerCase()}.';
       });
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = 'The download could not be saved.';
+      });
+    }
+  }
+
+  Future<void> _startInvoicePdfsZip() async {
+    if (_area != 'invoices' || _busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = 'Downloading invoice PDFs from the server...';
+    });
+    try {
+      await _downloadInvoicePdfsZip();
     } on LedgerException catch (error) {
       if (!mounted) {
         return;
@@ -1440,6 +1647,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       'limit': '10000',
       if (memory.search.isNotEmpty) 'search': memory.search,
       'state': ?memory.filters['state'],
+      ..._listDateQuery(),
     };
     final query = Uri(queryParameters: parameters).query;
     final bulkPath = query.isEmpty
@@ -1599,18 +1807,18 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         return;
       }
       final rowsById = {for (final row in listed) '${row['id']}': row};
-      final customers = ids
-          .map((id) {
-            final name = '${rowsById[id]?['customer_name'] ?? ''}'.trim();
-            return name.isEmpty ? id : name;
-          })
-          .toSet();
+      final customers = ids.map((id) {
+        final name = '${rowsById[id]?['customer_name'] ?? ''}'.trim();
+        return name.isEmpty ? id : name;
+      }).toSet();
       if (invoicePackNeedsConfirm(customers)) {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('Download as one PDF'),
-            content: Text(invoicePackConfirmMessage(ids.length, customers.length)),
+            content: Text(
+              invoicePackConfirmMessage(ids.length, customers.length),
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -2036,9 +2244,11 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
                   : line.description.text.trim(),
               'quantity': line.quantity.text.trim(),
               'unit': line.unit,
-              'unit_price': line.price.text.trim(),
+              'unit_price': plainAmount(line.price.text),
               'discount_kind': line.discountKind,
-              'discount_value': line.discount.text.trim(),
+              'discount_value': line.discountKind == 'percent'
+                  ? line.discount.text.trim()
+                  : plainAmount(line.discount.text),
               'tax_code_id': line.taxCodeId,
               'revenue_account_id': _area == 'invoices'
                   ? (line.revenueAccountId ?? _revenueAccountId)
@@ -2333,6 +2543,20 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       }
       if (line.price.text.trim().isEmpty) {
         _invoiceErrors['lines[$index].unit_price'] = 'Enter the unit price.';
+      } else {
+        try {
+          plainAmount(line.price.text);
+        } on MoneyException catch (error) {
+          _invoiceErrors['lines[$index].unit_price'] = error.message;
+        }
+      }
+      if (line.discountKind != 'percent' &&
+          line.discount.text.trim().isNotEmpty) {
+        try {
+          plainAmount(line.discount.text);
+        } on MoneyException catch (error) {
+          _invoiceErrors['lines[$index].discount_value'] = error.message;
+        }
       }
       if (_area == 'invoices' &&
           (line.revenueAccountId ?? _revenueAccountId) == null) {
@@ -2609,7 +2833,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         );
       }).toList();
       final totals = sumSalesLines(priced);
-      return 'Subtotal ${formatBhd(totals.subtotal)}  Discount ${formatBhd(totals.discount)}  Tax ${formatBhd(totals.tax)}  Total ${formatBhd(totals.total)}';
+      return 'Subtotal ${displayBhd(totals.subtotal)}  Discount ${displayBhd(totals.discount)}  Tax ${displayBhd(totals.tax)}  Total ${displayBhd(totals.total)}';
     } on MoneyException catch (error) {
       return error.message;
     }
@@ -2921,6 +3145,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         label: 'Invoice date',
         text: (row) => _day(row['invoice_date']),
         width: 110,
+        sortable: true,
       ),
       number,
       customer,
@@ -2929,6 +3154,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         label: 'Due date',
         text: (row) => _day(row['due_date']),
         width: 110,
+        sortable: true,
       ),
       ZoomColumn(
         id: 'status',
@@ -2978,6 +3204,72 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     };
   }
 
+  Map<String, String> _listDateQuery() {
+    final memory = _memory;
+    final from = memory.filters['from'] ?? '';
+    final to = memory.filters['to'] ?? '';
+    return {if (from.isNotEmpty) 'from': from, if (to.isNotEmpty) 'to': to};
+  }
+
+  void _applyListDates() {
+    final from = _listFrom.text.trim();
+    final to = _listTo.text.trim();
+    if (from.isNotEmpty && dateFromApi(from) == null) {
+      setState(() => _listError = 'Enter the start date as a real date.');
+      return;
+    }
+    if (to.isNotEmpty && dateFromApi(to) == null) {
+      setState(() => _listError = 'Enter the end date as a real date.');
+      return;
+    }
+    final memory = _memory;
+    if (from.isEmpty) {
+      memory.filters.remove('from');
+    } else {
+      memory.filters['from'] = from;
+    }
+    if (to.isEmpty) {
+      memory.filters.remove('to');
+    } else {
+      memory.filters['to'] = to;
+    }
+    _restartList();
+  }
+
+  void _clearListDates() {
+    _listFrom.clear();
+    _listTo.clear();
+    final memory = _memory;
+    memory.filters.remove('from');
+    memory.filters.remove('to');
+    _restartList();
+  }
+
+  /// Null until a date heading is clicked. Until then the list stays in the
+  /// order rows were added, newest first.
+  String? _invoiceDateSortParam() {
+    final column = _memory.sort;
+    if (column == null) {
+      return null;
+    }
+    final newest = !_memory.ascending;
+    if (column == 'due') {
+      return newest ? 'due_date' : 'due_date_asc';
+    }
+    return newest ? 'invoice_date' : 'invoice_date_asc';
+  }
+
+  void _sortInvoicesByDate(String column) {
+    final memory = _memory;
+    if (memory.sort == column) {
+      memory.ascending = !memory.ascending;
+    } else {
+      memory.sort = column;
+      memory.ascending = false;
+    }
+    _restartList();
+  }
+
   void _setStateFilter(String? state) {
     final memory = _memory;
     setState(() {
@@ -2993,9 +3285,13 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   Widget _list() {
     if (_listArea != _area && !_listLoading) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _loadList();
+        if (!mounted) {
+          return;
         }
+        final memory = _memory;
+        _listFrom.text = memory.filters['from'] ?? '';
+        _listTo.text = memory.filters['to'] ?? '';
+        _loadList();
       });
     }
     final memory = _memory;
@@ -3012,7 +3308,10 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         : null;
     final first = rows.isEmpty ? 0 : (_cursors.length - 1) * _pageSize + 1;
     final next = page['next_cursor'];
-    final searching = memory.search.isNotEmpty || state != null;
+    final from = memory.filters['from'];
+    final to = memory.filters['to'];
+    final searching =
+        memory.search.isNotEmpty || state != null || from != null || to != null;
     final empty = _area == 'receipts'
         ? (searching ? 'No payments match.' : 'No payments yet.')
         : searching
@@ -3033,6 +3332,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
           : null,
       totals: _listTotals(),
       totalsLabel: total == null ? 'Total' : 'Total of $total',
+      sortColumn: _area == 'invoices' ? _memory.sort : null,
+      ascending: _memory.ascending,
+      onSort: _area == 'invoices' ? _sortInvoicesByDate : null,
       bulkActions: _canWrite && _removalKind != null
           ? [
               ZoomBulkAction(
@@ -3094,20 +3396,27 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
           extraKey: const Key('sales-reset-invoices'),
           onExtra: _busy || _area != 'invoices' ? null : _resetImportedInvoices,
           toolbarActions: [
-            if (_area == 'invoices') ...[
+            if (_listAreas.contains(_area)) ...[
               ZoomActionItem(
-                key: const Key('sales-download-excel'),
+                key: Key('sales-download-excel-$_area'),
                 label: 'Download Excel',
                 onPressed: _busy
                     ? null
-                    : () => _downloadInvoiceList(pdf: false),
+                    : () => _downloadListReport(reportPdf: false),
               ),
+              ZoomActionItem(
+                key: Key('sales-download-report-$_area'),
+                label: 'Download report',
+                onPressed: _busy
+                    ? null
+                    : () => _downloadListReport(reportPdf: true),
+              ),
+            ],
+            if (_area == 'invoices') ...[
               ZoomActionItem(
                 key: const Key('sales-download-pdf'),
                 label: 'Download invoice PDFs',
-                onPressed: _busy
-                    ? null
-                    : () => _downloadInvoiceList(pdf: true),
+                onPressed: _busy ? null : _startInvoicePdfsZip,
               ),
               ZoomActionItem(
                 key: const Key('sales-download-one-pdf'),
@@ -3137,6 +3446,12 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
                   label: 'Status',
                   value: stateLabel,
                   onRemove: () => _setStateFilter(null),
+                ),
+              if (from != null || to != null)
+                ZoomFacet(
+                  label: 'Dates',
+                  value: '${from ?? '…'} to ${to ?? '…'}',
+                  onRemove: _clearListDates,
                 ),
             ],
             filters: [
@@ -3170,6 +3485,24 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
                     _loadList();
                   }
                 : null,
+          ),
+        ),
+        const SizedBox(height: 12),
+        AccountingDateRange(
+          from: _listFrom,
+          to: _listTo,
+          enabled: !_busy && !_listLoading,
+          startLabel: 'From',
+          endLabel: 'To',
+          onPreset: (_) => _applyListDates(),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ZoomOutlineButton(
+            key: const Key('sales-apply-dates'),
+            label: 'Apply dates',
+            onPressed: _busy || _listLoading ? null : _applyListDates,
           ),
         ),
         const SizedBox(height: 12),
@@ -4514,6 +4847,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         FieldErrorText(_invoiceErrors['lines[$index].unit_price']),
         TextField(
           controller: line.price,
+          inputFormatters: amountInputFormatters,
           enabled: !issued && !_busy,
           onChanged: issued || _busy
               ? null
@@ -4946,9 +5280,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       return '0.000';
     }
     try {
-      return formatBhd(parseBhd(trimmed));
+      return displayBhd(parseBhd(trimmed));
     } on MoneyException {
-      return trimmed;
+      return groupMoneyLabel(trimmed);
     }
   }
 
@@ -5587,6 +5921,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         ),
         TextField(
           controller: line.price,
+          inputFormatters: amountInputFormatters,
           decoration: const InputDecoration(labelText: 'Unit price'),
         ),
         DropdownButtonFormField<String>(
@@ -5601,6 +5936,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         ),
         TextField(
           controller: line.discount,
+          inputFormatters: line.discountKind == 'percent'
+              ? null
+              : amountInputFormatters,
           decoration: const InputDecoration(labelText: 'Discount value'),
         ),
         DropdownButtonFormField<String>(
@@ -6501,6 +6839,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         _invoiceMenu(),
         TextField(
           controller: _allocateAmount,
+          inputFormatters: amountInputFormatters,
           decoration: const InputDecoration(labelText: 'Allocation amount'),
         ),
         const SizedBox(height: 8),
@@ -6624,10 +6963,14 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       line.description.text = row['description'] as String? ?? '';
       line.quantity.text = row['quantity'] as String? ?? '1';
       line.unit = row['unit'] as String? ?? '';
-      line.price.text =
-          '${row['foreign_unit_price'] ?? row['unit_price'] ?? ''}';
+      line.price.text = groupAmount(
+        '${row['foreign_unit_price'] ?? row['unit_price'] ?? ''}',
+      );
       line.discountKind = row['discount_kind'] as String? ?? 'amount';
-      line.discount.text = row['discount_value'] as String? ?? '0';
+      final savedDiscount = row['discount_value'] as String? ?? '0';
+      line.discount.text = line.discountKind == 'percent'
+          ? savedDiscount
+          : groupAmount(savedDiscount);
       line.taxCodeId = row['tax_code_id'] as String?;
       final treatment = row['tax_treatment'] as String?;
       if (treatment == 'standard' && _rateIs(row['tax_rate'], 5)) {
@@ -6768,7 +7111,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         'allocations': [
           {
             'invoice_id': _allocateInvoiceId,
-            'amount': _allocateAmount.text.trim(),
+            'amount': plainAmount(_allocateAmount.text),
           },
         ],
       },

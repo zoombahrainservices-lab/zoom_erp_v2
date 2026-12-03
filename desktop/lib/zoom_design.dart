@@ -2,6 +2,55 @@ import 'package:flutter/material.dart';
 
 import 'connection_screen.dart';
 import 'field_error.dart';
+import 'money.dart';
+
+final _sortApiDate = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
+final _sortDisplayDate = RegExp(r'^(\d{2})/(\d{2})/(\d{4})$');
+
+DateTime? _sortDate(String value) {
+  final text = value.trim();
+  final api = _sortApiDate.firstMatch(text);
+  if (api != null) {
+    return DateTime.utc(
+      int.parse(api.group(1)!),
+      int.parse(api.group(2)!),
+      int.parse(api.group(3)!),
+    );
+  }
+  final shown = _sortDisplayDate.firstMatch(text);
+  if (shown == null) {
+    return null;
+  }
+  return DateTime.utc(
+    int.parse(shown.group(3)!),
+    int.parse(shown.group(2)!),
+    int.parse(shown.group(1)!),
+  );
+}
+
+/// Blank dates stay at the bottom. Real dates compare in [ascending] order.
+int compareDisplayedValues(
+  String left,
+  String right, {
+  required bool ascending,
+}) {
+  final ad = _sortDate(left);
+  final bd = _sortDate(right);
+  if (ad != null || bd != null) {
+    if (ad == null) {
+      return 1;
+    }
+    if (bd == null) {
+      return -1;
+    }
+    final result = ad.compareTo(bd);
+    return ascending ? result : -result;
+  }
+  final result = left.trim().toLowerCase().compareTo(
+    right.trim().toLowerCase(),
+  );
+  return ascending ? result : -result;
+}
 
 /// Shared layout for every screen.
 ///
@@ -309,7 +358,12 @@ ThemeData zoomTheme() {
 }
 
 class ZoomAmountRow extends StatelessWidget {
-  const ZoomAmountRow(this.label, this.amount, {this.strong = false, super.key});
+  const ZoomAmountRow(
+    this.label,
+    this.amount, {
+    this.strong = false,
+    super.key,
+  });
 
   final String label;
   final String amount;
@@ -324,7 +378,7 @@ class ZoomAmountRow extends StatelessWidget {
         children: [
           Expanded(child: Text(label, style: style)),
           Text(
-            amount.isEmpty ? '—' : amount,
+            amount.isEmpty ? '—' : groupMoneyLabel(amount),
             textAlign: TextAlign.right,
             style: style,
           ),
@@ -655,6 +709,53 @@ class _ZoomTableState extends State<ZoomTable> {
   static const _lockedRowHeight = 40.0;
 
   final _scroll = ScrollController();
+  int? _sortColumn;
+  var _ascending = false;
+
+  bool _isDateHeader(int index) {
+    if (index < 0 || index >= widget.headers.length) {
+      return false;
+    }
+    final label = widget.headers[index].toLowerCase();
+    return label == 'date' || label.contains('date');
+  }
+
+  void _toggleSort(int index) {
+    setState(() {
+      if (_sortColumn == index) {
+        _ascending = !_ascending;
+      } else {
+        _sortColumn = index;
+        _ascending = false;
+      }
+    });
+  }
+
+  List<int> _rowOrder() {
+    final order = [
+      for (var index = 0; index < widget.rows.length; index += 1) index,
+    ];
+    final column = _sortColumn;
+    if (column == null || !_isDateHeader(column)) {
+      return order;
+    }
+    order.sort((a, b) {
+      final left = column < widget.rows[a].length ? widget.rows[a][column] : '';
+      final right = column < widget.rows[b].length
+          ? widget.rows[b][column]
+          : '';
+      return compareDisplayedValues(left, right, ascending: _ascending);
+    });
+    return order;
+  }
+
+  String _headerText(int index) {
+    final label = widget.headers[index];
+    if (_sortColumn != index) {
+      return label;
+    }
+    return _ascending ? '$label \u2191' : '$label \u2193';
+  }
 
   @override
   void dispose() {
@@ -688,6 +789,8 @@ class _ZoomTableState extends State<ZoomTable> {
         scrollDirection: Axis.horizontal,
         child: DataTable(
           showCheckboxColumn: false,
+          sortColumnIndex: _sortColumn,
+          sortAscending: _ascending,
           headingRowHeight: 40,
           dataRowMinHeight: 40,
           dataRowMaxHeight: 56,
@@ -700,6 +803,9 @@ class _ZoomTableState extends State<ZoomTable> {
               DataColumn(
                 numeric: _isAmount(index),
                 label: Text(widget.headers[index], style: ZoomType.tableHeader),
+                onSort: _isDateHeader(index)
+                    ? (columnIndex, _) => _toggleSort(columnIndex)
+                    : null,
               ),
             if (trailing != null)
               DataColumn(
@@ -710,13 +816,20 @@ class _ZoomTableState extends State<ZoomTable> {
               ),
           ],
           rows: [
-            for (var index = 0; index < widget.rows.length; index += 1)
+            for (final index in _rowOrder())
               DataRow(
                 onSelectChanged: widget.onRowTap == null
                     ? null
                     : (_) => widget.onRowTap!(index),
                 cells: [
-                  for (final cell in widget.rows[index]) DataCell(Text(cell)),
+                  for (
+                    var column = 0;
+                    column < widget.rows[index].length;
+                    column += 1
+                  )
+                    DataCell(
+                      Text(_shownCell(column, widget.rows[index][column])),
+                    ),
                   if (trailing != null)
                     DataCell(
                       SizedBox(
@@ -760,15 +873,15 @@ class _ZoomTableState extends State<ZoomTable> {
           children: [
             for (var index = 0; index < widget.headers.length; index += 1)
               _fitCell(
-                widget.headers[index],
+                _headerText(index),
                 header: true,
                 end: _isAmount(index),
+                onTap: _isDateHeader(index) ? () => _toggleSort(index) : null,
               ),
-            if (trailing != null)
-              _fitCell('Actions', header: true, end: true),
+            if (trailing != null) _fitCell('Actions', header: true, end: true),
           ],
         ),
-        for (var index = 0; index < rowCount; index += 1)
+        for (final index in _fittedRowIndexes(rowCount))
           if (index < widget.rows.length)
             TableRow(
               children: [
@@ -778,7 +891,7 @@ class _ZoomTableState extends State<ZoomTable> {
                   column += 1
                 )
                   _fitCell(
-                    widget.rows[index][column],
+                    _shownCell(column, widget.rows[index][column]),
                     header: false,
                     end: _isAmount(column),
                     onTap: widget.onRowTap == null
@@ -799,10 +912,25 @@ class _ZoomTableState extends State<ZoomTable> {
     );
   }
 
+  List<int> _fittedRowIndexes(int rowCount) {
+    final data = _rowOrder();
+    if (rowCount <= data.length) {
+      return data;
+    }
+    return [
+      ...data,
+      for (var index = data.length; index < rowCount; index += 1) index,
+    ];
+  }
+
   bool _isAmount(int index) {
     return widget.amountFrom != null &&
         index >= widget.amountFrom! &&
         (widget.amountUntil == null || index < widget.amountUntil!);
+  }
+
+  String _shownCell(int column, String text) {
+    return _isAmount(column) ? groupAmount(text) : text;
   }
 
   Widget _fitCell(

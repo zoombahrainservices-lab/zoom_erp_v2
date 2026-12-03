@@ -53,6 +53,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(jobs)
         .merge(crate::project_allocation_import::routes())
         .merge(crate::business_results::routes())
+        .merge(crate::rental_results::routes())
         .merge(crate::project_reports::routes())
         .merge(crate::assets::routes())
         .merge(crate::operations::routes())

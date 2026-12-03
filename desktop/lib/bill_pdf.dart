@@ -140,6 +140,7 @@ Future<Uint8List> buildExpensePdf(
   LedgerApi? ledger,
   String? token,
   String? companyId,
+  Uint8List? logoPng,
 }) async {
   final number = _text(expense['document_number'], empty: 'Draft');
   final method = switch ('${expense['payment_method'] ?? ''}') {
@@ -148,7 +149,8 @@ Future<Uint8List> buildExpensePdf(
     'cheque' => 'Cheque',
     _ => '-',
   };
-  final logo = await companyLogoPng(ledger, token ?? '', companyId ?? '');
+  final logo =
+      logoPng ?? await companyLogoPng(ledger, token ?? '', companyId ?? '');
   final items = expense['lines'];
   final posted = '${expense['state'] ?? ''}'.toLowerCase() == 'posted';
   final payee = _text(
