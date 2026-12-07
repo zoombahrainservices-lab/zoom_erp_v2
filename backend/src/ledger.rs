@@ -608,11 +608,11 @@ pub async fn list_journals(
            AND ($3::date IS NULL OR accounting_date >= $3::date)
            AND ($4::date IS NULL OR accounting_date <= $4::date)
            AND (
-                $5::timestamptz IS NULL
-                OR (created_at, id) < ($5::timestamptz, $6::uuid)
+                $5::date IS NULL
+                OR (COALESCE(accounting_date, 'infinity'::date), id) < ($5::date, $6::uuid)
            )
            AND ($8::uuid[] IS NULL OR vertical_id = ANY($8::uuid[]) OR ($9::boolean AND vertical_id IS NULL))
-         ORDER BY created_at DESC, id DESC
+         ORDER BY COALESCE(accounting_date, 'infinity'::date) DESC, id DESC
          LIMIT $7",
     )
     .bind(company_id)
@@ -628,7 +628,11 @@ pub async fn list_journals(
     .await
     .map_err(database)?;
     let next = if rows.len() as i64 == limit {
-        rows.last().map(|row| format!("{}|{}", row.5, row.0))
+        // Newest accounting date first. Undated drafts sort above every date.
+        rows.last().map(|row| {
+            let date = row.1.as_deref().unwrap_or("infinity");
+            format!("{date}|{}", row.0)
+        })
     } else {
         None
     };

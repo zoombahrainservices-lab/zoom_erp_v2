@@ -183,6 +183,7 @@ class ZoomControlPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final phone = zoomPhone(context);
     final buttons = Wrap(
+      alignment: phone ? WrapAlignment.start : WrapAlignment.end,
       spacing: 8,
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -303,13 +304,22 @@ class ZoomControlPanel extends StatelessWidget {
               buttons,
             ],
           )
-        : Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Flexible(child: ZoomBreadcrumbs(crumbs)),
-              const SizedBox(width: 16),
-              buttons,
-            ],
+        // The buttons wrap onto a second line instead of running past the
+        // edge when a screen has more of them than the width allows.
+        : LayoutBuilder(
+            builder: (context, constraints) => Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Flexible(child: ZoomBreadcrumbs(crumbs)),
+                const SizedBox(width: 16),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * 0.75,
+                  ),
+                  child: buttons,
+                ),
+              ],
+            ),
           );
     final bottom = <Widget>[];
     if (search != null || pager != null || views.length > 1) {

@@ -110,7 +110,7 @@ class _JournalItemsViewState extends State<JournalItemsView> {
               ZoomColumn(
                 id: 'account',
                 label: 'Account',
-                text: (line) => '${line.accountCode} ${line.accountName}',
+                text: (line) => line.accountName,
                 width: 220,
                 flex: 2,
               ),

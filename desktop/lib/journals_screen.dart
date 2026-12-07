@@ -512,7 +512,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
     if (lines == null || index < 0 || index >= lines.length) {
       return 'Account';
     }
-    return '${lines[index].accountCode} ${lines[index].accountName}';
+    return lines[index].accountName;
   }
 
   Future<void> _post() async {
@@ -1179,10 +1179,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
         for (final account in choices)
           DropdownMenuItem(
             value: account.id,
-            child: Text(
-              '${account.code} ${account.name}',
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: Text(account.name, overflow: TextOverflow.ellipsis),
           ),
       ],
       onChanged: readOnly || _busy

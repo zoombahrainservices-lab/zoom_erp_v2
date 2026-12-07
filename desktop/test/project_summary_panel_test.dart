@@ -294,13 +294,13 @@ void main() {
       for (final figure in ProjectFigure.values) figure: _value(tester, figure),
     };
     expect(values, {
-      ProjectFigure.invoiced: 'BHD 3000.000',
-      ProjectFigure.costs: 'BHD 1000.000',
-      ProjectFigure.profit: 'BHD 2000.000',
+      ProjectFigure.invoiced: 'BHD 3,000.000',
+      ProjectFigure.costs: 'BHD 1,000.000',
+      ProjectFigure.profit: 'BHD 2,000.000',
       ProjectFigure.margin: '66.67%',
-      ProjectFigure.received: 'BHD 1500.000',
+      ProjectFigure.received: 'BHD 1,500.000',
       ProjectFigure.paid: 'BHD 500.000',
-      ProjectFigure.customerOpen: 'BHD 1500.000',
+      ProjectFigure.customerOpen: 'BHD 1,500.000',
       ProjectFigure.supplierOpen: 'BHD 500.000',
     });
 
@@ -377,6 +377,6 @@ void main() {
       'document_id': 'inv-1',
     });
     expect(find.textContaining('were not changed'), findsOneWidget);
-    expect(_value(tester, ProjectFigure.invoiced), 'BHD 3000.000');
+    expect(_value(tester, ProjectFigure.invoiced), 'BHD 3,000.000');
   });
 }

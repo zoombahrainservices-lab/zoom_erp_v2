@@ -194,4 +194,88 @@ mod tests {
         assert!(!allows("viewer", "view_project_costs"));
         assert!(permissions_for("platform_admin").is_empty());
     }
+
+    const ROLES: [&str; 3] = ["company_administrator", "accountant", "viewer"];
+
+    /// Posting functions call SQL `role_allows`, the API calls `allows`. Any
+    /// permission named anywhere in the migrations must get the same answer
+    /// from both, so a new SQL check can never refuse a role the API admits,
+    /// or admit one the API refuses.
+    #[test]
+    fn sql_role_allows_matches_the_rust_permissions() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("migrations folder")
+            .map(|entry| entry.expect("migration entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+            .collect();
+        files.sort();
+        let sql: Vec<String> = files
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("migration text"))
+            .collect();
+
+        // The latest definition is the one in force.
+        let definition = sql
+            .iter()
+            .rev()
+            .find_map(|text| {
+                let start = text.find("FUNCTION public.role_allows(")?;
+                let body = &text[start..];
+                let open = body.find("$$")? + 2;
+                let close = body[open..].find("$$")? + open;
+                Some(body[open..close].to_owned())
+            })
+            .expect("role_allows is defined in a migration");
+        assert!(
+            definition.contains("ELSE false"),
+            "unknown roles must be refused"
+        );
+
+        let granted = |role: &str| -> Vec<String> {
+            let marker = format!("WHEN '{role}' THEN p_permission IN (");
+            let Some(start) = definition.find(&marker) else {
+                return Vec::new();
+            };
+            let list = &definition[start + marker.len()..];
+            let list = &list[..list.find(')').expect("closing parenthesis")];
+            list.split(',')
+                .map(|name| name.trim().trim_matches('\'').to_owned())
+                .filter(|name| !name.is_empty())
+                .collect()
+        };
+
+        let catalogue: Vec<&str> = ROLES
+            .iter()
+            .flat_map(|role| permissions_for(role).iter().copied())
+            .collect();
+        for role in ROLES {
+            for name in granted(role) {
+                assert!(
+                    catalogue.contains(&name.as_str()),
+                    "role_allows grants `{name}`, which the API does not know"
+                );
+            }
+        }
+        assert!(
+            !granted("company_administrator").is_empty(),
+            "role_allows was not parsed"
+        );
+
+        let named: Vec<&str> = catalogue
+            .iter()
+            .copied()
+            .filter(|name| sql.iter().any(|text| text.contains(&format!("'{name}'"))))
+            .collect();
+        assert!(named.contains(&"write_journals"));
+        for name in named {
+            for role in ROLES {
+                assert_eq!(
+                    granted(role).iter().any(|granted| granted == name),
+                    allows(role, name),
+                    "`{role}` / `{name}`: SQL role_allows and password::permissions_for disagree"
+                );
+            }
+        }
+    }
 }

@@ -406,7 +406,7 @@ void main() {
               {
                 'id': 'stock',
                 'code': '1400',
-                'name': 'Inventory',
+                'name': 'Stock on hand',
                 'account_type': 'asset',
                 'reporting_category': 'inventory',
                 'active': true,
@@ -504,12 +504,12 @@ void main() {
       find.byKey(const ValueKey('Inventory account-null-inventory')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1400 Inventory'), findsOneWidget);
-    expect(find.text('2100 Output VAT'), findsNothing);
-    expect(find.text('2000 Accounts Payable'), findsNothing);
-    expect(find.text('1000 Cash'), findsNothing);
-    expect(find.text('4000 Sales Revenue'), findsNothing);
-    await tester.tap(find.text('1400 Inventory'));
+    expect(find.text('Stock on hand'), findsOneWidget);
+    expect(find.text('Output VAT'), findsNothing);
+    expect(find.text('Accounts Payable'), findsNothing);
+    expect(find.text('Cash'), findsNothing);
+    expect(find.text('Sales Revenue'), findsNothing);
+    await tester.tap(find.text('Stock on hand'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Inventory'));
@@ -521,9 +521,9 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('Asset account-null-asset')));
     await tester.pumpAndSettle();
-    expect(find.text('1500 Equipment'), findsOneWidget);
-    expect(find.text('1000 Cash'), findsNothing);
-    expect(find.text('1400 Inventory'), findsNothing);
+    expect(find.text('Equipment'), findsOneWidget);
+    expect(find.text('Cash'), findsNothing);
+    expect(find.text('Stock on hand'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -636,8 +636,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('NBB — 1000 Cash'), findsOneWidget);
-    expect(find.text('1200 Accounts receivable'), findsNothing);
+    expect(find.text('NBB — Cash'), findsOneWidget);
+    expect(find.text('Accounts receivable'), findsNothing);
     expect(find.text('Settles'), findsNothing);
     await tester.tap(find.text('No bill — this stays as an advance'));
     await tester.pumpAndSettle();
@@ -1337,138 +1337,113 @@ void main() {
     expect(projectValueWasChosen(null, 'events'), isTrue);
     expect(projectValueWasChosen('events', 'events'), isFalse);
     expect(projectValueWasChosen(null, null), isFalse);
-    const purchases = LedgerAccount(
-      id: 'purchases',
-      code: '5000',
-      name: 'Purchases',
-      accountType: 'expense',
-      reportingCategory: 'cost_of_sales',
-      active: true,
-    );
-    const other = LedgerAccount(
-      id: 'other',
-      code: '7100',
-      name: 'Other expenses',
-      accountType: 'expense',
-      reportingCategory: 'other_expense',
-      active: true,
-    );
-    expect(determinedExpenseAccountId([purchases, other]), 'other');
-    expect(determinedExpenseAccountId([purchases, other]), 'other');
-    expect(
-      determinedExpenseAccountId([
-        purchases,
-        const LedgerAccount(
-          id: 'rent',
-          code: '6100',
-          name: 'Rent',
-          accountType: 'expense',
-          reportingCategory: 'operating_expense',
-          active: true,
-        ),
-      ]),
-      isNull,
-    );
-    expect(determinedExpenseAccountId([purchases]), 'purchases');
+    // The expense account is no longer picked on the screen (it preferred
+    // 7100 Other Expenses); the server resolves it from the category.
   });
 
-  testWidgets('a project cost collapses activity and keeps the payee separate', (
-    tester,
-  ) async {
-    const job = {
-      'id': 'job-1',
-      'code': 'MIT-001',
-      'name': 'MIT Event',
-      'stage': 'in_progress',
-      'organization_id': 'org-1',
-      'customer_name': 'MIT Client',
-      'vertical_code': 'EVN',
-    };
-    final client = MockClient((request) async {
-      final path = request.url.path;
-      if (path.endsWith('/jobs/job-1')) {
-        return http.Response(jsonEncode({'job': job}), 200);
-      }
-      if (path.endsWith('/accounts')) {
-        return http.Response(
-          jsonEncode({
-            'accounts': [
-              {
-                'id': 'acct-1',
-                'code': '5000',
-                'name': 'Purchases',
-                'account_type': 'expense',
-                'reporting_category': 'cost_of_sales',
-                'active': true,
-              },
-              {
-                'id': 'acct-2',
-                'code': '6100',
-                'name': 'Rent',
-                'account_type': 'expense',
-                'reporting_category': 'operating_expense',
-                'active': true,
-              },
-            ],
-          }),
-          200,
-        );
-      }
-      for (final list in [
-        'organizations',
-        'tax-codes',
-        'bills',
-        'expense-categories',
-      ]) {
-        if (path.endsWith('/$list')) {
+  testWidgets(
+    'a project cost collapses activity and keeps the payee separate',
+    (tester) async {
+      const job = {
+        'id': 'job-1',
+        'code': 'MIT-001',
+        'name': 'MIT Event',
+        'stage': 'in_progress',
+        'organization_id': 'org-1',
+        'customer_name': 'MIT Client',
+        'vertical_code': 'EVN',
+      };
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/jobs/job-1')) {
+          return http.Response(jsonEncode({'job': job}), 200);
+        }
+        if (path.endsWith('/accounts')) {
           return http.Response(
-            jsonEncode({list.replaceAll('-', '_'): []}),
+            jsonEncode({
+              'accounts': [
+                {
+                  'id': 'acct-1',
+                  'code': '5000',
+                  'name': 'Purchases',
+                  'account_type': 'expense',
+                  'reporting_category': 'cost_of_sales',
+                  'active': true,
+                },
+                {
+                  'id': 'acct-2',
+                  'code': '6100',
+                  'name': 'Rent',
+                  'account_type': 'expense',
+                  'reporting_category': 'operating_expense',
+                  'active': true,
+                },
+              ],
+            }),
             200,
           );
         }
-      }
-      if (path.endsWith('/control-accounts')) {
-        return http.Response(jsonEncode({'control_accounts': []}), 200);
-      }
-      return http.Response(jsonEncode({}), 200);
-    });
-    final ledger = LedgerApi(
-      client: client,
-      baseUri: Uri.parse('http://127.0.0.1:8080'),
-    );
-    final sales = SalesApi(client: client, baseUri: ledger.baseUri);
-    await tester.binding.setSurfaceSize(const Size(1100, 1200));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: PurchasesScreen(
-              ledger: ledger,
-              sales: sales,
-              token: 'token',
-              companyId: 'company',
-              role: 'accountant',
-              initialArea: 'expenses',
-              openEditor: true,
-              initialJobId: 'job-1',
+        for (final list in [
+          'organizations',
+          'tax-codes',
+          'bills',
+          'expense-categories',
+        ]) {
+          if (path.endsWith('/$list')) {
+            return http.Response(
+              jsonEncode({list.replaceAll('-', '_'): []}),
+              200,
+            );
+          }
+        }
+        if (path.endsWith('/control-accounts')) {
+          return http.Response(jsonEncode({'control_accounts': []}), 200);
+        }
+        return http.Response(jsonEncode({}), 200);
+      });
+      final ledger = LedgerApi(
+        client: client,
+        baseUri: Uri.parse('http://127.0.0.1:8080'),
+      );
+      final sales = SalesApi(client: client, baseUri: ledger.baseUri);
+      await tester.binding.setSurfaceSize(const Size(1100, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: PurchasesScreen(
+                ledger: ledger,
+                sales: sales,
+                token: 'token',
+                companyId: 'company',
+                role: 'accountant',
+                initialArea: 'expenses',
+                openEditor: true,
+                initialJobId: 'job-1',
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('expense-activity-category')), findsOneWidget);
-    expect(find.textContaining('No activity · No category'), findsOneWidget);
-    expect(find.byKey(const Key('expense-category-search')), findsNothing);
-    expect(find.byKey(const Key('party-search-customer')), findsOneWidget);
-    expect(find.byKey(const Key('party-search-payee')), findsOneWidget);
-    expect(find.text('Expense account'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('expense-activity-category')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('expense-category-search')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('expense-activity-category')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('No activity · No category'), findsOneWidget);
+      expect(find.byKey(const Key('expense-category-search')), findsNothing);
+      expect(find.byKey(const Key('party-search-customer')), findsOneWidget);
+      expect(find.byKey(const Key('party-search-payee')), findsOneWidget);
+      // The server picks the account from the category; the field appears
+      // only if the server cannot decide it.
+      expect(find.text('Expense account'), findsNothing);
+      await tester.tap(find.byKey(const Key('expense-activity-category')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('expense-category-search')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('purchases expense import opens the shared expense import', (
     tester,
@@ -1531,144 +1506,145 @@ void main() {
     expect(opened.single.$2.filters['type'], 'expenses');
   });
 
-  testWidgets('reopened expense draft shows four source lines and a separate memo', (
-    tester,
-  ) async {
-    const memo = 'kallath office work ware house work sitra';
-    final client = MockClient((request) async {
-      final path = request.url.path;
-      if (path.endsWith('/expenses/exp-4')) {
-        return http.Response(
-          jsonEncode({
-            'id': 'exp-4',
-            'state': 'draft',
-            'version': 1,
-            'settlement': 'paid',
-            'expense_date': '2026-04-12',
-            'customer_name': 'MIT',
-            'customer_organization_id': 'cust-mit',
-            'payee_name': 'Batelco',
-            'organization_id': 'sup-batelco',
-            'description': memo,
-            'document_number': 'EXP-4',
-            'subtotal': '106.700',
-            'discount_total': '0.000',
-            'tax_total': '9.700',
-            'total': '106.700',
-            'lines': [
-              {
-                'line_number': 1,
-                'description': 'electric service sitra',
-                'quantity': '1',
-                'unit_price': '30.000',
-                'discount_kind': 'amount',
-                'discount_value': '0.000',
-                'classification': 'expense',
-                'line_total': '33.000',
-              },
-              {
-                'line_number': 2,
-                'description': 'painting work with material',
-                'quantity': '1',
-                'unit_price': '30.000',
-                'discount_kind': 'amount',
-                'discount_value': '0.000',
-                'classification': 'expense',
-                'line_total': '33.000',
-              },
-              {
-                'line_number': 3,
-                'description': 'plumbing -maintenance',
-                'quantity': '1',
-                'unit_price': '7.000',
-                'discount_kind': 'amount',
-                'discount_value': '0.000',
-                'classification': 'expense',
-                'line_total': '7.700',
-              },
-              {
-                'line_number': 4,
-                'description': 'carpenter work- cavoard sheet fix,door lock,other fitting',
-                'quantity': '1',
-                'unit_price': '30.000',
-                'discount_kind': 'amount',
-                'discount_value': '0.000',
-                'classification': 'expense',
-                'line_total': '33.000',
-              },
-            ],
-          }),
-          200,
-        );
-      }
-      if (path.endsWith('/organizations/cust-mit') ||
-          path.endsWith('/organizations/sup-batelco')) {
-        final id = path.endsWith('cust-mit') ? 'cust-mit' : 'sup-batelco';
-        return http.Response(
-          jsonEncode({
-            'id': id,
-            'name': id == 'cust-mit' ? 'MIT' : 'Batelco',
-            'is_customer': id == 'cust-mit',
-            'is_supplier': id == 'sup-batelco',
-          }),
-          200,
-        );
-      }
-      if (path.endsWith('/organizations')) {
-        return http.Response(jsonEncode({'organizations': <Object>[]}), 200);
-      }
-      if (path.endsWith('/accounts') ||
-          path.endsWith('/tax-codes') ||
-          path.endsWith('/bills') ||
-          path.endsWith('/expense-categories')) {
-        final key = path.endsWith('/accounts')
-            ? 'accounts'
-            : path.endsWith('/tax-codes')
-            ? 'tax_codes'
-            : path.endsWith('/bills')
-            ? 'bills'
-            : 'categories';
-        return http.Response(jsonEncode({key: <Object>[]}), 200);
-      }
-      return http.Response(jsonEncode({}), 200);
-    });
-    await tester.binding.setSurfaceSize(const Size(1100, 1800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: PurchasesScreen(
-              ledger: LedgerApi(
-                client: client,
-                baseUri: Uri.parse('http://127.0.0.1:8080'),
+  testWidgets(
+    'reopened expense draft shows four source lines and a separate memo',
+    (tester) async {
+      const memo = 'kallath office work ware house work sitra';
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/expenses/exp-4')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'exp-4',
+              'state': 'draft',
+              'version': 1,
+              'settlement': 'paid',
+              'expense_date': '2026-04-12',
+              'customer_name': 'MIT',
+              'customer_organization_id': 'cust-mit',
+              'payee_name': 'Batelco',
+              'organization_id': 'sup-batelco',
+              'description': memo,
+              'document_number': 'EXP-4',
+              'subtotal': '106.700',
+              'discount_total': '0.000',
+              'tax_total': '9.700',
+              'total': '106.700',
+              'lines': [
+                {
+                  'line_number': 1,
+                  'description': 'electric service sitra',
+                  'quantity': '1',
+                  'unit_price': '30.000',
+                  'discount_kind': 'amount',
+                  'discount_value': '0.000',
+                  'classification': 'expense',
+                  'line_total': '33.000',
+                },
+                {
+                  'line_number': 2,
+                  'description': 'painting work with material',
+                  'quantity': '1',
+                  'unit_price': '30.000',
+                  'discount_kind': 'amount',
+                  'discount_value': '0.000',
+                  'classification': 'expense',
+                  'line_total': '33.000',
+                },
+                {
+                  'line_number': 3,
+                  'description': 'plumbing -maintenance',
+                  'quantity': '1',
+                  'unit_price': '7.000',
+                  'discount_kind': 'amount',
+                  'discount_value': '0.000',
+                  'classification': 'expense',
+                  'line_total': '7.700',
+                },
+                {
+                  'line_number': 4,
+                  'description': 'carpenter work- cavoard sheet fix,door lock,other fitting',
+                  'quantity': '1',
+                  'unit_price': '30.000',
+                  'discount_kind': 'amount',
+                  'discount_value': '0.000',
+                  'classification': 'expense',
+                  'line_total': '33.000',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/organizations/cust-mit') ||
+            path.endsWith('/organizations/sup-batelco')) {
+          final id = path.endsWith('cust-mit') ? 'cust-mit' : 'sup-batelco';
+          return http.Response(
+            jsonEncode({
+              'id': id,
+              'name': id == 'cust-mit' ? 'MIT' : 'Batelco',
+              'is_customer': id == 'cust-mit',
+              'is_supplier': id == 'sup-batelco',
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/organizations')) {
+          return http.Response(jsonEncode({'organizations': <Object>[]}), 200);
+        }
+        if (path.endsWith('/accounts') ||
+            path.endsWith('/tax-codes') ||
+            path.endsWith('/bills') ||
+            path.endsWith('/expense-categories')) {
+          final key = path.endsWith('/accounts')
+              ? 'accounts'
+              : path.endsWith('/tax-codes')
+              ? 'tax_codes'
+              : path.endsWith('/bills')
+              ? 'bills'
+              : 'categories';
+          return http.Response(jsonEncode({key: <Object>[]}), 200);
+        }
+        return http.Response(jsonEncode({}), 200);
+      });
+      await tester.binding.setSurfaceSize(const Size(1100, 1800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: PurchasesScreen(
+                ledger: LedgerApi(
+                  client: client,
+                  baseUri: Uri.parse('http://127.0.0.1:8080'),
+                ),
+                sales: SalesApi(
+                  client: client,
+                  baseUri: Uri.parse('http://127.0.0.1:8080'),
+                ),
+                token: 'token',
+                companyId: 'company',
+                role: 'accountant',
+                initialArea: 'expenses',
+                initialDocumentId: 'exp-4',
               ),
-              sales: SalesApi(
-                client: client,
-                baseUri: Uri.parse('http://127.0.0.1:8080'),
-              ),
-              token: 'token',
-              companyId: 'company',
-              role: 'accountant',
-              initialArea: 'expenses',
-              initialDocumentId: 'exp-4',
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text(memo), findsOneWidget);
-    expect(find.text('electric service sitra'), findsOneWidget);
-    expect(find.text('painting work with material'), findsOneWidget);
-    expect(find.text('plumbing -maintenance'), findsOneWidget);
-    expect(
-      find.text('carpenter work- cavoard sheet fix,door lock,other fitting'),
-      findsOneWidget,
-    );
-    expect(find.text('1'), findsWidgets);
-    expect(find.text('2'), findsOneWidget);
-    expect(find.text('3'), findsOneWidget);
-    expect(find.text('4'), findsOneWidget);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(memo), findsOneWidget);
+      expect(find.text('electric service sitra'), findsOneWidget);
+      expect(find.text('painting work with material'), findsOneWidget);
+      expect(find.text('plumbing -maintenance'), findsOneWidget);
+      expect(
+        find.text('carpenter work- cavoard sheet fix,door lock,other fitting'),
+        findsOneWidget,
+      );
+      expect(find.text('1'), findsWidgets);
+      expect(find.text('2'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+    },
+  );
 }

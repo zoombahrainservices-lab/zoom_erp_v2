@@ -18,7 +18,9 @@ pub struct PurchaseLineInput {
     pub discount_kind: String,
     pub discount_value: String,
     pub tax_code_id: Uuid,
-    pub account_id: Uuid,
+    /// Blank on an expense line: the server uses the category's account, or
+    /// the company's only running-cost account (see `default_expense_account`).
+    pub account_id: Option<Uuid>,
     pub classification: String,
     pub recoverable: bool,
 }
@@ -391,6 +393,7 @@ pub async fn update_bill(
     let prepared = prepare_lines(
         &mut tx,
         company_id,
+        input.category_id,
         &input.lines,
         &input.currency,
         &input.bill_date,
@@ -611,7 +614,7 @@ pub async fn list_bills(
          INNER JOIN organizations o ON o.id = b.organization_id
          WHERE b.company_id = $1
            AND ($2::uuid[] IS NULL OR b.vertical_id = ANY($2::uuid[]) OR ($3::boolean AND b.vertical_id IS NULL))
-         ORDER BY b.created_at DESC, b.id DESC
+         ORDER BY b.bill_date DESC, b.created_at DESC, b.id DESC
          LIMIT 200",
     )
     .bind(company_id)
@@ -782,11 +785,7 @@ fn expense_list_order(filter: &ExpenseListFilter) -> Result<ExpenseListOrder, Le
     Ok(ExpenseListOrder {
         by_date,
         newest_first,
-        cursor_created_at: if by_date {
-            None
-        } else {
-            cursor_time.clone()
-        },
+        cursor_created_at: if by_date { None } else { cursor_time.clone() },
         cursor_id,
         cursor_date: if by_date { cursor_time } else { None },
     })
@@ -999,8 +998,35 @@ pub async fn create_expense(
         ledger::validate_key(key)?;
     }
     let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let expense = create_expense_in(&mut tx, pool, company_id, actor, session, input).await?;
+    tx.commit().await.map_err(ledger::database)?;
+    sync_recurring_expense(pool, company_id, expense.id).await;
+    Ok(expense)
+}
+
+/// Creates the draft inside the caller's transaction, so that work the caller
+/// does in the same transaction (an import's party role and outcome) is kept
+/// or undone together with the expense. The caller commits, then calls
+/// [`after_expense_saved`].
+pub(crate) async fn create_expense_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: Uuid,
+    session: &[u8],
+    input: ExpenseInput,
+) -> Result<Expense, LedgerError> {
+    if !matches!(input.settlement.as_str(), "paid" | "employee") {
+        return Err(LedgerError::Validation(
+            "payment_role",
+            "An expense is paid immediately or owed to a person for reimbursement.",
+        ));
+    }
+    if let Some(key) = input.idempotency_key.as_deref() {
+        ledger::validate_key(key)?;
+    }
     if let Some(existing) = reserved_purchase(
-        &mut tx,
+        tx,
         company_id,
         session,
         "create_expense",
@@ -1010,14 +1036,12 @@ pub async fn create_expense(
     )
     .await?
     {
-        let expense = load_expense(&mut tx, company_id, existing).await?;
-        tx.commit().await.map_err(ledger::database)?;
-        sync_recurring_expense(pool, company_id, expense.id).await;
-        return Ok(expense);
+        return load_expense(tx, company_id, existing).await;
     }
     let prepared = prepare_lines(
-        &mut tx,
+        tx,
         company_id,
+        input.category_id,
         &input.lines,
         &input.currency,
         &input.expense_date,
@@ -1034,8 +1058,8 @@ pub async fn create_expense(
         };
         require_money_account(pool, company_id, cash_account_id).await?;
     }
-    require_expense_category(&mut tx, company_id, input.category_id).await?;
-    require_expense_customer(&mut tx, company_id, input.customer_organization_id).await?;
+    require_expense_category(tx, company_id, input.category_id).await?;
+    require_expense_customer(tx, company_id, input.customer_organization_id).await?;
     let expense_date = ledger::parse_date(&input.expense_date)?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO direct_expenses (
@@ -1064,12 +1088,12 @@ pub async fn create_expense(
     .bind(input.category_id)
     .bind(input.customer_organization_id)
     .bind(input.group_numbering)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(ledger::database)?;
-    replace_expense_lines(&mut tx, id, &prepared.0).await?;
+    replace_expense_lines(tx, id, &prepared.0).await?;
     persist_purchase_currency(
-        &mut tx,
+        tx,
         company_id,
         "direct_expense",
         id,
@@ -1079,7 +1103,7 @@ pub async fn create_expense(
     )
     .await?;
     remember_purchase(
-        &mut tx,
+        tx,
         company_id,
         session,
         "create_expense",
@@ -1088,10 +1112,10 @@ pub async fn create_expense(
         id,
     )
     .await?;
-    remember_expense_payee(&mut tx, company_id, id).await?;
-    let expense = load_expense(&mut tx, company_id, id).await?;
+    remember_expense_payee(tx, company_id, id).await?;
+    let expense = load_expense(tx, company_id, id).await?;
     crate::audit::record_document(
-        &mut tx,
+        tx,
         "direct_expense_saved",
         actor,
         company_id,
@@ -1099,9 +1123,12 @@ pub async fn create_expense(
         &format!("draft created; total {} BHD", expense.total),
     )
     .await?;
-    tx.commit().await.map_err(ledger::database)?;
-    sync_recurring_expense(pool, company_id, expense.id).await;
     Ok(expense)
+}
+
+/// What follows a committed new draft outside its transaction.
+pub(crate) async fn after_expense_saved(pool: &PgPool, company_id: Uuid, expense_id: Uuid) {
+    sync_recurring_expense(pool, company_id, expense_id).await;
 }
 
 pub async fn update_expense(
@@ -1132,6 +1159,7 @@ pub async fn update_expense(
     let prepared = prepare_lines(
         &mut tx,
         company_id,
+        input.category_id,
         &input.lines,
         &input.currency,
         &input.expense_date,
@@ -1258,6 +1286,25 @@ pub async fn post_expense(
     .fetch_optional(&mut *tx)
     .await
     .map_err(ledger::database)?;
+    if already_posted == Some(false) {
+        // A zero-total draft may be saved (an import keeps the row for
+        // review) but has nothing to post. The database refuses it as
+        // `amounts_changed`, which would send staff to save it again forever.
+        let zero_total: bool = sqlx::query_scalar(
+            "SELECT total <= 0 FROM direct_expenses WHERE company_id = $1 AND id = $2",
+        )
+        .bind(company_id)
+        .bind(expense_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ledger::database)?;
+        if zero_total {
+            return Err(LedgerError::Validation(
+                "expense_total_zero",
+                "This expense totals 0.000 and has nothing to post. Enter the amount, or delete the draft.",
+            ));
+        }
+    }
     crate::fx::arm(&mut tx, "direct_expense", expense_id).await?;
     sqlx::query_scalar::<_, Uuid>(
         "SELECT expense_id FROM post_direct_expense_as_session($1, $2, $3, $4, $5)",
@@ -1815,7 +1862,7 @@ fn bill_fingerprint(input: &BillInput) -> String {
             line.discount_kind.trim().to_owned(),
             line.discount_value.trim().to_owned(),
             line.tax_code_id.to_string(),
-            line.account_id.to_string(),
+            line.account_id.map(|id| id.to_string()).unwrap_or_default(),
             line.classification.trim().to_owned(),
             line.recoverable.to_string(),
         ]);
@@ -1879,7 +1926,7 @@ fn expense_fingerprint(input: &ExpenseInput) -> String {
             line.discount_kind.trim().to_owned(),
             line.discount_value.trim().to_owned(),
             line.tax_code_id.to_string(),
-            line.account_id.to_string(),
+            line.account_id.map(|id| id.to_string()).unwrap_or_default(),
             line.classification.trim().to_owned(),
             line.recoverable.to_string(),
         ]);
@@ -2079,6 +2126,7 @@ async fn insert_bill(
     let prepared = prepare_lines(
         tx,
         company_id,
+        input.category_id,
         &input.lines,
         &input.currency,
         &input.bill_date,
@@ -2158,9 +2206,56 @@ async fn persist_purchase_currency(
     .await
 }
 
+/// The account for an expense line the user left blank. One rule for every
+/// entry path (screen, import, project cost): the expense category's account
+/// when the category has one, otherwise the company's only running-cost
+/// (operating expense) account. With several running-cost accounts and no
+/// category account the user must choose; nothing is guessed.
+async fn default_expense_account(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    category_id: Option<Uuid>,
+    index: usize,
+) -> Result<Uuid, LedgerError> {
+    if let Some(category_id) = category_id {
+        let mapped = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT default_account_id FROM expense_categories
+             WHERE id = $1 AND company_id = $2",
+        )
+        .bind(category_id)
+        .bind(company_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(ledger::database)?
+        .flatten();
+        if let Some(account) = mapped {
+            return Ok(account);
+        }
+    }
+    let running = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM accounting_accounts
+         WHERE company_id = $1 AND active AND account_type = 'expense'
+           AND reporting_category = 'operating_expense'
+         ORDER BY code LIMIT 2",
+    )
+    .bind(company_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(ledger::database)?;
+    match running.as_slice() {
+        [only] => Ok(*only),
+        _ => Err(field_error(
+            "purchase_account",
+            "Choose the expense account, or give the expense category an account.",
+            &format!("lines[{index}].account_id"),
+        )),
+    }
+}
+
 async fn prepare_lines(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
+    category_id: Option<Uuid>,
     lines: &[PurchaseLineInput],
     currency: &crate::currencies::CurrencyInput,
     document_date: &str,
@@ -2187,8 +2282,20 @@ async fn prepare_lines(
                 &field("classification"),
             ));
         }
-        ensure_purchase_account(tx, company_id, line.account_id, &line.classification, index)
-            .await?;
+        let account_id = match line.account_id {
+            Some(account) => account,
+            None if line.classification == "expense" => {
+                default_expense_account(tx, company_id, category_id, index).await?
+            }
+            None => {
+                return Err(field_error(
+                    "purchase_account",
+                    "Choose the inventory or fixed asset account.",
+                    &field("account_id"),
+                ));
+            }
+        };
+        ensure_purchase_account(tx, company_id, account_id, &line.classification, index).await?;
         let quantity = sales_math::parse_quantity(&line.quantity).map_err(|_| {
             field_error(
                 "quantity_invalid",
@@ -2311,7 +2418,7 @@ async fn prepare_lines(
             discount_kind: line.discount_kind.clone(),
             discount_value: stored_discount,
             tax_code_id: line.tax_code_id,
-            account_id: line.account_id,
+            account_id,
             classification: line.classification.clone(),
             recoverable,
             amounts: priced,
@@ -3696,14 +3803,17 @@ pub async fn update_expense_category(
     category_id: Uuid,
     name: &str,
     active: bool,
-    default_account_id: Option<Uuid>,
+    default_account_id: Option<Option<Uuid>>,
 ) -> Result<ExpenseCategory, LedgerError> {
     let name = category_name(name)?;
-    require_category_account(pool, company_id, default_account_id).await?;
+    require_category_account(pool, company_id, default_account_id.flatten()).await?;
     reject_duplicate_category(pool, company_id, &name, Some(category_id)).await?;
+    // A rename or archive that does not mention the account keeps it.
     let updated = sqlx::query_scalar::<_, Uuid>(
         "UPDATE expense_categories
-         SET name = $3, active = $4, default_account_id = $5, updated_at = now()
+         SET name = $3, active = $4,
+             default_account_id = CASE WHEN $6 THEN $5 ELSE default_account_id END,
+             updated_at = now()
          WHERE id = $2 AND company_id = $1
          RETURNING id",
     )
@@ -3711,12 +3821,30 @@ pub async fn update_expense_category(
     .bind(category_id)
     .bind(&name)
     .bind(active)
-    .bind(default_account_id)
+    .bind(default_account_id.flatten())
+    .bind(default_account_id.is_some())
     .fetch_optional(pool)
     .await
     .map_err(category_database)?
     .ok_or(LedgerError::NotFound)?;
     load_expense_category(pool, company_id, updated).await
+}
+
+/// The account a category's expenses post to, if it has one.
+pub async fn expense_category_account(
+    pool: &PgPool,
+    company_id: Uuid,
+    category_id: Uuid,
+) -> Result<Option<Uuid>, LedgerError> {
+    sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT default_account_id FROM expense_categories WHERE id = $1 AND company_id = $2",
+    )
+    .bind(category_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(ledger::database)?
+    .ok_or(LedgerError::NotFound)
 }
 
 async fn load_expense_category(
@@ -3834,22 +3962,30 @@ async fn require_category_account(
     let Some(account_id) = account_id else {
         return Ok(());
     };
+    // Expenses in the category post to this account, so it must be an active
+    // expense account. Cash, revenue or VAT accounts are refused.
     let found = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM accounting_accounts WHERE id = $1 AND company_id = $2",
+        "SELECT active AND account_type = 'expense'
+         FROM accounting_accounts WHERE id = $1 AND company_id = $2",
     )
     .bind(account_id)
     .bind(company_id)
     .fetch_optional(pool)
     .await
     .map_err(ledger::database)?;
-    if found != Some(true) {
-        return Err(field_error(
+    match found {
+        Some(true) => Ok(()),
+        Some(false) => Err(field_error(
+            "default_account",
+            "Choose an active expense account for this category.",
+            "default_account_id",
+        )),
+        None => Err(field_error(
             "default_account",
             "Choose an account that belongs to this company.",
             "default_account_id",
-        ));
+        )),
     }
-    Ok(())
 }
 
 async fn require_expense_category(

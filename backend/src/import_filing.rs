@@ -38,7 +38,6 @@ struct Identity {
 
 struct VerticalRow {
     id: Uuid,
-    company_id: Uuid,
     code: String,
     name: String,
 }
@@ -104,13 +103,24 @@ pub async fn assess(
         .to_ascii_lowercase();
     let labelled_kind = text(&fields, "document_kind").trim().to_ascii_lowercase();
     if non_trading_heading(&heading) || non_trading_heading(&labelled_kind) {
-        decision.issues.push(issue(
-            "error",
-            "not_a_bill",
-            "This looks like a supplier statement, quotation, or proforma. It was not treated as a bill.",
-            "Import it only after it is a supplier bill. Nothing was posted.",
-            "document_kind",
-        ));
+        // A sales import is told about sales invoices, not supplier bills.
+        decision.issues.push(if import_type == "customer_invoices" {
+            issue(
+                "error",
+                "document_kind",
+                "This looks like a quotation, proforma, or statement. It was not treated as a sales invoice.",
+                "Import it only after it is issued as a sales invoice. Nothing was posted.",
+                "document_kind",
+            )
+        } else {
+            issue(
+                "error",
+                "not_a_bill",
+                "This looks like a supplier statement, quotation, or proforma. It was not treated as a bill.",
+                "Import it only after it is a supplier bill. Nothing was posted.",
+                "document_kind",
+            )
+        });
         decision.blocked = true;
         decision.kind = None;
         return Ok(decision);
@@ -545,8 +555,8 @@ async fn load_activities(pool: &PgPool, company_id: Uuid) -> Result<Vec<Activity
 }
 
 async fn load_verticals(pool: &PgPool, company_id: Uuid) -> Result<Vec<VerticalRow>, ImportError> {
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String)>(
-        "SELECT id, company_id, code, name FROM business_verticals
+    let rows = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT id, code, name FROM business_verticals
          WHERE company_id = $1 AND active",
     )
     .bind(company_id)
@@ -557,9 +567,8 @@ async fn load_verticals(pool: &PgPool, company_id: Uuid) -> Result<Vec<VerticalR
         .into_iter()
         .map(|row| VerticalRow {
             id: row.0,
-            company_id: row.1,
-            code: row.2,
-            name: row.3,
+            code: row.1,
+            name: row.2,
         })
         .collect())
 }

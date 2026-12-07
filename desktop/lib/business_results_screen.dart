@@ -1851,17 +1851,23 @@ class _ResolveGroupDialogState extends State<_ResolveGroupDialog> {
               'Confirm the existing record. A similar name is not linked on its own.',
             ),
             const SizedBox(height: 8),
-            for (final choice in _choices)
-              RadioListTile<String>(
-                value: '${choice['id']}',
-                groupValue: _selected,
-                title: Text(
-                  project
-                      ? '${choice['code']} · ${choice['name']}'
-                      : '${choice['name']}',
-                ),
-                onChanged: (value) => setState(() => _selected = value),
+            RadioGroup<String>(
+              groupValue: _selected,
+              onChanged: (value) => setState(() => _selected = value),
+              child: Column(
+                children: [
+                  for (final choice in _choices)
+                    RadioListTile<String>(
+                      value: '${choice['id']}',
+                      title: Text(
+                        project
+                            ? '${choice['code']} · ${choice['name']}'
+                            : '${choice['name']}',
+                      ),
+                    ),
+                ],
               ),
+            ),
             if (_choices.isEmpty) const Text('No matching record was found.'),
             if (_error != null)
               Text(_error!, style: const TextStyle(color: ZoomColors.danger)),

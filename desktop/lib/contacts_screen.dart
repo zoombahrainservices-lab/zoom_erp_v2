@@ -4,7 +4,6 @@ import 'ledger_api.dart';
 import 'party_form.dart';
 import 'record_removal.dart';
 import 'sales_api.dart';
-import 'shell/zoom_nav.dart';
 import 'ui/zoom_control_panel.dart';
 import 'ui/zoom_list_view.dart';
 import 'zoom_design.dart';
@@ -45,6 +44,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
   var _registrationId = '';
   var _verticalId = '';
   var _archived = false;
+  var _truncated = false;
 
   bool get _canRemove =>
       widget.role == 'company_administrator' || widget.role == 'accountant';
@@ -89,6 +89,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
       }
       setState(() {
         _contacts = _maps(directory['contacts']);
+        _truncated = directory['truncated'] == true;
         _registrations = _maps(directory['registrations']);
         _verticals = _maps(directory['verticals']);
         final lastPage = _contacts.isEmpty
@@ -449,6 +450,14 @@ class _ContactsScreenState extends State<ContactsScreen> {
         if (_notice != null) ...[
           const SizedBox(height: ZoomSpace.field),
           Text(_notice!, key: const Key('contacts-notice')),
+        ],
+        if (_truncated) ...[
+          const SizedBox(height: ZoomSpace.field),
+          Text(
+            'Only the first ${_contacts.length} clients are listed. Search by name, phone, or email to find the others.',
+            key: const Key('contacts-truncated'),
+            style: ZoomType.muted,
+          ),
         ],
         const SizedBox(height: ZoomSpace.section),
         ZoomListView<Map<String, dynamic>>(

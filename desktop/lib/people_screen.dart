@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'date_fields.dart';
 import 'ledger_api.dart';
+import 'list_report_pdf.dart';
 import 'local_files.dart';
 import 'monthly_reminders.dart';
 import 'report_excel.dart';
@@ -548,24 +549,50 @@ class _PeopleScreenState extends State<PeopleScreen> {
     };
   }
 
-  Future<void> _exportAttendance() async {
-    final bytes = buildReportXlsx(
-      sheetName: 'Attendance',
-      title: 'Attendance',
-      headers: const ['Date', 'Staff', 'Number', 'Status', 'Mark', 'Minutes'],
-      rows: [
-        for (final row in _rows)
-          [
-            '${row['work_date'] ?? ''}',
-            '${row['staff_name'] ?? ''}',
-            '${row['staff_number'] ?? ''}',
-            '${row['status'] ?? ''}',
-            '${row['mark'] ?? ''}',
-            '${row['worked_minutes'] ?? ''}',
-          ],
+  static const _attendanceHeaders = [
+    'Date',
+    'Staff',
+    'Number',
+    'Status',
+    'Mark',
+    'Minutes',
+  ];
+
+  List<List<String>> _attendanceRows() => [
+    for (final row in _rows)
+      [
+        '${row['work_date'] ?? ''}',
+        '${row['staff_name'] ?? ''}',
+        '${row['staff_number'] ?? ''}',
+        '${row['status'] ?? ''}',
+        '${row['mark'] ?? ''}',
+        '${row['worked_minutes'] ?? ''}',
       ],
-    );
-    final saved = await saveToDownloads('attendance.xlsx', bytes);
+  ];
+
+  Future<void> _exportAttendance({bool reportPdf = false}) async {
+    final table = _attendanceRows();
+    final saved = reportPdf
+        ? await saveToDownloads(
+            'attendance.pdf',
+            await buildListReportPdf(
+              title: 'Attendance',
+              companyName: '',
+              details: const ['Staff attendance'],
+              headers: _attendanceHeaders,
+              rows: table,
+              amountFrom: 5,
+            ),
+          )
+        : await saveToDownloads(
+            'attendance.xlsx',
+            buildReportXlsx(
+              sheetName: 'Attendance',
+              title: 'Attendance',
+              headers: _attendanceHeaders,
+              rows: table,
+            ),
+          );
     if (mounted) {
       setState(() => _notice = saved);
     }
@@ -854,11 +881,18 @@ class _PeopleScreenState extends State<PeopleScreen> {
                   ),
                 ),
           actions: [
-            if (widget.section == 'attendance')
+            if (widget.section == 'attendance') ...[
               ZoomActionItem(
                 label: 'Export Excel',
-                onPressed: _rows.isEmpty ? null : _exportAttendance,
+                onPressed: _rows.isEmpty ? null : () => _exportAttendance(),
               ),
+              ZoomActionItem(
+                label: 'Download PDF',
+                onPressed: _rows.isEmpty
+                    ? null
+                    : () => _exportAttendance(reportPdf: true),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: ZoomSpace.section),

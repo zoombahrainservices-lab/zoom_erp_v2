@@ -816,7 +816,7 @@ class _CorrectionsScreenState extends State<CorrectionsScreen> {
                   for (final account in _cash)
                     DropdownMenuItem(
                       value: account.id,
-                      child: Text('${account.code} ${account.name}'),
+                      child: Text(account.name),
                     ),
                 ],
                 onChanged: _busy

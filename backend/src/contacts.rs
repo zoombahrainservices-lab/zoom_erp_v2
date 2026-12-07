@@ -24,6 +24,8 @@ const HIDDEN_CONFLICT: &str = "This client already belongs to another Zoom CR. T
 const AMBIGUOUS: &str = "More than one client shares this phone, email, or tax identifier. They were not merged and their invoices were not changed.";
 const EVENTS_UNMAPPED: &str = "Zoom Events has no confirmed commercial registration. The client was not assigned to Events, and a different service was not used to move an existing client.";
 const SERVICE_CONFLICT: &str = "The selected service belongs to a different Zoom CR from this client. The client was not moved and the invoices were left as recorded.";
+/// Most clients the directory returns in one list. Search narrows it.
+const CONTACT_LIST_LIMIT: i64 = 1000;
 
 #[derive(Debug)]
 pub struct OwnershipBlock {
@@ -991,7 +993,7 @@ async fn list_contacts(
                 )
            )
          ORDER BY lower(clients.name), clients.id
-         LIMIT 200",
+         LIMIT $8",
     )
     .bind(company_id)
     .bind(pattern)
@@ -1000,11 +1002,16 @@ async fn list_contacts(
     .bind(&scope.verticals)
     .bind(query.vertical_id)
     .bind(archived)
+    .bind(CONTACT_LIST_LIMIT + 1)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| ApiError::Unavailable)?;
+    // One extra row tells the screen the list was cut, so clients past the
+    // limit are never silently missing.
+    let truncated = rows.len() > CONTACT_LIST_LIMIT as usize;
     let contacts = rows
         .into_iter()
+        .take(CONTACT_LIST_LIMIT as usize)
         .map(|(id, name, cr_number, legal_name, activity, archived)| {
             json!({
                 "id": id,
@@ -1041,6 +1048,7 @@ async fn list_contacts(
         .map_err(|_| ApiError::Unavailable)?;
     Ok(Json(json!({
         "contacts": contacts,
+        "truncated": truncated,
         "registrations": registrations.into_iter().map(|(id, number, name)| json!({
             "id": id,
             "cr_number": number,

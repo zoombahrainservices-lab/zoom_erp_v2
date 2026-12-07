@@ -211,6 +211,7 @@ async fn ishra_keeps_one_zoom_cr_and_an_unassigned_events_enquiry() {
     .await;
     let rows = directory["contacts"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{directory}");
+    assert_eq!(directory["truncated"], false, "{directory}");
     assert_eq!(rows[0]["id"].as_str().unwrap(), ishra);
     assert_eq!(rows[0]["owning_cr_number"], "68542-01");
     let detail = ok(

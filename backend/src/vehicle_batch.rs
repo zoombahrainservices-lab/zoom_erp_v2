@@ -1171,12 +1171,14 @@ mod tests {
 
     #[test]
     fn the_local_model_is_used_only_when_it_answers_and_the_outage_keeps_the_text_read() {
-        let unclear = "Please file this vehicle paper.\nPlate: 001234\n";
+        // The page supports the model's proposed kind, but lacks the heading
+        // that would let the rules recognize it without the model.
+        let unclear = "Registration paperwork\nPlate: 001234\n";
         let ready = ModelAssist {
             state: "ready",
             model: "test-small".to_owned(),
             json: Some(
-                r#"{"kind":"vehicle_registration","evidence":"Plate: 001234","fields":[{"field":"plate_number","value":"001234","evidence":"001234","page":1}]}"#
+                r#"{"kind":"vehicle_registration","evidence":"Registration paperwork","fields":[{"field":"plate_number","value":"001234","evidence":"Plate: 001234","page":1}]}"#
                     .to_owned(),
             ),
             document: "ready",

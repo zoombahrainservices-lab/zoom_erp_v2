@@ -1286,7 +1286,7 @@ class _SalesActivityPanelState extends State<SalesActivityPanel> {
         'limit': '10000',
         if (_activityView == 'recent') 'from': from,
         if (_activityView == 'recent') 'to': to,
-        if (_customerId != null) 'organization_id': _customerId!,
+        'organization_id': ?_customerId,
         if (state.isNotEmpty) 'state': state,
         if (_search.text.trim().isNotEmpty) 'search': _search.text.trim(),
       };

@@ -47,6 +47,27 @@ class SalesApi {
     );
   }
 
+  /// Adds the missing input VAT account to a standard code. The server keeps
+  /// the name and active flag sent with it and never replaces a set account.
+  Future<Map<String, dynamic>> addInputVatAccount(
+    String token,
+    String companyId,
+    Map<String, dynamic> taxCode,
+    String inputAccountId,
+  ) {
+    return _json(
+      'PATCH',
+      'companies/$companyId/tax-codes/${taxCode['id']}',
+      token,
+      body: {
+        'name': taxCode['name'],
+        'active': taxCode['active'] != false,
+        'input_account_id': inputAccountId,
+      },
+      write: true,
+    );
+  }
+
   /// Completing [abortTrigger] cancels the read, for a list that a newer
   /// search or page has replaced.
   Future<Map<String, dynamic>> get(

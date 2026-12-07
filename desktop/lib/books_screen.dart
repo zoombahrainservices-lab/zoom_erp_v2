@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import 'date_fields.dart';
 import 'ledger_api.dart';
+import 'list_report_pdf.dart';
 import 'local_files.dart';
 import 'ledger_page.dart';
+import 'money.dart';
 import 'report_chart.dart';
 import 'report_excel.dart';
 import 'zoom_design.dart';
@@ -39,6 +41,8 @@ class _BooksScreenState extends State<BooksScreen> {
   var _report = 'Day book';
   Map<String, dynamic>? _result;
   var _busy = false;
+  // The profit and loss opens with what makes up each total.
+  var _profitDetail = true;
   String? _error;
   String? _notice;
 
@@ -250,6 +254,17 @@ class _BooksScreenState extends State<BooksScreen> {
               label: 'Download Excel',
               onPressed: _busy || result == null ? null : _downloadExcel,
             ),
+            ZoomOutlineButton(
+              key: const Key('books-pdf'),
+              label: 'Download PDF',
+              onPressed: _busy || result == null ? null : _downloadPdf,
+            ),
+            if (_report == 'Profit and loss')
+              ZoomOutlineButton(
+                key: const Key('books-profit-detail'),
+                label: _profitDetail ? 'Summary view' : 'Detailed view',
+                onPressed: () => setState(() => _profitDetail = !_profitDetail),
+              ),
           ],
         ),
         if (_notice != null) ...[
@@ -280,6 +295,11 @@ class _BooksScreenState extends State<BooksScreen> {
               style: ZoomType.muted,
             ),
           ],
+          if (_report == 'Profit and loss')
+            for (final notice in _profitNotices(result)) ...[
+              const SizedBox(height: 8),
+              ZoomNotice(notice, tone: ZoomTone.warning),
+            ],
           const SizedBox(height: 12),
           _chart(result),
           const SizedBox(height: 12),
@@ -289,42 +309,133 @@ class _BooksScreenState extends State<BooksScreen> {
     );
   }
 
+  List<String> _reportDetails() {
+    final asOf = _asOfReport;
+    final profit = _report == 'Profit and loss' ? _result : null;
+    final scope = profit?['scope'];
+    return [
+      asOf
+          ? 'As of ${_to.text.trim()}'
+          : '${profit?['from'] ?? _from.text.trim()}  to  ${profit?['to'] ?? _to.text.trim()}',
+      'Amounts in BHD',
+      if (scope is Map && scope['complete'] == false) '${scope['note']}',
+      ..._profitNotices(profit),
+    ];
+  }
+
+  String _reportFileStem() {
+    final profit = _report == 'Profit and loss' ? _result : null;
+    final from =
+        profit?['from'] ??
+        (_from.text.trim().isEmpty ? 'start' : _from.text.trim());
+    final to =
+        profit?['to'] ?? (_to.text.trim().isEmpty ? 'end' : _to.text.trim());
+    final base = _report.toLowerCase().replaceAll(' ', '-');
+    return _asOfReport ? '$base-$to' : '$base-$from-to-$to';
+  }
+
   Future<void> _downloadExcel() async {
     final result = _result;
     if (result == null || _busy) {
       return;
     }
     final sheet = _sheet(result);
-    final asOf = _asOfReport;
-    final bytes = buildReportXlsx(
-      sheetName: _report,
-      title: _report,
-      details: [
-        widget.companyName,
-        asOf
-            ? 'As of ${_to.text.trim()}'
-            : '${_from.text.trim()}  to  ${_to.text.trim()}',
-        'Amounts in BHD',
-      ],
-      headers: sheet.headers,
-      rows: [for (final row in sheet.rows) row.cells],
-      boldRows: {
-        for (var index = 0; index < sheet.rows.length; index += 1)
-          if (sheet.rows[index].bold) index,
-      },
-      amountFrom: sheet.amountFrom,
-    );
-    final from = _from.text.trim().isEmpty ? 'start' : _from.text.trim();
-    final to = _to.text.trim().isEmpty ? 'end' : _to.text.trim();
-    final name = _asOfReport
-        ? '${_report.toLowerCase().replaceAll(' ', '-')}-$to.xlsx'
-        : '${_report.toLowerCase().replaceAll(' ', '-')}-$from-to-$to.xlsx';
-    final saved = await saveToDownloads(name, bytes);
+    final notes = sheet.appendix;
+    final bytes = buildWorkbook([
+      ExcelSheet(
+        name: _report,
+        title: _report,
+        details: [widget.companyName, ..._reportDetails()],
+        headers: sheet.headers,
+        rows: [for (final row in sheet.rows) row.cells],
+        boldRows: sheet.boldRows,
+        amountFrom: sheet.amountFrom,
+      ),
+      if (notes != null)
+        ExcelSheet(
+          name: 'Notes',
+          title: sheet.appendixTitle,
+          details: [widget.companyName, ..._reportDetails()],
+          headers: notes.headers,
+          rows: [for (final row in notes.rows) row.cells],
+          boldRows: notes.boldRows,
+          amountFrom: notes.amountFrom,
+        ),
+    ]);
+    final saved = await saveToDownloads('${_reportFileStem()}.xlsx', bytes);
     if (!mounted) {
       return;
     }
     setState(() => _notice = saved);
   }
+
+  Future<void> _downloadPdf() async {
+    final result = _result;
+    if (result == null || _busy) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = 'Preparing the PDF...';
+    });
+    try {
+      final sheet = _sheet(result);
+      final saved = await saveToDownloads(
+        '${_reportFileStem()}.pdf',
+        await buildListReportPdf(
+          title: _report,
+          companyName: widget.companyName,
+          details: _reportDetails(),
+          headers: sheet.headers,
+          rows: [
+            for (final row in sheet.rows) _grouped(row.cells, sheet.amountFrom),
+          ],
+          amountFrom: sheet.amountFrom,
+          boldRows: sheet.boldRows,
+          sections: [
+            if (sheet.appendix case final notes?)
+              ListReportSection(
+                title: sheet.appendixTitle,
+                headers: notes.headers,
+                rows: [
+                  for (final row in notes.rows)
+                    _grouped(row.cells, notes.amountFrom),
+                ],
+                amountFrom: notes.amountFrom,
+                boldRows: notes.boldRows,
+              ),
+          ],
+        ),
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = saved;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = 'The PDF could not be saved.';
+      });
+    }
+  }
+
+  /// A margin from the server is a percentage with two decimals, or null
+  /// when there is no revenue.
+  String _percent(Object? value) => value == null ? '—' : '$value%';
+
+  /// The PDF groups thousands as the screen does. Excel keeps plain numbers.
+  List<String> _grouped(List<String> cells, int amountFrom) => [
+    for (var index = 0; index < cells.length; index += 1)
+      index >= amountFrom ? groupAmount(cells[index]) : cells[index],
+  ];
 
   String _partyName(Object? value) {
     final name = value?.toString().trim() ?? '';
@@ -339,7 +450,7 @@ class _BooksScreenState extends State<BooksScreen> {
   Widget _chart(Map<String, dynamic> result) {
     final chart = switch (_report) {
       'Profit and loss' => ReportChart(
-        subtitle: 'Revenue down to net profit for the selected dates. Gross profit is revenue minus cost of sales.',
+        subtitle: 'Revenue down to net profit for the selected dates. Gross profit is revenue minus direct costs. VAT is not income or expense.',
         kpis: [
           ReportKpi('Revenue', reportBhd(result['revenue'])),
           ReportKpi(
@@ -356,7 +467,7 @@ class _BooksScreenState extends State<BooksScreen> {
         measures: const [ReportMeasure('Amount', ZoomColors.action)],
         groups: [
           ReportBarGroup('Revenue', ['${result['revenue']}']),
-          ReportBarGroup('Cost of sales', [
+          ReportBarGroup('Direct costs', [
             '${result['cost_of_sales']}',
           ], color: ZoomColors.warning),
           ReportBarGroup('Gross profit', [
@@ -530,7 +641,7 @@ class _BooksScreenState extends State<BooksScreen> {
       measures: measures,
       groups: [
         for (final row in rows.take(8))
-          ReportBarGroup('${row['code']} ${row['name']}', [
+          ReportBarGroup('${row['name']}', [
             '${row[first] ?? '0.000'}',
             if (second != null) '${row[second] ?? '0.000'}',
           ]),
@@ -549,12 +660,31 @@ class _BooksScreenState extends State<BooksScreen> {
 
   Widget _table(Map<String, dynamic> result) {
     final sheet = _sheet(result);
-    return _ReportTable(
+    final table = _ReportTable(
       headers: sheet.headers,
       amountFrom: sheet.amountFrom,
       columnWidths: sheet.columnWidths,
       empty: sheet.empty,
       rows: sheet.rows,
+    );
+    final notes = sheet.appendix;
+    if (notes == null) {
+      return table;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        table,
+        const SizedBox(height: 24),
+        Text(sheet.appendixTitle, style: ZoomType.sectionTitle),
+        const SizedBox(height: 8),
+        _ReportTable(
+          headers: notes.headers,
+          amountFrom: notes.amountFrom,
+          columnWidths: notes.columnWidths,
+          rows: notes.rows,
+        ),
+      ],
     );
   }
 
@@ -575,7 +705,7 @@ class _BooksScreenState extends State<BooksScreen> {
       rows: [
         _ReportRow([
           'Control account balance',
-          '${result['control_account_code']} ${result['control_account_name']}',
+          '${result['control_account_name']}',
           '${result['control_balance']}',
         ], bold: true),
         _ReportRow([
@@ -740,11 +870,7 @@ class _BooksScreenState extends State<BooksScreen> {
                     },
                     rows: [
                       for (final line in journal.lines)
-                        _ReportRow([
-                          '${line.accountCode} ${line.accountName}',
-                          line.debit,
-                          line.credit,
-                        ]),
+                        _ReportRow([line.accountName, line.debit, line.credit]),
                     ],
                   ),
                 ],
@@ -762,47 +888,211 @@ class _BooksScreenState extends State<BooksScreen> {
     );
   }
 
+  /// A management profit and loss: this period beside the previous one, and
+  /// under each heading what makes it up (revenue by business line, expenses
+  /// by category). The summary view shows the totals only. Sections with
+  /// nothing posted in either period are left out, except revenue, direct
+  /// costs and operating expenses. Net profit is the last row. VAT, totals
+  /// including VAT, and margins are in a separate table under it: they are
+  /// not income or expense. Every figure comes from the server.
+  _ReportSheet _profitSheet(Map<String, dynamic> result) {
+    final detail = _profitDetail;
+    final vat = result['vat_summary'] as Map<String, dynamic>?;
+    final gross = result['gross_totals'] is Map
+        ? result['gross_totals'] as Map
+        : null;
+    final before = result['comparative'] is Map
+        ? result['comparative'] as Map
+        : null;
+    final breakdown = [
+      for (final line in result['breakdown'] as List<dynamic>? ?? const [])
+        if (line is Map) line,
+    ];
+    String now(String key) => '${result[key] ?? ''}';
+    String prior(String key) => before == null ? '' : '${before[key] ?? ''}';
+    bool posted(String key) =>
+        !_isZero(result[key]) || (before != null && !_isZero(before[key]));
+    List<_ReportRow> section(
+      String title,
+      String key,
+      String category, {
+      bool always = false,
+    }) {
+      if (!always && !posted(key)) {
+        return const [];
+      }
+      final parts = [
+        if (detail)
+          for (final line in breakdown)
+            if (line['section'] == category)
+              _ReportRow([
+                '      ${line['label']}',
+                '${line['amount']}',
+                '${line['comparative']}',
+              ]),
+      ];
+      if (parts.isEmpty) {
+        return [
+          _ReportRow([title, now(key), prior(key)]),
+        ];
+      }
+      return [
+        _ReportRow([title, '', ''], bold: true),
+        ...parts,
+        _ReportRow([
+          'Total ${title[0].toLowerCase()}${title.substring(1)}',
+          now(key),
+          prior(key),
+        ], bold: true),
+      ];
+    }
+
+    final unavailable = vat == null ? 'Unavailable' : null;
+    return _ReportSheet(
+      headers: [
+        'Item',
+        _periodLabel(result['from'], result['to'], 'This period'),
+        _periodLabel(
+          result['compare_from'],
+          result['compare_to'],
+          'Previous period',
+        ),
+      ],
+      amountFrom: 1,
+      columnWidths: const {
+        0: FlexColumnWidth(),
+        1: FixedColumnWidth(150),
+        2: FixedColumnWidth(150),
+      },
+      empty: null,
+      rows: [
+        ...section('Revenue', 'revenue', 'revenue', always: true),
+        ...section(
+          'Direct costs (cost of sales)',
+          'cost_of_sales',
+          'cost_of_sales',
+          always: true,
+        ),
+        _ReportRow([
+          'Gross profit',
+          now('gross_profit'),
+          prior('gross_profit'),
+        ], bold: true),
+        ...section(
+          'Operating expenses',
+          'operating_expenses',
+          'operating_expense',
+          always: true,
+        ),
+        _ReportRow([
+          'Operating profit',
+          now('operating_profit'),
+          prior('operating_profit'),
+        ], bold: true),
+        ...section('Other income', 'other_income', 'other_income'),
+        ...section('Other expenses', 'other_expenses', 'other_expense'),
+        ...section('Finance costs', 'finance_costs', 'finance_cost'),
+        ...section('Income tax', 'income_tax', 'income_tax'),
+        // The statement ends with the result.
+        _ReportRow(
+          ['Net profit', now('net_profit'), prior('net_profit')],
+          bold: true,
+          rowKey: const Key('books-totals'),
+        ),
+      ],
+      appendixTitle: 'Totals including VAT and margins (not part of profit)',
+      appendix: _ReportSheet(
+        headers: [
+          'Item',
+          _periodLabel(result['from'], result['to'], 'This period'),
+        ],
+        amountFrom: 1,
+        columnWidths: const {0: FlexColumnWidth(), 1: FixedColumnWidth(150)},
+        rows: [
+          if (gross != null) ...[
+            const _ReportRow(['Sales including VAT', ''], bold: true),
+            _ReportRow([
+              'Sales invoices including VAT',
+              '${gross['sales_incl_vat'] ?? ''}',
+            ]),
+            _ReportRow([
+              'Less credit notes including VAT',
+              '${gross['credit_notes_incl_vat'] ?? ''}',
+            ]),
+            _ReportRow([
+              'Net sales including VAT',
+              '${gross['net_sales_incl_vat'] ?? ''}',
+            ], bold: true),
+            _ReportRow([
+              'Expenses and bills including VAT',
+              '${gross['purchases_incl_vat'] ?? ''}',
+            ], bold: true),
+          ],
+          const _ReportRow([
+            'VAT for the period (not income or expense)',
+            '',
+          ], bold: true),
+          _ReportRow([
+            'Output VAT on sales',
+            unavailable ?? '${vat!['output_vat'] ?? 'Unavailable'}',
+          ]),
+          _ReportRow([
+            'Recoverable input VAT on purchases',
+            unavailable ?? '${vat!['recoverable_input_vat'] ?? 'Unavailable'}',
+          ]),
+          _ReportRow([
+            'Net VAT movement for the period',
+            unavailable ?? '${vat!['net_movement'] ?? 'Unavailable'}',
+          ], bold: true),
+          if (vat == null || vat['net_movement'] == null)
+            const _ReportRow([
+              'Unavailable — VAT account mapping incomplete',
+              '',
+            ]),
+          if (gross != null)
+            _ReportRow([
+              'VAT paid to the NBR and VAT adjustments (journals)',
+              '${gross['vat_settled'] ?? ''}',
+            ]),
+          const _ReportRow(['Margins', ''], bold: true),
+          _ReportRow(['Gross margin', _percent(result['gross_margin'])]),
+          _ReportRow(['Net margin', _percent(result['net_margin'])]),
+        ],
+      ),
+    );
+  }
+
+  /// A calendar year shows as the year, any other range as its dates.
+  static String _periodLabel(Object? from, Object? to, String fallback) {
+    final start = '${from ?? ''}';
+    final end = '${to ?? ''}';
+    if (start.isEmpty || end.isEmpty) {
+      return fallback;
+    }
+    if (start.length == 10 &&
+        start.endsWith('-01-01') &&
+        end == '${start.substring(0, 4)}-12-31') {
+      return start.substring(0, 4);
+    }
+    return '$start to $end';
+  }
+
+  static bool _isZero(Object? value) {
+    final text = '${value ?? ''}'.replaceAll('-', '').trim();
+    return text.isEmpty || text == '0.000';
+  }
+
+  List<String> _profitNotices(Map<String, dynamic>? result) => [
+    for (final notice in result?['notices'] as List<dynamic>? ?? const [])
+      '$notice',
+  ];
+
   _ReportSheet _sheet(Map<String, dynamic> result) {
     if (_report.endsWith('reconciliation')) {
       return _reconciliationSheet(result);
     }
     if (_report == 'Profit and loss') {
-      return _ReportSheet(
-        headers: const ['Item', 'Amount'],
-        amountFrom: 1,
-        columnWidths: const {0: FlexColumnWidth(), 1: FixedColumnWidth(140)},
-        empty: null,
-        rows: [
-          _ReportRow(['Revenue', '${result['revenue']}']),
-          _ReportRow(['Cost of sales', '${result['cost_of_sales']}']),
-          _ReportRow(['Gross profit', '${result['gross_profit']}'], bold: true),
-          _ReportRow(['Gross margin', '${result['gross_margin'] ?? ''}']),
-          _ReportRow(['Operating expenses', '${result['operating_expenses']}']),
-          _ReportRow([
-            'Operating profit',
-            '${result['operating_profit']}',
-          ], bold: true),
-          _ReportRow(['Other income', '${result['other_income']}']),
-          _ReportRow(['Other expenses', '${result['other_expenses']}']),
-          _ReportRow(['Finance costs', '${result['finance_costs']}']),
-          _ReportRow(['Income tax', '${result['income_tax']}']),
-          _ReportRow(
-            ['Net profit', '${result['net_profit']}'],
-            bold: true,
-            rowKey: const Key('books-totals'),
-          ),
-          _ReportRow(['Net margin', '${result['net_margin'] ?? ''}']),
-          _ReportRow([
-            'Comparative net profit',
-            '${result['comparative_net_profit']}',
-          ]),
-          for (final line in result['lines'] as List<dynamic>? ?? const [])
-            _ReportRow([
-              '${line['code']} ${line['name']}',
-              '${line['amount']}',
-            ]),
-        ],
-      );
+      return _profitSheet(result);
     }
     if (_report == 'Balance sheet') {
       return _ReportSheet(
@@ -812,26 +1102,17 @@ class _BooksScreenState extends State<BooksScreen> {
         empty: null,
         rows: [
           for (final line in result['assets'] as List<dynamic>? ?? const [])
-            _ReportRow([
-              '${line['code']} ${line['name']}',
-              '${line['amount']}',
-            ]),
+            _ReportRow(['${line['name']}', '${line['amount']}']),
           _ReportRow(['Assets', '${result['asset_total']}'], bold: true),
           for (final line
               in result['liabilities'] as List<dynamic>? ?? const [])
-            _ReportRow([
-              '${line['code']} ${line['name']}',
-              '${line['amount']}',
-            ]),
+            _ReportRow(['${line['name']}', '${line['amount']}']),
           _ReportRow([
             'Liabilities',
             '${result['liability_total']}',
           ], bold: true),
           for (final line in result['equity'] as List<dynamic>? ?? const [])
-            _ReportRow([
-              '${line['code']} ${line['name']}',
-              '${line['amount']}',
-            ]),
+            _ReportRow(['${line['name']}', '${line['amount']}']),
           _ReportRow(['Current earnings', '${result['current_earnings']}']),
           _ReportRow(
             ['Equity', '${result['equity_total']}'],
@@ -882,30 +1163,23 @@ class _BooksScreenState extends State<BooksScreen> {
     if (_report == 'Trial balance') {
       final rows = result['accounts'] as List<dynamic>? ?? const [];
       return _ReportSheet(
-        headers: const ['Account', 'Name', 'Debit', 'Credit'],
-        amountFrom: 2,
+        headers: const ['Account', 'Debit', 'Credit'],
+        amountFrom: 1,
         columnWidths: const {
-          0: FixedColumnWidth(96),
-          1: FlexColumnWidth(),
+          0: FlexColumnWidth(),
+          1: FixedColumnWidth(120),
           2: FixedColumnWidth(120),
-          3: FixedColumnWidth(120),
         },
         empty: rows.isEmpty ? 'No posted balances on this date.' : null,
         rows: [
           for (final row in rows)
             _ReportRow([
-              '${row['code']}',
               '${row['name']}',
               '${row['debit']}',
               '${row['credit']}',
             ]),
           _ReportRow(
-            [
-              '',
-              'Totals',
-              '${result['debit_total']}',
-              '${result['credit_total']}',
-            ],
+            ['Totals', '${result['debit_total']}', '${result['credit_total']}'],
             bold: true,
             rowKey: const Key('books-totals'),
           ),
@@ -928,7 +1202,7 @@ class _BooksScreenState extends State<BooksScreen> {
         rows: [
           for (final account in accounts) ...[
             _ReportRow([
-              '${account['code']} ${account['name']}',
+              '${account['name']}',
               '${account['opening']}',
               '${account['movement_debit']}',
               '${account['movement_credit']}',
@@ -983,7 +1257,7 @@ class _BooksScreenState extends State<BooksScreen> {
                   ? '${journal['posted_number']}  ${journal['description']}'
                   : '',
               index == 0 ? _partyName(journal['party_name']) : '',
-              '${journal['lines'][index]['account_code']} ${journal['lines'][index]['account_name']}',
+              '${journal['lines'][index]['account_name']}',
               '${journal['lines'][index]['debit']}',
               '${journal['lines'][index]['credit']}',
             ]),
@@ -1011,6 +1285,8 @@ class _ReportSheet {
     required this.columnWidths,
     required this.amountFrom,
     this.empty,
+    this.appendix,
+    this.appendixTitle = '',
   });
 
   final List<String> headers;
@@ -1018,6 +1294,16 @@ class _ReportSheet {
   final Map<int, TableColumnWidth> columnWidths;
   final int amountFrom;
   final String? empty;
+
+  /// A separate table under the statement, such as figures for reference
+  /// that are not part of its result. The statement keeps its last row.
+  final _ReportSheet? appendix;
+  final String appendixTitle;
+
+  Set<int> get boldRows => {
+    for (var index = 0; index < rows.length; index += 1)
+      if (rows[index].bold) index,
+  };
 }
 
 class _ReportRow {
@@ -1093,7 +1379,7 @@ class _ReportTable extends StatelessWidget {
   }
 
   Widget _cell(
-    String value,
+    String text,
     int index, {
     bool header = false,
     bool bold = false,
@@ -1101,6 +1387,7 @@ class _ReportTable extends StatelessWidget {
     VoidCallback? onTap,
   }) {
     final amount = index >= amountFrom;
+    final value = amount && !header ? groupAmount(text) : text;
     final cell = ConstrainedBox(
       key: cellKey,
       constraints: const BoxConstraints(minHeight: 40),

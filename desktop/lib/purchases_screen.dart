@@ -64,21 +64,6 @@ String? projectSuppliedValue({
 bool projectValueWasChosen(String? saved, String? projectDefault) =>
     saved != projectDefault;
 
-/// Posting can use the 7100 / Other expense account, or the only expense
-/// account. Several accounts and no preferred one still need a choice.
-String? determinedExpenseAccountId(List<LedgerAccount> accounts) {
-  for (final account in accounts) {
-    final name = account.name.toLowerCase();
-    if (account.code == '7100' || name.contains('other expense')) {
-      return account.id;
-    }
-  }
-  if (accounts.length == 1) {
-    return accounts.first.id;
-  }
-  return null;
-}
-
 String? blankId(Object? value) {
   if (value is! String) {
     return null;
@@ -159,7 +144,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   var _billCategoryTouched = false;
   var _billAccountExplicit = false;
   var _billActivityOpen = false;
-  var _billJobKnown = true;
 
   /// Project and customer for a bill. The supplier stays a separate choice.
   Map<String, dynamic>? _billProject;
@@ -222,7 +206,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   var _remindAccount = false;
   var _remindKind = 'ewa';
   var _remindMonthEnd = false;
-  var _remindPayment = 'from_bill';
+  final _remindPayment = 'from_bill';
   final _remindTitle = TextEditingController();
   final _remindReference = TextEditingController();
   final _remindCheckDay = TextEditingController(text: '1');
@@ -377,7 +361,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _billCategoryTouched = false;
       _billAccountExplicit = false;
       _billActivityOpen = false;
-      _billJobKnown = true;
       _billProject = null;
       _expensePartyEpoch++;
       _expenseTotalsFromServer = false;
@@ -749,7 +732,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
             : 'Enter the discount amount.';
       }
     }
-    if (!_accountChoices().any((account) => account.id == _accountId)) {
+    final serverDecides = _classification == 'expense' && _accountId == null;
+    if (!serverDecides &&
+        !_accountChoices().any((account) => account.id == _accountId)) {
       errors['lines[0].account_id'] = _accountChoices().isEmpty
           ? _emptyAccountMessage()
           : _accountPrompt();
@@ -1441,7 +1426,11 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         }
       }
       final accounts = _accountsFor(line.classification);
-      if (!accounts.any((account) => account.id == line.accountId)) {
+      // A blank expense account is decided by the server from the category.
+      final serverDecides =
+          line.classification == 'expense' && line.accountId == null;
+      if (!serverDecides &&
+          !accounts.any((account) => account.id == line.accountId)) {
         errors['$prefix.account_id'] = accounts.isEmpty
             ? 'No expense account is available for this classification.'
             : _expenseProject != null
@@ -1536,7 +1525,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         if (!mounted) {
           return false;
         }
-        return _finishExpenseDraft(saved, existingId);
+        return await _finishExpenseDraft(saved, existingId);
       } on LedgerException catch (error) {
         if (!mounted) {
           return false;
@@ -1609,7 +1598,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         }
         return false;
       }
-      return _finishExpenseDraft(draft, id);
+      return await _finishExpenseDraft(draft, id);
     } on LedgerException catch (error) {
       _expenseCreate?.uncertain = error.uncertain;
       if (_expenseCreate != null) {
@@ -2354,6 +2343,81 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     }
   }
 
+  Future<void> _downloadStatementPdf() async {
+    final statement = _statement;
+    if (statement == null || _busy) {
+      return;
+    }
+    final party = '${statement['supplier_name'] ?? ''}'.trim();
+    final from = '${statement['from'] ?? _from.text.trim()}';
+    final to = '${statement['to'] ?? _to.text.trim()}';
+    final opening = '${statement['opening_balance'] ?? ''}';
+    final closing = '${statement['closing_balance'] ?? ''}';
+    final lines = statement['lines'] as List<dynamic>? ?? const [];
+    final table = <List<String>>[
+      [from, 'Opening', '', 'Balance brought forward', '', '', opening],
+      for (final line in lines)
+        if (line is Map)
+          [
+            '${line['line_date'] ?? ''}',
+            '${line['kind'] ?? ''}',
+            '${line['document_number'] ?? ''}',
+            '${line['description'] ?? ''}',
+            '${line['debit'] ?? ''}',
+            '${line['credit'] ?? ''}',
+            '${line['balance'] ?? line['running_balance'] ?? ''}',
+          ],
+      [to, 'Closing', '', 'Balance carried forward', '', '', closing],
+    ];
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = 'Preparing the statement PDF...';
+    });
+    try {
+      final saved = await saveToDownloads(
+        'supplier-statement-${workbookFilePart(party)}-$from-to-$to.pdf',
+        await buildListReportPdf(
+          title: 'Supplier statement',
+          companyName: widget.companyName,
+          details: [
+            if (party.isNotEmpty) 'Supplier  $party',
+            '$from  to  $to',
+            'Amounts in BHD',
+          ],
+          headers: const [
+            'Date',
+            'Type',
+            'Number',
+            'Description',
+            'Debit',
+            'Credit',
+            'Balance',
+          ],
+          rows: table,
+          amountFrom: 4,
+          boldRows: {0, table.length - 1},
+        ),
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = saved;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _notice = null;
+        _error = 'The statement PDF could not be saved.';
+      });
+    }
+  }
+
   Future<void> _run(
     Future<void> Function() action, {
     bool write = false,
@@ -2589,8 +2653,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _accountId = line['account_id'] as String?;
       _classification = '${line['classification'] ?? 'expense'}';
       _recoverable = line['recoverable'] == true && _taxAllowsRecovery();
-      _billAccountExplicit =
-          _accountId != null && _accountId != _preferredExpenseAccount();
+      _billAccountExplicit = _accountId != null;
     }
     _billRental.attach(bill['id'] as String?);
     _billActivityId = blankId(bill['activity_id']);
@@ -2601,7 +2664,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     _billCategoryExplicit = _billCategoryId != null;
     final jobId = blankId(bill['job_id']);
     if (jobId != null) {
-      _billJobKnown = false;
       _billProject = {
         'job': {'id': jobId},
         'customer_organization_id': null,
@@ -2610,7 +2672,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _billActivityOpen = _billActivityId != null || _billCategoryId != null;
       _hydrateBillJob(jobId);
     } else {
-      _billJobKnown = true;
       _billProject = null;
       _billActivityOpen = false;
     }
@@ -2920,7 +2981,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _billCategoryTouched = false;
       _billAccountExplicit = false;
       _billActivityOpen = false;
-      _billJobKnown = true;
       _recoverable = false;
       _partyMenuEpoch++;
       _fieldErrors.clear();
@@ -3024,9 +3084,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
             ZoomActionItem(
               key: const Key('bills-download-csv'),
               label: 'Download CSV',
-              onPressed: _busy
-                  ? null
-                  : () => _downloadBillsTable(kind: 'csv'),
+              onPressed: _busy ? null : () => _downloadBillsTable(kind: 'csv'),
             ),
           ],
           search: ZoomSearchBar(
@@ -3879,7 +3937,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   String _accountName(Object? id) {
     for (final account in _accounts) {
       if (account.id == id) {
-        return '${account.code} ${account.name}';
+        return account.name;
       }
     }
     return '';
@@ -4165,42 +4223,31 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       _openExpense?['state'] == 'posted' ||
       (_openExpense != null && !_expenseEditing);
 
-  String? _preferredExpenseAccount() =>
-      determinedExpenseAccountId(_accountsFor('expense'));
+  bool _expenseAccountWasChosen() =>
+      _expenseLines.any((line) => line.accountId != null);
 
-  bool _expenseAccountWasChosen() {
-    final preferred = _preferredExpenseAccount();
-    return _expenseLines.any(
-      (line) => line.accountId != null && line.accountId != preferred,
-    );
-  }
-
+  /// A project cost shows the account only when someone chose one, or the
+  /// server could not decide it (several running-cost accounts and no
+  /// category account).
   bool get _projectExpenseAccountNeeded =>
       _expenseProject != null &&
       (_expenseAccountExplicit ||
-          _preferredExpenseAccount() == null ||
           _fieldErrors.keys.any((key) => key.endsWith('.account_id')));
 
   void _applyProjectExpenseAccount() {
     if (_expenseProject == null || _expenseAccountExplicit) {
       return;
     }
-    final account = _preferredExpenseAccount();
-    if (account == null) {
-      return;
-    }
     for (final line in _expenseLines) {
       line.classification = 'expense';
-      line.accountId = account;
+      line.accountId = null;
     }
   }
 
   bool get _billAccountNeeded =>
       _billProject != null &&
       _classification == 'expense' &&
-      (_billAccountExplicit ||
-          _preferredExpenseAccount() == null ||
-          _fieldErrors.containsKey('lines[0].account_id'));
+      (_billAccountExplicit || _fieldErrors.containsKey('lines[0].account_id'));
 
   void _applyProjectBillAccount() {
     if (_billProject == null ||
@@ -4208,12 +4255,14 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         _billAccountExplicit) {
       return;
     }
-    final account = _preferredExpenseAccount();
-    if (account != null) {
-      _accountId = account;
-    }
+    _accountId = null;
   }
 
+  /// The account field is hidden here, so the screen does not pick one. A
+  /// blank line account posts to the expense category's account, or to the
+  /// company's only running-cost account, by the same server rule that
+  /// imports and bills use. An account already on a saved line is kept
+  /// unless the category changed in this edit.
   void _prepareExpenseAccounts() {
     _applyPayMethod();
     if (_expenseProject != null) {
@@ -4221,26 +4270,13 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       return;
     }
     final accounts = _accountsFor('expense');
-    if (accounts.isEmpty) {
-      return;
-    }
-    var preferred = accounts.first;
-    for (final account in accounts) {
-      final name = account.name.toLowerCase();
-      if (account.code == '7100' || name.contains('other expense')) {
-        preferred = account;
-        break;
-      }
-    }
-    final shared = _sharedExpenseAccount();
-    final chosen =
-        shared != null && accounts.any((account) => account.id == shared)
-        ? shared
-        : preferred.id;
     for (final line in _expenseLines) {
       line.classification = 'expense';
-      if (!accounts.any((account) => account.id == line.accountId)) {
-        line.accountId = chosen;
+      final keep =
+          !_expenseCategoryTouched &&
+          accounts.any((account) => account.id == line.accountId);
+      if (!keep) {
+        line.accountId = null;
       }
     }
   }
@@ -4492,10 +4528,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         decoration: _field('Expense account', invalid: error != null),
         items: [
           for (final account in accounts)
-            DropdownMenuItem(
-              value: account.id,
-              child: Text('${account.code} ${account.name}'),
-            ),
+            DropdownMenuItem(value: account.id, child: Text(account.name)),
         ],
         onChanged: locked || _busy
             ? null
@@ -4706,10 +4739,31 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     );
   }
 
+  static String _profitSection(String category) => switch (category) {
+    'cost_of_sales' => 'direct cost',
+    'operating_expense' => 'running cost',
+    'other_expense' => 'other cost',
+    'finance_cost' => 'finance cost',
+    'income_tax' => 'income tax',
+    _ => category,
+  };
+
+  String _categoryPostsTo(Object? accountId) {
+    for (final account in _accountsFor('expense')) {
+      if (account.id == accountId) {
+        return 'Posts to ${account.name} (${_profitSection(account.reportingCategory)})';
+      }
+    }
+    return 'Posts to the running-cost account';
+  }
+
   Future<void> _editCategories() async {
     final name = TextEditingController();
     String? editingId;
     var active = true;
+    // Only an accounting administrator links a category to an account; the
+    // link decides the profit and loss line of every expense in it.
+    String? postsTo;
     await showDialog<void>(
       context: context,
       builder: (context) {
@@ -4727,6 +4781,36 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                         controller: name,
                         decoration: const InputDecoration(labelText: 'Name'),
                       ),
+                      if (_canManage) ...[
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String?>(
+                          key: ValueKey('category-posts-to-$editingId'),
+                          initialValue:
+                              _accountsFor('expense')
+                                  .any((account) => account.id == postsTo)
+                              ? postsTo
+                              : null,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Profit and loss line',
+                            helperText: 'Choose a direct-cost account for costs of customer work.',
+                          ),
+                          items: [
+                            const DropdownMenuItem<String?>(
+                              value: null,
+                              child: Text('Running costs (default)'),
+                            ),
+                            for (final account in _accountsFor('expense'))
+                              DropdownMenuItem<String?>(
+                                value: account.id,
+                                child: Text(
+                                  '${account.name} · ${_profitSection(account.reportingCategory)}',
+                                ),
+                              ),
+                          ],
+                          onChanged: (value) => setLocal(() => postsTo = value),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       FilledButton(
                         onPressed: () async {
@@ -4740,20 +4824,29 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                                 widget.token,
                                 widget.companyId,
                                 'expense-categories',
-                                {'name': label},
+                                {
+                                  'name': label,
+                                  if (_canManage && postsTo != null)
+                                    'default_account_id': postsTo,
+                                },
                               );
                             } else {
                               await widget.sales.saveDocument(
                                 widget.token,
                                 widget.companyId,
                                 'expense-categories',
-                                {'name': label, 'active': active},
+                                {
+                                  'name': label,
+                                  'active': active,
+                                  if (_canManage) 'default_account_id': postsTo,
+                                },
                                 id: editingId,
                               );
                             }
                             name.clear();
                             editingId = null;
                             active = true;
+                            postsTo = null;
                             await _loadCategories();
                             setLocal(() {});
                           } on LedgerException catch (error) {
@@ -4769,14 +4862,17 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                       for (final row in _managedCategories())
                         ListTile(
                           title: Text('${row['name']}'),
-                          subtitle: row['active'] == false
-                              ? const Text('Archived')
-                              : null,
+                          subtitle: Text(
+                            row['active'] == false
+                                ? 'Archived'
+                                : _categoryPostsTo(row['default_account_id']),
+                          ),
                           onTap: () {
                             setLocal(() {
                               editingId = '${row['id']}';
                               name.text = '${row['name']}';
                               active = row['active'] != false;
+                              postsTo = blankId(row['default_account_id']);
                             });
                           },
                           trailing: TextButton(
@@ -4837,8 +4933,10 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     _load();
   }
 
-  ListState get _expenseMemory => ListMemoryScope.of(context)
-      .of(_area == 'activity' ? 'purchases-activity' : 'purchases-expenses');
+  ListState get _expenseMemory => ListMemoryScope.of(context).of(
+    _area == 'activity' ? 'purchases-activity' : 'purchases-expenses',
+    newestFirst: 'date',
+  );
 
   Map<String, String> _expenseDateQuery(ListState memory) {
     final from = memory.filters['from'] ?? '';
@@ -5156,9 +5254,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         throw StateError('none');
       }
       final zip = ZipEncoder().encode(archive);
-      if (zip == null) {
-        throw StateError('zip');
-      }
       final saved = await saveToDownloads(
         'expenses.zip',
         Uint8List.fromList(zip),
@@ -5199,8 +5294,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
     _loadExpenseList();
   }
 
-  /// Null until the date heading is clicked. Until then the list stays in the
-  /// order rows were added, newest first.
+  /// Expenses open sorted by expense date, newest first. Null only when no
+  /// date column is chosen; the server then lists the newest added first.
   String? _expenseDateSortParam() {
     final column = _expenseMemory.sort;
     if (column == null) {
@@ -5270,7 +5365,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
 
   static const _expenseFilters = [
     ('draft', 'Draft'),
-    ('posted', 'Posted'),
+    ('posted', 'Paid'),
     ('cancelled', 'Cancelled'),
   ];
 
@@ -5353,30 +5448,23 @@ class _PurchasesScreenState extends State<PurchasesScreen>
               label: 'Download Excel',
               onPressed: _busy
                   ? null
-                  : () => _downloadExpenseGroupsTable(
-                      rows: rows,
-                      kind: 'excel',
-                    ),
+                  : () =>
+                        _downloadExpenseGroupsTable(rows: rows, kind: 'excel'),
             ),
             ZoomActionItem(
               key: const Key('expense-groups-download-report'),
               label: 'Download report',
               onPressed: _busy
                   ? null
-                  : () => _downloadExpenseGroupsTable(
-                      rows: rows,
-                      kind: 'report',
-                    ),
+                  : () =>
+                        _downloadExpenseGroupsTable(rows: rows, kind: 'report'),
             ),
             ZoomActionItem(
               key: const Key('expense-groups-download-csv'),
               label: 'Download CSV',
               onPressed: _busy
                   ? null
-                  : () => _downloadExpenseGroupsTable(
-                      rows: rows,
-                      kind: 'csv',
-                    ),
+                  : () => _downloadExpenseGroupsTable(rows: rows, kind: 'csv'),
             ),
           ],
           search: ZoomSearchBar(
@@ -5519,6 +5607,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         row['settlement'] == 'employee' &&
         _amountOf(row['outstanding']) > BigInt.zero) {
       return 'Owed';
+    }
+    if (state == 'posted') {
+      return 'Paid';
     }
     return zoomStateLabel(state);
   }
@@ -6162,9 +6253,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
 
   Future<void> _hydrateBillJob(String? jobId) async {
     if (jobId == null) {
-      if (mounted) {
-        setState(() => _billJobKnown = true);
-      }
       return;
     }
     try {
@@ -6175,7 +6263,6 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       final loaded = detail['job'];
       final job = loaded is Map ? Map<String, dynamic>.from(loaded) : null;
       setState(() {
-        _billJobKnown = true;
         if (job == null) {
           return;
         }
@@ -6199,13 +6286,10 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         if (_billActivityId != null || _billCategoryId != null) {
           _billActivityOpen = true;
         }
-        _billAccountExplicit =
-            _accountId != null && _accountId != _preferredExpenseAccount();
+        _billAccountExplicit = _accountId != null;
       });
     } on LedgerException {
-      if (mounted) {
-        setState(() => _billJobKnown = true);
-      }
+      // Keep the compact project fallback already hydrated from the bill.
     }
   }
 
@@ -6398,11 +6482,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                     ? null
                     : () {
                         final line = _ExpenseLine();
-                        line.accountId =
-                            _sharedExpenseAccount() ??
-                            (_expenseProject == null
-                                ? null
-                                : _preferredExpenseAccount());
+                        line.accountId = _sharedExpenseAccount();
                         final previous = _expenseLines.isEmpty
                             ? null
                             : _expenseLines.last.taxCodeId;
@@ -7057,6 +7137,13 @@ class _PurchasesScreenState extends State<PurchasesScreen>
                       ? null
                       : _downloadStatement,
                 ),
+                ZoomOutlineButton(
+                  key: const Key('purchase-statement-pdf'),
+                  label: 'Download PDF',
+                  onPressed: _busy || statement == null
+                      ? null
+                      : _downloadStatementPdf,
+                ),
               ],
             ),
           ],
@@ -7497,7 +7584,8 @@ class _PurchasesScreenState extends State<PurchasesScreen>
             }
             _fieldErrors.remove('lines[0].classification');
             if (_submitted) {
-              _fieldErrors['lines[0].account_id'] = _accountId == null
+              _fieldErrors['lines[0].account_id'] =
+                  _accountId == null && _classification != 'expense'
                   ? (_accountChoices().isEmpty
                         ? _emptyAccountMessage()
                         : _accountPrompt())
@@ -7554,13 +7642,14 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         isExpanded: true,
         menuMaxHeight: 280,
         decoration: labeledDecoration(label, error: error),
-        hint: Text(_accountPrompt()),
+        hint: Text(
+          _classification == 'expense'
+              ? 'From the expense category'
+              : _accountPrompt(),
+        ),
         items: [
           for (final account in accounts)
-            DropdownMenuItem(
-              value: account.id,
-              child: Text('${account.code} ${account.name}'),
-            ),
+            DropdownMenuItem(value: account.id, child: Text(account.name)),
         ],
         onChanged: (value) => setState(() {
           _accountId = value;
@@ -7612,9 +7701,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
       ],
       onChanged: (value) => setState(() {
         _taxCodeId = value;
-        if (!_taxAllowsRecovery()) {
-          _recoverable = false;
-        }
+        // Like an expense line: 10% VAT on a code with an input VAT account
+        // is recovered unless the user switches it off.
+        _recoverable = _expenseRecovers(_selectedTax());
         _fieldErrors.remove('lines[0].tax_code_id');
       }),
     );
@@ -7659,10 +7748,7 @@ class _PurchasesScreenState extends State<PurchasesScreen>
         ),
         items: [
           for (final account in accounts)
-            DropdownMenuItem(
-              value: account.id,
-              child: Text('${account.code} ${account.name}'),
-            ),
+            DropdownMenuItem(value: account.id, child: Text(account.name)),
         ],
         onChanged: (value) => setState(() {
           _payableAccountId = value;
@@ -7837,9 +7923,9 @@ class _PurchasesScreenState extends State<PurchasesScreen>
   String _cashLabel(LedgerAccount account) {
     final bank = _bankLabels[account.id];
     if (bank == null) {
-      return '${account.code} ${account.name}';
+      return account.name;
     }
-    return '$bank — ${account.code} ${account.name}';
+    return '$bank — ${account.name}';
   }
 
   List<LedgerAccount> get _moneyAccounts => moneyAccountChoices(
@@ -8880,7 +8966,6 @@ class _ChoiceSearch extends StatefulWidget {
     this.emptyResults = 'No matching record.',
     this.hintText,
     this.fieldKey,
-    super.key,
   });
 
   final String label;

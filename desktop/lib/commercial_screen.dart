@@ -1321,10 +1321,7 @@ class _CommercialScreenState extends State<CommercialScreen> {
       decoration: InputDecoration(labelText: label),
       items: [
         for (final account in accounts)
-          DropdownMenuItem(
-            value: account.id,
-            child: Text('${account.code} ${account.name}'),
-          ),
+          DropdownMenuItem(value: account.id, child: Text(account.name)),
       ],
       onChanged: _busy ? null : onChanged,
     );

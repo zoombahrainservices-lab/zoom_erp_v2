@@ -1692,6 +1692,7 @@ fn has_value(fields: &[Field], name: &str) -> bool {
         .any(|field| field.field == name && !field.needs_attention && !field.value.is_empty())
 }
 
+#[cfg(test)]
 pub fn dummy_vehicle_licence_pdf() -> Vec<u8> {
     text_pdf(&[
         "Kingdom of Bahrain",
@@ -1710,6 +1711,7 @@ pub fn dummy_vehicle_licence_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_motor_insurance_pdf() -> Vec<u8> {
     text_pdf(&[
         "Bahrain National Insurance",
@@ -1725,6 +1727,7 @@ pub fn dummy_motor_insurance_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_inspection_pdf() -> Vec<u8> {
     text_pdf(&[
         "Vehicle test certificate",
@@ -1737,6 +1740,7 @@ pub fn dummy_inspection_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_cv_pdf() -> Vec<u8> {
     text_pdf(&[
         "Curriculum Vitae",
@@ -1747,6 +1751,7 @@ pub fn dummy_cv_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_sales_invoice_pdf() -> Vec<u8> {
     text_pdf(&[
         "Tax invoice",
@@ -1757,6 +1762,7 @@ pub fn dummy_sales_invoice_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_garage_invoice_pdf() -> Vec<u8> {
     text_pdf(&[
         "Tax invoice",
@@ -1767,6 +1773,7 @@ pub fn dummy_garage_invoice_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_matching_registration_pdf() -> Vec<u8> {
     text_pdf(&[
         "Kingdom of Bahrain",
@@ -1785,6 +1792,7 @@ pub fn dummy_matching_registration_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_matching_insurance_pdf() -> Vec<u8> {
     text_pdf(&[
         "Bahrain National Insurance",
@@ -1798,6 +1806,7 @@ pub fn dummy_matching_insurance_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_conflicting_insurance_pdf() -> Vec<u8> {
     text_pdf(&[
         "Bahrain National Insurance",
@@ -1810,6 +1819,7 @@ pub fn dummy_conflicting_insurance_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_unidentified_insurance_pdf() -> Vec<u8> {
     text_pdf(&[
         "Bahrain National Insurance",
@@ -1820,6 +1830,7 @@ pub fn dummy_unidentified_insurance_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_fleet_insurance_pdf() -> Vec<u8> {
     text_pdf(&[
         "Bahrain National Insurance",
@@ -1832,6 +1843,7 @@ pub fn dummy_fleet_insurance_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_registration_and_insurance_pdf() -> Vec<u8> {
     pages_pdf(&[
         &[
@@ -1862,6 +1874,7 @@ pub fn dummy_registration_and_insurance_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 pub fn dummy_registration_receipt_pdf() -> Vec<u8> {
     text_pdf(&[
         "Ministry of Interior",
@@ -1879,6 +1892,7 @@ pub fn dummy_registration_receipt_pdf() -> Vec<u8> {
     ])
 }
 
+#[cfg(test)]
 fn pages_pdf(pages: &[&[&str]]) -> Vec<u8> {
     let mut body = String::from("%PDF-1.4\n");
     body.push_str("1 0 obj<< /Type /Catalog /Outlines 2 0 R >>endobj\n");
@@ -1915,6 +1929,7 @@ fn pages_pdf(pages: &[&[&str]]) -> Vec<u8> {
     body.into_bytes()
 }
 
+#[cfg(test)]
 fn text_pdf(lines: &[&str]) -> Vec<u8> {
     pages_pdf(&[lines])
 }

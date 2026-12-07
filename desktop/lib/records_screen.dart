@@ -638,10 +638,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
       decoration: InputDecoration(labelText: label),
       items: [
         for (final account in _accounts)
-          DropdownMenuItem(
-            value: account.id,
-            child: Text('${account.code} ${account.name}'),
-          ),
+          DropdownMenuItem(value: account.id, child: Text(account.name)),
       ],
       onChanged: _busy ? null : onChanged,
     );

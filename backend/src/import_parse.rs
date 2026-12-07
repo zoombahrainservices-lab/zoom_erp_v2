@@ -1203,10 +1203,7 @@ fn parse_pdf(bytes: &[u8], pages: &[usize]) -> Result<ParsedFile, ParseFailure> 
         ));
     }
     if extracted.len() > MAX_PAGES {
-        return Err(ParseFailure::new(
-            "too_many_pages",
-            "The PDF has more than 30 pages. Split it, or select fewer pages.",
-        ));
+        return Err(too_many_pages());
     }
     let selected: Vec<&PdfPage> = if pages.is_empty() {
         extracted.iter().collect()
@@ -1269,6 +1266,12 @@ fn parse_pdf(bytes: &[u8], pages: &[usize]) -> Result<ParsedFile, ParseFailure> 
                 reads = vec![(1, text, false)];
             }
         }
+    }
+    if is_sales_register(&reads) {
+        return Err(ParseFailure::new(
+            "sales_register_pdf",
+            "This PDF is a sales report that lists many transactions, not one invoice. Zoom does not read sales registers from PDF, so nothing was taken from it. Export the same report to Excel or CSV and import that file as Customer invoices.",
+        ));
     }
     if let Some(mut sheets) = expense_report_sheets(&reads) {
         for sheet in &mut sheets {
@@ -2525,6 +2528,24 @@ struct PdfPage {
     text: String,
 }
 
+fn too_many_pages() -> ParseFailure {
+    ParseFailure::new(
+        "too_many_pages",
+        "The PDF has more than 30 pages, so it was not read. Split it into files of 30 pages or fewer. A sales or purchase register should be imported from its Excel or CSV export.",
+    )
+}
+
+/// A Vyapar-style "Sale Report" lists every transaction of a period. It is
+/// not one invoice, and reading it as one would give an empty document.
+fn is_sales_register(pages: &[(usize, String, bool)]) -> bool {
+    pages.iter().any(|(_, text, _)| {
+        text.lines().take(40).any(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line == "sale report" || line == "sales report" || line.starts_with("sale report ")
+        })
+    })
+}
+
 fn pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPage>, ParseFailure> {
     let text = String::from_utf8_lossy(bytes);
     let mut page_objects = Vec::new();
@@ -2535,9 +2556,14 @@ fn pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPage>, ParseFailure> {
             page_objects.push(at);
         }
         search = at + 5;
-        if page_objects.len() > MAX_PAGES + 1 {
+        if page_objects.len() > MAX_PAGES {
             break;
         }
+    }
+    // The limit is checked on the page objects, before any text is read or
+    // pages are merged. A merged text block would otherwise count as one page.
+    if page_objects.len() > MAX_PAGES {
+        return Err(too_many_pages());
     }
     let page_count = page_objects.len().max(1);
     let mut streams = Vec::new();
@@ -2573,6 +2599,14 @@ fn pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPage>, ParseFailure> {
             streams.push(String::from_utf8_lossy(&raw[start..end]).into_owned());
         }
         index = end + 9;
+    }
+    if streams.is_empty() && page_objects.is_empty() {
+        // No page and no content stream: this is not a scanned page, the file
+        // is damaged or is not really a PDF.
+        return Err(ParseFailure::new(
+            "damaged_file",
+            "The PDF is damaged: Zoom found no pages in it. Export it again from the program that made it.",
+        ));
     }
     if streams.is_empty() && page_count > 0 {
         return Ok((1..=page_count)
@@ -3819,8 +3853,39 @@ fn mapping_fields(import_type: &str) -> Vec<FieldDef> {
             aliases: &["tax", "tax amount", "vat amount"],
         });
     }
+    if import_type == "customer_invoices" {
+        // A sales register often carries what was already paid. The invoice
+        // import does not record receipts, so these columns are read only to
+        // tell staff which invoices still need a receipt.
+        fields.extend(PAYMENT_FIELDS);
+    }
     fields
 }
+
+const PAYMENT_FIELDS: [FieldDef; 4] = [
+    FieldDef {
+        name: "amount_received",
+        aliases: &[
+            "received",
+            "received / paid",
+            "received/paid",
+            "amount received",
+            "paid amount",
+        ],
+    },
+    FieldDef {
+        name: "balance_due",
+        aliases: &["balance", "balance due"],
+    },
+    FieldDef {
+        name: "payment_type",
+        aliases: &["payment type", "payment mode", "payment method"],
+    },
+    FieldDef {
+        name: "payment_status",
+        aliases: &["status", "payment status"],
+    },
+];
 
 fn fields_for(import_type: &str) -> &'static [FieldDef] {
     match import_type {
@@ -4931,19 +4996,12 @@ pub(crate) fn check_document(
         .get("document_kind")
         .and_then(|value| value.as_str())
     {
-        if !kind.trim().is_empty() && !kind_matches(import_type, kind) {
-            let message = if import_type == "detected_documents" {
-                format!("'{kind}' is not a sales invoice or a supplier bill. It was not saved.")
-            } else {
-                format!(
-                    "'{kind}' is not a {import_type} row. Credit notes, refunds, and journal entries are not created by this import."
-                )
-            };
+        if let Some((message, suggestion)) = kind_issue(import_type, kind) {
             document.issues.push(issue(
                 "error",
                 "document_kind",
                 &message,
-                "Skip the row, or enter it on the credit note, refund, or journal screen.",
+                suggestion,
                 &document.sheet_name,
                 document.source_rows.first().copied(),
                 "document_kind",
@@ -5270,7 +5328,41 @@ fn non_bill_label(value: &str) -> bool {
     .any(|word| key.contains(word))
 }
 
-fn kind_matches(import_type: &str, value: &str) -> bool {
+/// The error for a labelled document type that this import does not create.
+/// It is checked when the file is read and again at every validation, so a
+/// credit note can never be saved as a positive invoice or bill.
+pub(crate) fn kind_issue(import_type: &str, kind: &str) -> Option<(String, &'static str)> {
+    if kind.trim().is_empty() || kind_matches(import_type, kind) {
+        return None;
+    }
+    let key = kind.trim().to_ascii_lowercase();
+    let credit = ["credit", "refund", "return", "اشعار دائن", "مرتجع"]
+        .iter()
+        .any(|label| key.contains(label));
+    let message = match import_type {
+        "detected_documents" => {
+            format!("'{kind}' is not a sales invoice or a supplier bill. It was not saved.")
+        }
+        "customer_invoices" if credit => format!(
+            "'{kind}' is a credit note, not a sales invoice. It was not saved, because it would be booked as a positive invoice. A credit note is raised against the original issued invoice, and this row does not name that invoice."
+        ),
+        "supplier_bills" if credit => format!(
+            "'{kind}' is a supplier credit, not a bill. It was not saved, because it would be booked as a positive bill. A supplier credit is raised against the original posted bill."
+        ),
+        "customer_invoices" => format!(
+            "'{kind}' is not a sales invoice. It was not saved. Only invoice or Sale rows are created by this import."
+        ),
+        _ => format!(
+            "'{kind}' is not a {import_type} row. Credit notes, refunds, and journal entries are not created by this import."
+        ),
+    };
+    Some((
+        message,
+        "Skip the row, or enter it on the credit note, refund, or journal screen against the original document.",
+    ))
+}
+
+pub(crate) fn kind_matches(import_type: &str, value: &str) -> bool {
     let key = value.trim().to_ascii_lowercase();
     if import_type == "supplier_bills" && non_bill_label(&key) {
         return false;
@@ -5279,6 +5371,7 @@ fn kind_matches(import_type: &str, value: &str) -> bool {
         "credit",
         "credit note",
         "refund",
+        "return",
         "journal",
         "اشعار دائن",
         "مرتجع",
@@ -5287,7 +5380,14 @@ fn kind_matches(import_type: &str, value: &str) -> bool {
         return false;
     }
     match import_type {
-        "customer_invoices" => key.contains("invoice") || key.contains("فاتورة") || key == "inv",
+        // Vyapar and similar registers label an ordinary sales invoice "Sale".
+        "customer_invoices" => {
+            key.contains("invoice")
+                || key.contains("فاتورة")
+                || key == "inv"
+                || key == "sale"
+                || key == "sales"
+        }
         "supplier_bills" => {
             // A Bahrain supplier document is often titled Tax Invoice. The
             // session type is already supplier bills. Quotation, proforma, and
@@ -5297,6 +5397,8 @@ fn kind_matches(import_type: &str, value: &str) -> bool {
                 || key.contains("supplier")
                 || key.contains("invoice")
                 || key.contains("فاتورة")
+                || key == "purchase"
+                || key == "purchases"
         }
         "detected_documents" => {
             if non_bill_label(&key)
@@ -6596,6 +6698,69 @@ mod tests {
             writer.finish().unwrap();
         }
         cursor.into_inner()
+    }
+
+    #[test]
+    fn register_document_types_map_only_to_what_the_import_creates() {
+        // A Vyapar "Sale" row is an ordinary sales invoice.
+        assert!(kind_issue("customer_invoices", "Sale").is_none());
+        assert!(kind_issue("customer_invoices", "Sales").is_none());
+        assert!(kind_issue("customer_invoices", "Tax Invoice").is_none());
+        assert!(kind_issue("customer_invoices", "").is_none());
+        assert!(kind_issue("supplier_bills", "Purchase").is_none());
+        // A credit note or return would be booked as a positive document.
+        for credit in ["Credit Note", "credit note", "Sale Return", "Refund"] {
+            let (message, _) = kind_issue("customer_invoices", credit).expect(credit);
+            assert!(message.contains("credit note"), "{message}");
+        }
+        assert!(kind_issue("supplier_bills", "Purchase Return").is_some());
+        // An unknown type is not guessed to be an invoice.
+        for other in ["Sale Order", "Estimate", "Delivery Challan", "Payment-In"] {
+            assert!(kind_issue("customer_invoices", other).is_some(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_pdf_over_the_page_limit_is_refused_before_pages_are_merged() {
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        for page in 0..=MAX_PAGES {
+            bytes.extend(format!("{} 0 obj << /Type /Page >> endobj\n", page + 3).into_bytes());
+        }
+        // Fewer text streams than pages used to merge everything into one page.
+        bytes.extend(
+            b"40 0 obj << /Length 20 >> stream\nBT (Sale Report) Tj ET\nendstream endobj\n",
+        );
+        let refused = pdf_pages(&bytes).err().expect("over the limit");
+        assert_eq!(refused.code, "too_many_pages");
+        let refused = parse_pdf(&bytes, &[]).err().expect("over the limit");
+        assert_eq!(refused.code, "too_many_pages");
+    }
+
+    #[test]
+    fn a_damaged_pdf_is_not_reported_as_a_scanned_page() {
+        let refused = parse_pdf(b"%PDF-1.4\n\x00\x01garbage that is not a pdf", &[])
+            .err()
+            .expect("damaged");
+        assert_eq!(refused.code, "damaged_file");
+    }
+
+    #[test]
+    fn a_sales_register_pdf_gets_the_spreadsheet_route() {
+        let refused = parse_pdf(&simple_pdf("Sale Report"), &[])
+            .err()
+            .expect("sales register");
+        assert_eq!(refused.code, "sales_register_pdf");
+        assert!(refused.message.contains("Excel or CSV"));
+        assert!(is_sales_register(&[(
+            1,
+            "Company W.L.L\nSale Report\nDuration: From 01/01/2026 to 30/11/2026".to_owned(),
+            false
+        )]));
+        assert!(!is_sales_register(&[(
+            1,
+            "Tax Invoice\nSale Reporting services 100.000".to_owned(),
+            false
+        )]));
     }
 
     #[test]

@@ -750,14 +750,32 @@ fn join_header_and_lines(
     Ok((documents, skipped_items))
 }
 
+/// Item rows without an order number are attached by date, category and
+/// party. The party is on both worksheets, so an item of one supplier is not
+/// put on another supplier's expense of the same day. When one party has more
+/// than one expense in that group, consecutive item rows are attached only if
+/// every expense's items add up to its total. Otherwise nothing is guessed.
 fn attach_expense_items_by_date_and_category(
     documents: &mut [PreparedDocument],
     items: &[(usize, BTreeMap<String, String>)],
 ) -> usize {
+    let mut used = vec![false; items.len()];
+    attach_expense_item_pass(documents, items, &mut used, true);
+    attach_expense_item_pass(documents, items, &mut used, false);
+    used.iter().filter(|item| !**item).count()
+}
+
+fn attach_expense_item_pass(
+    documents: &mut [PreparedDocument],
+    items: &[(usize, BTreeMap<String, String>)],
+    used: &mut [bool],
+    by_party: bool,
+) {
     struct OpenExpense {
         index: usize,
         date: String,
         category: String,
+        party: String,
         total: Decimal,
     }
     let mut open = Vec::new();
@@ -780,39 +798,70 @@ fn attach_expense_items_by_date_and_category(
             index,
             date,
             category,
+            party: party_group_key(field_str(&document.fields, "party_name")),
             total,
         });
     }
-    let mut used = vec![false; items.len()];
+    let group_of = |date: &str, category: &str, party: &str| {
+        if by_party {
+            format!("{date}|{category}|{party}")
+        } else {
+            format!("{date}|{category}")
+        }
+    };
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (slot, expense) in open.iter().enumerate() {
         groups
-            .entry(format!("{}|{}", expense.date, expense.category))
+            .entry(group_of(&expense.date, &expense.category, &expense.party))
             .or_default()
             .push(slot);
     }
     let mut grouped_items: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (slot, (_, values)) in items.iter().enumerate() {
-        let Some(key) = expense_item_group_key(values) else {
+        if used[slot] {
+            continue;
+        }
+        let Some((date, category)) = expense_item_group_key(values) else {
             continue;
         };
-        grouped_items.entry(key).or_default().push(slot);
+        let party = party_group_key(values.get("party_name").map(String::as_str).unwrap_or(""));
+        grouped_items
+            .entry(group_of(&date, &category, &party))
+            .or_default()
+            .push(slot);
     }
     let close = Decimal::new(2, 2);
     for (key, expense_slots) in &groups {
-        let candidates = grouped_items.get(key).map(Vec::as_slice).unwrap_or(&[]);
-        if candidates.is_empty() {
+        let all = grouped_items.get(key).map(Vec::as_slice).unwrap_or(&[]);
+        if all.is_empty() {
             continue;
         }
         if expense_slots.len() == 1 {
-            let index = open[expense_slots[0]].index;
+            let expense = &open[expense_slots[0]];
+            // Without the party in the key, an item that names another party
+            // does not belong to this expense.
+            let candidates = all
+                .iter()
+                .copied()
+                .filter(|slot| {
+                    !used[*slot]
+                        && same_item_party(
+                            &expense.party,
+                            items[*slot].1.get("party_name").map(String::as_str),
+                        )
+                })
+                .collect::<Vec<_>>();
+            if candidates.is_empty() {
+                continue;
+            }
+            let index = expense.index;
             let mut missing_row = None;
             for slot in candidates {
-                if item_amount(&items[*slot].1).is_none() && missing_row.is_none() {
-                    missing_row = Some(items[*slot].0);
+                if item_amount(&items[slot].1).is_none() && missing_row.is_none() {
+                    missing_row = Some(items[slot].0);
                 }
-                attach_item(documents, index, items[*slot].0, &items[*slot].1);
-                used[*slot] = true;
+                attach_item(documents, index, items[slot].0, &items[slot].1);
+                used[slot] = true;
             }
             if let Some(row) = missing_row {
                 let sheet = documents[index].sheet_name.clone();
@@ -841,11 +890,15 @@ fn attach_expense_items_by_date_and_category(
             if same_total != 1 {
                 continue;
             }
-            let hits = candidates
+            let hits = all
                 .iter()
                 .copied()
                 .filter(|slot| {
                     !used[*slot]
+                        && same_item_party(
+                            &expense.party,
+                            items[*slot].1.get("party_name").map(String::as_str),
+                        )
                         && item_amount(&items[*slot].1)
                             .is_some_and(|amount| (amount - expense.total).abs() <= close)
                 })
@@ -856,11 +909,88 @@ fn attach_expense_items_by_date_and_category(
                 used[slot] = true;
             }
         }
+        if by_party {
+            let waiting = expense_slots
+                .iter()
+                .copied()
+                .filter(|slot| documents[open[*slot].index].lines.is_empty())
+                .collect::<Vec<_>>();
+            let free = all
+                .iter()
+                .copied()
+                .filter(|slot| !used[*slot])
+                .collect::<Vec<_>>();
+            let totals = waiting
+                .iter()
+                .map(|slot| open[*slot].total)
+                .collect::<Vec<_>>();
+            let amounts = free
+                .iter()
+                .map(|slot| item_amount(&items[*slot].1))
+                .collect::<Vec<_>>();
+            if let Some(runs) = consecutive_runs(&totals, &amounts, close) {
+                for (position, run) in runs.into_iter().enumerate() {
+                    let index = open[waiting[position]].index;
+                    for offset in run {
+                        let slot = free[offset];
+                        attach_item(documents, index, items[slot].0, &items[slot].1);
+                        used[slot] = true;
+                    }
+                }
+            }
+        }
     }
-    used.iter().filter(|item| !**item).count()
 }
 
-fn expense_item_group_key(values: &BTreeMap<String, String>) -> Option<String> {
+/// Splits item amounts, in worksheet order, into one consecutive run per
+/// expense, also in worksheet order. Each run must add up to its expense's
+/// total and every item must be used. Anything else returns None.
+fn consecutive_runs(
+    totals: &[Decimal],
+    amounts: &[Option<Decimal>],
+    close: Decimal,
+) -> Option<Vec<Vec<usize>>> {
+    if totals.len() < 2 || amounts.is_empty() {
+        return None;
+    }
+    let mut runs = Vec::new();
+    let mut next = 0usize;
+    for total in totals {
+        let mut sum = Decimal::ZERO;
+        let mut run = Vec::new();
+        while next < amounts.len() {
+            sum += amounts[next]?;
+            run.push(next);
+            next += 1;
+            if (sum - *total).abs() <= close {
+                break;
+            }
+        }
+        if run.is_empty() || (sum - *total).abs() > close {
+            return None;
+        }
+        runs.push(run);
+    }
+    if next == amounts.len() {
+        Some(runs)
+    } else {
+        None
+    }
+}
+
+fn party_group_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn same_item_party(expense_party: &str, item_party: Option<&str>) -> bool {
+    let item = party_group_key(item_party.unwrap_or(""));
+    expense_party.is_empty() || item.is_empty() || item == expense_party
+}
+
+fn expense_item_group_key(values: &BTreeMap<String, String>) -> Option<(String, String)> {
     let date = values
         .get("document_date")
         .map(|value| value.trim())
@@ -874,7 +1004,7 @@ fn expense_item_group_key(values: &BTreeMap<String, String>) -> Option<String> {
     if date.is_empty() || category.is_empty() {
         None
     } else {
-        Some(format!("{date}|{category}"))
+        Some((date.to_owned(), category))
     }
 }
 
@@ -1464,6 +1594,7 @@ pub fn local_model_presence() -> ModelProbe {
     }
 }
 
+#[cfg(test)]
 pub fn probe_local_model() -> ModelProbe {
     let model = match selected_local_model() {
         Ok(model) => model,
@@ -1528,6 +1659,7 @@ pub fn probe_local_model() -> ModelProbe {
     }
 }
 
+#[cfg(test)]
 pub fn vehicle_model_json(model: &str, excerpt: &str) -> Result<String, &'static str> {
     let prompt = format!(
         "Return one JSON object and nothing else. Use this shape: {{\"kind\":\"vehicle_insurance\",\"evidence\":\"quote copied from the text\",\"fields\":[{{\"field\":\"document_number\",\"value\":\"value copied from the text\",\"evidence\":\"quote that contains the value\",\"page\":1}}]}}. kind is vehicle_insurance for a motor policy, cover schedule, or certificate; vehicle_registration for a licence or ownership card; vehicle_inspection for an inspection; cv for a curriculum vitae; otherwise unknown. field must be exactly one of plate_number, chassis_vin, document_number, owner_name, insured_party, issuer_name, make, model, manufacture_year, registration_category, issue_date, expiry_date, inspection_result. A policy reference is document_number. An automobile or plate number is plate_number. A 17 character chassis is chassis_vin. A cover end date is expiry_date. Copy every value and every quote from the text. Each evidence quote must be one short line, not the whole page. Return at most four fields. Do not invent a value. Text:\n{excerpt}"
@@ -1908,9 +2040,10 @@ fn clean_document_keys(document: &mut PreparedDocument) {
     }
 }
 
-/// Pick a company tax code from a file percent. A positive percent is used
-/// only when one active code has that rate. Zero uses the single out-of-scope
-/// code when several zero-rate treatments exist. Otherwise nothing is chosen.
+/// Pick a company tax code from a file percent. A percent is used only when
+/// exactly one active code has that rate. A 0% that could be zero-rated,
+/// exempt, or out of scope is left for staff to choose: the percent alone
+/// does not say which treatment applies.
 pub fn choose_tax_code(percent: &str, codes: &[(&str, &str, &str)]) -> Option<String> {
     let wanted = normalize_percent(percent);
     if wanted.is_empty() {
@@ -1920,15 +2053,6 @@ pub fn choose_tax_code(percent: &str, codes: &[(&str, &str, &str)]) -> Option<St
         .iter()
         .filter(|(_, _, rate)| normalize_percent(rate) == wanted)
         .collect();
-    if wanted == "0" {
-        let out_of_scope: Vec<_> = matches
-            .iter()
-            .filter(|(_, treatment, _)| *treatment == "out_of_scope")
-            .collect();
-        if out_of_scope.len() == 1 {
-            return Some(out_of_scope[0].0.to_owned());
-        }
-    }
     if matches.len() == 1 {
         Some(matches[0].0.to_owned())
     } else {
@@ -2128,7 +2252,11 @@ pub fn expense_amount_outcome(amount: &str) -> &'static str {
 pub fn sole_missing_tax<'a>(
     codes: &'a [(&'a str, &'a str, &'a str)],
 ) -> Option<(&'a str, &'static str)> {
-    if codes.len() == 1 {
+    let zero_rate =
+        |rate: &str| Decimal::from_str_exact(rate.trim()).is_ok_and(|rate| rate == Decimal::ZERO);
+    // A line with no tax in the file never gains VAT: a sole standard-rated
+    // code would add 10% the source document did not charge.
+    if codes.len() == 1 && zero_rate(codes[0].2) {
         return Some((codes[0].0, "it is the only tax code in this company"));
     }
     let out_of_scope: Vec<_> = codes.iter().filter(|row| row.1 == "out_of_scope").collect();
@@ -2152,7 +2280,10 @@ pub fn sole_missing_tax<'a>(
 }
 
 pub fn expense_account_used(code: &str) -> String {
-    format!("Account {code} was used because it is the only expense account in this company.")
+    // Also used for the sales default, so it does not say "expense".
+    format!(
+        "Account {code} was used because it is the only account of that kind (running costs, or sales revenue) in this company."
+    )
 }
 
 pub fn cash_account_used(code: &str) -> String {
@@ -2425,17 +2556,16 @@ fn relax_expense_blanks(documents: &mut [PreparedDocument], notes: &mut Vec<Stri
     }
 }
 
-fn normalize_percent(value: &str) -> String {
+pub(crate) fn normalize_percent(value: &str) -> String {
     let trimmed = value.trim().trim_end_matches('%').trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    if let Ok(number) = trimmed.parse::<f64>() {
-        if number.fract() == 0.0 {
-            return format!("{}", number as i64);
-        }
+    // Exact decimals: `10`, `10.0` and `10.000` match; `10.0000001` does not.
+    match Decimal::from_str_exact(trimmed) {
+        Ok(number) => number.normalize().to_string(),
+        Err(_) => trimmed.to_owned(),
     }
-    trimmed.to_owned()
 }
 
 #[cfg(test)]
@@ -3031,7 +3161,18 @@ mod tests {
             ("ZERO", "zero_rated", "0.000"),
         ];
         assert_eq!(choose_tax_code("10", &codes).as_deref(), Some("VAT10"));
-        assert_eq!(choose_tax_code("0", &codes).as_deref(), Some("NOTAX"));
+        assert!(
+            choose_tax_code("0", &codes).is_none(),
+            "0% could be exempt, zero-rated, or out of scope"
+        );
+        assert_eq!(
+            choose_tax_code(
+                "0",
+                &[("ZERO", "zero_rated", "0"), ("VAT10", "standard", "10")]
+            )
+            .as_deref(),
+            Some("ZERO")
+        );
         assert!(choose_tax_code("", &codes).is_none());
         assert_eq!(sole_missing_tax(&codes).map(|row| row.0), Some("NOTAX"));
         let two_out = [
@@ -3040,6 +3181,23 @@ mod tests {
             ("VAT10", "standard", "10"),
         ];
         assert!(sole_missing_tax(&two_out).is_none());
+        // A file line without tax must not gain 10% from a sole VAT10 code.
+        assert!(sole_missing_tax(&[("VAT10", "standard", "10.000")]).is_none());
+        assert_eq!(
+            sole_missing_tax(&[("NOTAX", "out_of_scope", "0.000")]).map(|row| row.0),
+            Some("NOTAX")
+        );
+        assert_eq!(normalize_percent("10.000"), "10");
+        assert_eq!(normalize_percent("10%"), "10");
+        assert_eq!(normalize_percent("0.00"), "0");
+        assert_eq!(
+            normalize_percent("10.0000000000000001"),
+            "10.0000000000000001"
+        );
+        assert_eq!(
+            choose_tax_code("10.0000000000000001", &[("VAT10", "standard", "10.000")]),
+            None
+        );
         assert_eq!(
             choose_account(&["4000".to_owned()]).as_deref(),
             Some("4000")
@@ -3218,6 +3376,328 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("1 item rows were not attached"))
         );
+    }
+
+    fn vyapar_expense_workbook(headers: &[[&str; 4]], items: &[[&str; 8]]) -> Vec<Sheet> {
+        let mut report = vec![text_row(
+            1,
+            &[
+                "Date",
+                "Invoice No",
+                "Party Name",
+                "Category Name",
+                "Total Amount",
+                "Status",
+            ],
+        )];
+        for (offset, row) in headers.iter().enumerate() {
+            let [date, party, category, total] = *row;
+            report.push(text_row(
+                offset + 2,
+                &[date, "", party, category, total, "Paid"],
+            ));
+        }
+        let mut lines = vec![text_row(
+            1,
+            &[
+                "Date",
+                "Order No.",
+                "Party Name",
+                "Category Name",
+                "Item Name",
+                "Quantity",
+                "UnitPrice",
+                "Tax Percent",
+                "Tax",
+                "Amount",
+            ],
+        )];
+        for (offset, row) in items.iter().enumerate() {
+            let [date, party, category, item, quantity, price, tax, amount] = *row;
+            let percent = if tax.is_empty() || tax == "0" {
+                "0"
+            } else {
+                "10"
+            };
+            lines.push(text_row(
+                offset + 2,
+                &[
+                    date, "", party, category, item, quantity, price, percent, tax, amount,
+                ],
+            ));
+        }
+        vec![
+            sheet("Expense Report", report),
+            sheet("Item Details", lines),
+        ]
+    }
+
+    fn expense_lines_of(documents: &[PreparedDocument], party: &str, total: &str) -> Vec<String> {
+        documents
+            .iter()
+            .find(|document| {
+                field_str(&document.fields, "party_name") == party
+                    && money_amount(field_str(&document.fields, "file_total"))
+                        == money_amount(total)
+            })
+            .unwrap_or_else(|| panic!("no expense {party} {total}"))
+            .lines
+            .iter()
+            .map(|line| {
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    line.get("line_description")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                    line.get("quantity").and_then(Value::as_str).unwrap_or(""),
+                    line.get("unit_price").and_then(Value::as_str).unwrap_or(""),
+                    line.get("tax_amount").and_then(Value::as_str).unwrap_or(""),
+                    line.get("line_amount")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                )
+            })
+            .collect()
+    }
+
+    /// Victory 1 Feb 2026 shared its date and category with two other
+    /// suppliers, so its five VAT item rows were dropped and it became one
+    /// 0% line of 660.000. The party on the item rows decides.
+    #[test]
+    fn item_rows_stay_with_the_supplier_that_sold_them() {
+        let day = "01/02/2026";
+        let sheets = vyapar_expense_workbook(
+            &[
+                [day, "ROLANDA CHOCOLATES & FLOWERS", "Other Exp", "105"],
+                [day, "AL SHEROOQ PRINTING HOUSE", "Other Exp", "17.6"],
+                [day, "VICTORY GENERAL TRADING CO W.L.L", "Other Exp", "660"],
+            ],
+            &[
+                [
+                    day,
+                    "ROLANDA CHOCOLATES & FLOWERS",
+                    "Other Exp",
+                    "HAND BOQUET",
+                    "1",
+                    "81.818",
+                    "8.182",
+                    "90",
+                ],
+                [
+                    day,
+                    "ROLANDA CHOCOLATES & FLOWERS",
+                    "Other Exp",
+                    "HAND BOQUET",
+                    "1",
+                    "13.636",
+                    "1.364",
+                    "15",
+                ],
+                [
+                    day,
+                    "AL SHEROOQ PRINTING HOUSE",
+                    "Other Exp",
+                    "ID CARDS",
+                    "320",
+                    "0.05",
+                    "1.6",
+                    "17.6",
+                ],
+                [
+                    day,
+                    "VICTORY GENERAL TRADING CO W.L.L",
+                    "Other Exp",
+                    "CRYSTAL SCD01 A",
+                    "4",
+                    "20",
+                    "8",
+                    "88",
+                ],
+                [
+                    day,
+                    "VICTORY GENERAL TRADING CO W.L.L",
+                    "Other Exp",
+                    "CRYSTAL PSA",
+                    "19",
+                    "15",
+                    "28.5",
+                    "313.5",
+                ],
+                [
+                    day,
+                    "VICTORY GENERAL TRADING CO W.L.L",
+                    "Other Exp",
+                    "FALCON SMALL",
+                    "4",
+                    "20",
+                    "8",
+                    "88",
+                ],
+                [
+                    day,
+                    "VICTORY GENERAL TRADING CO W.L.L",
+                    "Other Exp",
+                    "SHIP 6221M",
+                    "2",
+                    "48.5",
+                    "9.7",
+                    "106.7",
+                ],
+                [
+                    day,
+                    "VICTORY GENERAL TRADING CO W.L.L",
+                    "Other Exp",
+                    "CAMEL AND PALM",
+                    "1",
+                    "58",
+                    "5.8",
+                    "63.8",
+                ],
+            ],
+        );
+        let analysis = analyze_workbook("expenses", &sheets, &[]);
+        let (documents, summary) =
+            documents_from_analysis("expenses", &sheets, &analysis, &AnalysisChoices::default())
+                .unwrap();
+        let victory = expense_lines_of(&documents, "VICTORY GENERAL TRADING CO W.L.L", "660");
+        assert_eq!(victory.len(), 5, "{victory:?}");
+        assert!(victory[0].starts_with("CRYSTAL SCD01 A|4"), "{victory:?}");
+        assert!(
+            victory.iter().all(|line| !line.starts_with("Expense|")),
+            "{victory:?}"
+        );
+        let vat: Decimal = documents
+            .iter()
+            .find(|document| field_str(&document.fields, "party_name").starts_with("VICTORY"))
+            .unwrap()
+            .lines
+            .iter()
+            .map(|line| {
+                money_amount(line.get("tax_amount").and_then(Value::as_str).unwrap()).unwrap()
+            })
+            .sum();
+        assert_eq!(vat, Decimal::new(60_000, 3));
+        assert_eq!(
+            expense_lines_of(&documents, "ROLANDA CHOCOLATES & FLOWERS", "105").len(),
+            2
+        );
+        assert_eq!(
+            expense_lines_of(&documents, "AL SHEROOQ PRINTING HOUSE", "17.6").len(),
+            1
+        );
+        assert!(
+            summary
+                .notes
+                .iter()
+                .all(|note| !note.contains("item rows were not attached")),
+            "{:?}",
+            summary.notes
+        );
+    }
+
+    /// OSL Cargo had two expenses on 17 Mar 2026 (111 and 50.5). The item
+    /// rows split into consecutive runs that add up to each total exactly.
+    #[test]
+    fn two_expenses_of_one_supplier_split_only_by_exact_item_totals() {
+        let day = "17/03/2026";
+        let osl = "OSL CARGO CLEARANCE";
+        let sheets = vyapar_expense_workbook(
+            &[
+                [day, osl, "SHIPMENT", "111"],
+                [day, osl, "SHIPMENT", "50.5"],
+            ],
+            &[
+                [day, osl, "SHIPMENT", "clearance", "1", "15", "0", "15"],
+                [
+                    day,
+                    osl,
+                    "SHIPMENT",
+                    "transport charge",
+                    "1",
+                    "32",
+                    "0",
+                    "32",
+                ],
+                [day, osl, "SHIPMENT", "LABOUR CHARGE", "1", "64", "0", "64"],
+                [day, osl, "SHIPMENT", "clearance", "1", "15", "0", "15"],
+                [
+                    day,
+                    osl,
+                    "SHIPMENT",
+                    "transport charge",
+                    "1",
+                    "32",
+                    "0",
+                    "32",
+                ],
+                [day, osl, "SHIPMENT", "bayan charge", "1", "3.5", "0", "3.5"],
+            ],
+        );
+        let analysis = analyze_workbook("expenses", &sheets, &[]);
+        let (documents, _) =
+            documents_from_analysis("expenses", &sheets, &analysis, &AnalysisChoices::default())
+                .unwrap();
+        let first = expense_lines_of(&documents, osl, "111");
+        let second = expense_lines_of(&documents, osl, "50.5");
+        assert_eq!(first.len(), 3, "{first:?}");
+        assert!(first[2].starts_with("LABOUR CHARGE"), "{first:?}");
+        assert_eq!(second.len(), 3, "{second:?}");
+        assert!(second[2].starts_with("bayan charge"), "{second:?}");
+    }
+
+    #[test]
+    fn items_that_do_not_add_up_are_not_split_between_expenses() {
+        let day = "17/03/2026";
+        let osl = "OSL CARGO CLEARANCE";
+        let sheets = vyapar_expense_workbook(
+            &[[day, osl, "SHIPMENT", "100"], [day, osl, "SHIPMENT", "50"]],
+            &[
+                [day, osl, "SHIPMENT", "a", "1", "60", "0", "60"],
+                [day, osl, "SHIPMENT", "b", "1", "60", "0", "60"],
+                [day, osl, "SHIPMENT", "c", "1", "30", "0", "30"],
+            ],
+        );
+        let analysis = analyze_workbook("expenses", &sheets, &[]);
+        let (documents, summary) =
+            documents_from_analysis("expenses", &sheets, &analysis, &AnalysisChoices::default())
+                .unwrap();
+        for total in ["100", "50"] {
+            let lines = expense_lines_of(&documents, osl, total);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].starts_with("Expense|1.000|"), "{lines:?}");
+        }
+        assert!(
+            summary
+                .notes
+                .iter()
+                .any(|note| note.contains("3 item rows were not attached")),
+            "{:?}",
+            summary.notes
+        );
+    }
+
+    #[test]
+    fn consecutive_runs_need_every_total_and_every_item() {
+        let close = Decimal::new(2, 2);
+        let amount = |text: &str| Some(Decimal::from_str_exact(text).unwrap());
+        let totals = [Decimal::new(111, 0), Decimal::new(505, 1)];
+        let items = [
+            amount("15"),
+            amount("32"),
+            amount("64"),
+            amount("15"),
+            amount("32"),
+            amount("3.5"),
+        ];
+        assert_eq!(
+            consecutive_runs(&totals, &items, close),
+            Some(vec![vec![0, 1, 2], vec![3, 4, 5]])
+        );
+        assert_eq!(consecutive_runs(&totals, &items[..5], close), None);
+        assert_eq!(consecutive_runs(&totals[..1], &items, close), None);
+        let mut gap = items;
+        gap[3] = None;
+        assert_eq!(consecutive_runs(&totals, &gap, close), None);
     }
 
     #[test]

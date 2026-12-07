@@ -48,6 +48,7 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
   String _treatmentFilter = '';
   String? _outputAccountId;
   String? _inputAccountId;
+  String? _repairAccountId;
   var _adding = false;
   var _busy = false;
   String? _error;
@@ -146,9 +147,53 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
     }
   }
 
+  /// Standard codes without an input VAT account. Purchases on them cannot
+  /// recover VAT, so the VAT is added to the expense cost.
+  List<Map<String, dynamic>> get _missingInput => [
+    for (final code in _codes)
+      if (code['treatment'] == 'standard' &&
+          code['active'] != false &&
+          code['input_account_id'] == null)
+        code,
+  ];
+
+  Future<void> _repair(Map<String, dynamic> code) async {
+    final account = _repairAccountId;
+    if (account == null) {
+      setState(() => _error = 'Choose the input VAT account first.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.sales.addInputVatAccount(
+        widget.token,
+        widget.companyId,
+        code,
+        account,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _repairAccountId = null);
+      await _load();
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final shown = _shown;
+    final missing = _missingInput;
     return LedgerPage(
       title: 'VAT codes',
       embedded: true,
@@ -198,6 +243,34 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
           style: ZoomType.muted,
         ),
         LedgerErrorText(_error),
+        for (final code in missing) ...[
+          const SizedBox(height: ZoomSpace.button),
+          ZoomFormCard(
+            key: Key('tax-input-missing-${code['id']}'),
+            title: '${code['code']} has no input VAT account',
+            note: widget.canManage
+                ? 'Purchase VAT on this code cannot be recovered, so it is added to the expense cost. Add the input VAT account. Posted documents keep their own amounts.'
+                : 'Purchase VAT on this code cannot be recovered, so it is added to the expense cost. Ask an accounting administrator to add the input VAT account.',
+            children: [
+              if (widget.canManage) ...[
+                _account('Input VAT account', 'asset', _repairAccountId, (
+                  value,
+                ) {
+                  _repairAccountId = value;
+                }),
+                ZoomButtonRow(
+                  children: [
+                    ZoomPrimaryButton(
+                      key: Key('tax-input-save-${code['id']}'),
+                      label: 'Add input VAT account',
+                      onPressed: _busy ? null : () => _repair(code),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ],
         const SizedBox(height: ZoomSpace.button),
         ZoomListView<Map<String, dynamic>>(
           key: const Key('tax-list'),
@@ -338,10 +411,7 @@ class _TaxCodesPanelState extends State<TaxCodesPanel> {
       decoration: InputDecoration(labelText: label),
       items: [
         for (final account in accounts)
-          DropdownMenuItem(
-            value: account.id,
-            child: Text('${account.code} ${account.name}'),
-          ),
+          DropdownMenuItem(value: account.id, child: Text(account.name)),
       ],
       onChanged: _busy ? null : (selected) => setState(() => assign(selected)),
     );

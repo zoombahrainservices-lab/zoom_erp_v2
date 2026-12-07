@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'amount_input.dart';
-import 'field_error.dart';
 import 'money.dart';
 import 'file_drop.dart';
 import 'import_api.dart';
@@ -15,6 +14,7 @@ import 'ledger_page.dart';
 import 'local_files.dart';
 import 'project_allocation_import.dart';
 import 'sales_api.dart';
+import 'sales_math.dart';
 import 'zoom_design.dart';
 
 /// Guided import. Validation and file reading never create a customer,
@@ -50,7 +50,6 @@ class ImportScreen extends StatefulWidget {
 class _ImportScreenState extends State<ImportScreen> {
   final _source = TextEditingController();
   final _accountCode = TextEditingController();
-  final _taxCodes = TextEditingController();
   final _cutoff = TextEditingController();
   final _profile = TextEditingController();
   final _target = TextEditingController();
@@ -67,9 +66,10 @@ class _ImportScreenState extends State<ImportScreen> {
   bool _onAccount = false;
   String? _type;
   String _dateOrder = '';
+  final Map<String, String> _taxAnswers = {};
   String _decimal = '.';
   String _thousands = ',';
-  bool _excelDates = true;
+  final bool _excelDates = true;
   bool _historical = false;
   bool _validOnly = false;
   bool _reviews = false;
@@ -81,7 +81,6 @@ class _ImportScreenState extends State<ImportScreen> {
   int _total = 0;
   bool _more = false;
   bool _advanced = false;
-  bool _remember = false;
   bool _autoDraft = false;
   String? _error;
   String? _notice;
@@ -100,7 +99,6 @@ class _ImportScreenState extends State<ImportScreen> {
   void dispose() {
     _source.dispose();
     _accountCode.dispose();
-    _taxCodes.dispose();
     _cutoff.dispose();
     _profile.dispose();
     _target.dispose();
@@ -132,10 +130,7 @@ class _ImportScreenState extends State<ImportScreen> {
     }
     return [
       ...types,
-      {
-        'id': projectAllocationImportType,
-        'label': 'Project allocations',
-      },
+      {'id': projectAllocationImportType, 'label': 'Project allocations'},
     ];
   }
 
@@ -239,6 +234,7 @@ class _ImportScreenState extends State<ImportScreen> {
       return;
     }
     _batch = const [];
+    _taxAnswers.clear();
     await _run(
       () => widget.api.start(
         widget.token,
@@ -276,9 +272,7 @@ class _ImportScreenState extends State<ImportScreen> {
     }
     final csv = [
       for (final line in text.split('\n'))
-        line.contains('\t')
-            ? line.split('\t').map(_csvCell).join(',')
-            : line,
+        line.contains('\t') ? line.split('\t').map(_csvCell).join(',') : line,
     ].join('\n');
     await _acceptFiles([
       PickedLocalFile(
@@ -373,7 +367,9 @@ class _ImportScreenState extends State<ImportScreen> {
           });
         },
       );
-      results.add('${picked.first.name}: staged for review. Nothing was posted.');
+      results.add(
+        '${picked.first.name}: staged for review. Nothing was posted.',
+      );
     } on LedgerException catch (error) {
       results.add('${picked.first.name}: ${error.message}');
     }
@@ -461,8 +457,7 @@ class _ImportScreenState extends State<ImportScreen> {
       _busy = false;
       _uploadSent = null;
       _uploadTotal = null;
-      _notice =
-          'The page is free again. The file can still finish on the server. Nothing is posted until you confirm the review.';
+      _notice = 'The page is free again. The file can still finish on the server. Nothing is posted until you confirm the review.';
     });
   }
 
@@ -536,22 +531,17 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Future<Map<String, dynamic>> _saveRange(String sessionId) {
-    return widget.api.selection(
-      widget.token,
-      widget.companyId,
-      sessionId,
-      [
-        for (final sheet in _sheets)
-          {
-            'id': sheet['id'],
-            'included': sheet['included'] != false,
-            'header_row': _headerRow,
-            'data_start': _headerRow + 1,
-            'data_end': sheet['row_count'] ?? _headerRow + 1,
-            'include_hidden': sheet['include_hidden'] == true,
-          },
-      ],
-    );
+    return widget.api.selection(widget.token, widget.companyId, sessionId, [
+      for (final sheet in _sheets)
+        {
+          'id': sheet['id'],
+          'included': sheet['included'] != false,
+          'header_row': _headerRow,
+          'data_start': _headerRow + 1,
+          'data_end': sheet['row_count'] ?? _headerRow + 1,
+          'include_hidden': sheet['include_hidden'] == true,
+        },
+    ]);
   }
 
   Future<void> _previewImport() async {
@@ -560,12 +550,15 @@ class _ImportScreenState extends State<ImportScreen> {
       return;
     }
     final missing = [
-      for (final field in _requiredFields(_session['import_type'] as String? ?? _type))
+      for (final field in _requiredFields(
+        _session['import_type'] as String? ?? _type,
+      ))
         if ((_fieldColumns[field] ?? '').isEmpty) _fieldLabel(field),
     ];
     if (missing.isNotEmpty) {
       setState(() {
-        _error = 'Choose the ${missing.join(', ')} column${missing.length == 1 ? '' : 's'}. Nothing was saved.';
+        _error =
+            'Choose the ${missing.join(', ')} column${missing.length == 1 ? '' : 's'}. Nothing was saved.';
       });
       return;
     }
@@ -588,12 +581,36 @@ class _ImportScreenState extends State<ImportScreen> {
         'thousands_separator': _thousands,
         'excel_dates': _excelDates,
         'include_totals': false,
-        'profile_name': _profile.text.trim().isEmpty ? null : _profile.text.trim(),
+        'profile_name': _profile.text.trim().isEmpty
+            ? null
+            : _profile.text.trim(),
         'create_missing_parties': _createParties,
         'on_account': _onAccount,
       });
       return widget.api.validate(widget.token, widget.companyId, sessionId);
     });
+  }
+
+  /// Staff name the tax code for a percent the file shows when more than one
+  /// code has that rate. The file is read again with that answer.
+  Future<void> _answerTax(String percent, String? code) async {
+    final sessionId = _session['id'] as String?;
+    if (sessionId == null || code == null || code.isEmpty) {
+      return;
+    }
+    _taxAnswers[percent] = code;
+    await _run(
+      () => widget.api.analyze(
+        widget.token,
+        widget.companyId,
+        sessionId,
+        dateOrder: _dateOrder,
+        taxCodes: [
+          for (final entry in _taxAnswers.entries)
+            {'percent': entry.key, 'code': entry.value},
+        ],
+      ),
+    );
   }
 
   Future<void> _setAction(Map<String, dynamic> document, String action) async {
@@ -648,8 +665,12 @@ class _ImportScreenState extends State<ImportScreen> {
         children: [
           DropdownButtonFormField<String>(
             key: ValueKey('import-type-${_types.length}-$_type'),
-            initialValue: _types.any((type) => type['id'] == _type) ? _type : null,
-            decoration: const InputDecoration(labelText: 'What are you adding?'),
+            initialValue: _types.any((type) => type['id'] == _type)
+                ? _type
+                : null,
+            decoration: const InputDecoration(
+              labelText: 'What are you adding?',
+            ),
             items: [
               for (final type in _types)
                 DropdownMenuItem(
@@ -741,9 +762,12 @@ class _ImportScreenState extends State<ImportScreen> {
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Historical migration'),
-              subtitle: const Text('Use this when the file is old history and must not be counted again as an opening balance.'),
+              subtitle: const Text(
+                'Use this when the file is old history and must not be counted again as an opening balance.',
+              ),
               value: _historical,
-              onChanged: (value) => setState(() => _historical = value ?? false),
+              onChanged: (value) =>
+                  setState(() => _historical = value ?? false),
             ),
             if (!openings)
               TextField(
@@ -810,8 +834,7 @@ class _ImportScreenState extends State<ImportScreen> {
                 enabled: !_busy,
                 decoration: const InputDecoration(
                   labelText: 'Paste from Excel or Google Sheets',
-                  helperText:
-                      'Copy the rows, including the headings, and paste them here. The sheet stays private. Nothing is sent to Google.',
+                  helperText: 'Copy the rows, including the headings, and paste them here. The sheet stays private. Nothing is sent to Google.',
                 ),
               ),
               Align(
@@ -825,7 +848,8 @@ class _ImportScreenState extends State<ImportScreen> {
                 const SizedBox(height: ZoomSpace.field),
                 LinearProgressIndicator(
                   key: const Key('import-progress'),
-                  value: _uploadTotal == 0 || (_uploadSent ?? 0) >= _uploadTotal!
+                  value:
+                      _uploadTotal == 0 || (_uploadSent ?? 0) >= _uploadTotal!
                       ? null
                       : (_uploadSent ?? 0) / _uploadTotal!,
                   minHeight: 8,
@@ -862,7 +886,9 @@ class _ImportScreenState extends State<ImportScreen> {
           alignment: Alignment.centerLeft,
           child: TextButton(
             onPressed: () => setState(() => _advanced = !_advanced),
-            child: Text(_advanced ? 'Hide advanced mapping' : 'Advanced mapping'),
+            child: Text(
+              _advanced ? 'Hide advanced mapping' : 'Advanced mapping',
+            ),
           ),
         ),
         if (_advanced && _sheets.isNotEmpty) ...[
@@ -884,35 +910,6 @@ class _ImportScreenState extends State<ImportScreen> {
         ],
       ],
     );
-  }
-
-  Future<void> _applyAnswers() async {
-    final sessionId = _session['id'] as String?;
-    if (sessionId == null) {
-      return;
-    }
-    final taxCodes = <Map<String, String>>[];
-    for (final part in _taxCodes.text.split(',')) {
-      final pieces = part.split('=');
-      if (pieces.length == 2 && pieces[0].trim().isNotEmpty && pieces[1].trim().isNotEmpty) {
-        taxCodes.add({'percent': pieces[0].trim(), 'code': pieces[1].trim()});
-      }
-    }
-    final order = _dateOrder.isEmpty ? null : _dateOrder;
-    await _run(
-      () => widget.api.analyze(
-        widget.token,
-        widget.companyId,
-        sessionId,
-        dateOrder: order,
-        accountCode: _accountCode.text.trim(),
-        taxCodes: taxCodes,
-        remember: _remember,
-      ),
-    );
-    if (mounted && _autoDraft && _error == null) {
-      await _importIfReady();
-    }
   }
 
   Future<void> _importNow() async {
@@ -967,9 +964,29 @@ class _ImportScreenState extends State<ImportScreen> {
     if (_showExpenseCommitNotice()) {
       return;
     }
-    final saved = _outcomes.where((outcome) => outcome['undone'] != true).length;
-    final leftOut = _documents.where((document) => document['status'] == 'skipped' || document['status'] == 'invalid').length;
-    final errors = _issues.where((issue) => issue['severity'] == 'error').toList();
+    final stopMessage = '${_body?['message'] ?? ''}'.trim();
+    if (_session['status'] == 'interrupted' && stopMessage.isNotEmpty) {
+      // A stopped save is not reported as a finished import.
+      setState(() {
+        _notice = null;
+        _error = stopMessage;
+      });
+      return;
+    }
+    final saved = _outcomes
+        .where((outcome) => outcome['undone'] != true)
+        .length;
+    final leftOut = _documents
+        .where(
+          (document) =>
+              document['status'] == 'skipped' ||
+              document['status'] == 'invalid' ||
+              document['status'] == 'conflict',
+        )
+        .length;
+    final errors = _issues
+        .where((issue) => issue['severity'] == 'error')
+        .toList();
     setState(() {
       if (saved == 0) {
         _notice = null;
@@ -979,10 +996,15 @@ class _ImportScreenState extends State<ImportScreen> {
       } else {
         final type = _session['import_type'] as String? ?? _type;
         final plural = _recordPlural(type);
-        _notice = 'Imported $saved draft $plural. They are saved. They are not posted.';
+        _notice =
+            'Imported $saved draft $plural. They are saved. They are not posted.';
         _error = leftOut == 0
             ? null
-            : '$leftOut ${leftOut == 1 ? _recordSingular(type) : plural} ${leftOut == 1 ? 'was' : 'were'} not imported. ${type == 'expenses' ? 'They are listed below. Correct a row, then import it.' : errors.isEmpty ? '' : errors.first['message']}';
+            : '$leftOut ${leftOut == 1 ? _recordSingular(type) : plural} ${leftOut == 1 ? 'was' : 'were'} not imported. ${type == 'expenses'
+                  ? 'They are listed below. Correct a row, then import it.'
+                  : errors.isEmpty
+                  ? ''
+                  : errors.first['message']}';
       }
     });
   }
@@ -1028,7 +1050,11 @@ class _ImportScreenState extends State<ImportScreen> {
       return;
     }
     try {
-      final progress = await widget.api.progress(widget.token, widget.companyId, sessionId);
+      final progress = await widget.api.progress(
+        widget.token,
+        widget.companyId,
+        sessionId,
+      );
       if (!mounted || !_busy) {
         return;
       }
@@ -1089,7 +1115,8 @@ class _ImportScreenState extends State<ImportScreen> {
     setState(() {
       _body = null;
       _busy = false;
-        _notice = 'The imported ${_recordPlural(_session['import_type'] as String? ?? _type)} were removed.';
+      _notice =
+          'The imported ${_recordPlural(_session['import_type'] as String? ?? _type)} were removed.';
       _error = null;
     });
   }
@@ -1118,10 +1145,12 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Widget _analysisCard(Map<String, dynamic> summary) {
-    final analysis = (summary['analysis'] as Map?)?.cast<String, dynamic>() ?? {};
+    final analysis =
+        (summary['analysis'] as Map?)?.cast<String, dynamic>() ?? {};
     final sheets = analysis['sheets'];
     final questions = analysis['questions'];
     final notes = analysis['notes'];
+    final taxChoices = _maps(analysis['tax_choices']);
     return ZoomSection(
       title: 'What was recognized',
       note: 'This is the spreadsheet, not the database. Uploading this file again starts a new test. Nothing is saved until you import.',
@@ -1133,7 +1162,9 @@ class _ImportScreenState extends State<ImportScreen> {
             ..._categoryAmounts(summary, analysis),
           if (_isMoneyDocument(_session['import_type'] as String? ?? _type) &&
               analysis['unmatched_lines'] != null)
-            Text('Unmatched lines ${analysis['unmatched_lines']}. Matched parties stay on the document. A similar name is not linked.'),
+            Text(
+              'Unmatched lines ${analysis['unmatched_lines']}. Matched parties stay on the document. A similar name is not linked.',
+            ),
           const SizedBox(height: ZoomSpace.field),
           if (sheets is List)
             for (final sheet in sheets.whereType<Map>())
@@ -1163,16 +1194,44 @@ class _ImportScreenState extends State<ImportScreen> {
               DropdownButtonFormField<String>(
                 key: ValueKey('import-date-answer-$_dateOrder'),
                 initialValue: _dateOrder,
-                decoration: const InputDecoration(labelText: 'Date order for this file'),
+                decoration: const InputDecoration(
+                  labelText: 'Date order for this file',
+                ),
                 items: const [
                   DropdownMenuItem(value: '', child: Text('Not chosen')),
-                  DropdownMenuItem(value: 'dmy', child: Text('Day / month / year')),
-                  DropdownMenuItem(value: 'mdy', child: Text('Month / day / year')),
+                  DropdownMenuItem(
+                    value: 'dmy',
+                    child: Text('Day / month / year'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'mdy',
+                    child: Text('Month / day / year'),
+                  ),
                 ],
                 onChanged: (value) => setState(() => _dateOrder = value ?? ''),
               ),
+            for (final choice in taxChoices)
+              DropdownButtonFormField<String>(
+                key: Key('import-tax-answer-${choice['percent']}'),
+                initialValue: _taxAnswers['${choice['percent']}'],
+                decoration: InputDecoration(
+                  labelText: 'Tax code for ${choice['percent']}% lines',
+                  helperText: 'Choosing a code reads the file again. Row changes are cleared.',
+                ),
+                items: [
+                  for (final code in _maps(choice['codes']))
+                    DropdownMenuItem(
+                      value: '${code['code']}',
+                      child: Text('${code['name']}'),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) => _answerTax('${choice['percent']}', value),
+              ),
           ],
-          if (_issues.any((issue) => issue['severity'] == 'error') && _outcomes.isEmpty)
+          if (_issues.any((issue) => issue['severity'] == 'error') &&
+              _outcomes.isEmpty)
             Padding(
               padding: const EdgeInsets.only(top: ZoomSpace.field),
               child: Text(
@@ -1188,7 +1247,8 @@ class _ImportScreenState extends State<ImportScreen> {
                   done: _done,
                   total: _total,
                   busy: _busy,
-                  label: 'Import ${_recordPlural(_session['import_type'] as String? ?? _type)}',
+                  label:
+                      'Import ${_recordPlural(_session['import_type'] as String? ?? _type)}',
                   onPressed: _importNow,
                 ),
               ),
@@ -1204,8 +1264,12 @@ class _ImportScreenState extends State<ImportScreen> {
           ),
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Save drafts automatically when every check passes'),
-            subtitle: const Text('This does not post a journal. Turn it on only for this file.'),
+            title: const Text(
+              'Save drafts automatically when every check passes',
+            ),
+            subtitle: const Text(
+              'This does not post a journal. Turn it on only for this file.',
+            ),
             value: _autoDraft,
             onChanged: (value) async {
               setState(() => _autoDraft = value ?? false);
@@ -1223,10 +1287,9 @@ class _ImportScreenState extends State<ImportScreen> {
     final type = _session['import_type'] as String? ?? _type ?? '';
     final rowCount = _sheets.fold<int>(
       1,
-      (largest, sheet) =>
-          ((sheet['row_count'] as int?) ?? 1) > largest
-              ? sheet['row_count'] as int
-              : largest,
+      (largest, sheet) => ((sheet['row_count'] as int?) ?? 1) > largest
+          ? sheet['row_count'] as int
+          : largest,
     );
     final headerChoices = rowCount < 1 ? 1 : (rowCount > 15 ? 15 : rowCount);
     return ZoomSection(
@@ -1297,8 +1360,7 @@ class _ImportScreenState extends State<ImportScreen> {
           if (_headers.isEmpty)
             const Text('Choose a file to map its columns.')
           else
-            for (final field in _fieldsFor(type))
-              _columnMenu(field),
+            for (final field in _fieldsFor(type)) _columnMenu(field),
           if (type == 'customer_invoices' ||
               type == 'supplier_bills' ||
               type == 'expenses')
@@ -1334,9 +1396,8 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Widget _columnMenu(String field) {
-    final needed = _requiredFields(
-      _session['import_type'] as String? ?? _type,
-    ).contains(field);
+    final needed = _requiredFields(_session['import_type'] as String? ?? _type)
+        .contains(field);
     final current = _fieldColumns[field];
     return Padding(
       padding: const EdgeInsets.only(bottom: ZoomSpace.field),
@@ -1399,6 +1460,7 @@ class _ImportScreenState extends State<ImportScreen> {
           ),
           if (type == 'expenses') ...[
             ..._totalReviewSection(),
+            ..._duplicateReviewSection(),
             ..._partyReviewSection(),
             _expenseCategories(summary),
           ],
@@ -1407,8 +1469,7 @@ class _ImportScreenState extends State<ImportScreen> {
             controller: _target,
             decoration: const InputDecoration(
               labelText: 'Existing record for Update',
-              helperText:
-                  'Paste the record id from the review. An empty value does not clear a field.',
+              helperText: 'Paste the record id from the review. An empty value does not clear a field.',
             ),
           ),
           for (final source in _reviewSources.take(8))
@@ -1425,7 +1486,10 @@ class _ImportScreenState extends State<ImportScreen> {
                     label: 'File in that company',
                     onPressed: _busy
                         ? null
-                        : () => _offerCompany(source.sessionId, '${source.document['id']}'),
+                        : () => _offerCompany(
+                            source.sessionId,
+                            '${source.document['id']}',
+                          ),
                   ),
                 if (source.sessionId == _session['id'])
                   for (final action in const ['create', 'update', 'skip'])
@@ -1509,6 +1573,16 @@ class _ImportScreenState extends State<ImportScreen> {
         .toList();
   }
 
+  /// The server matched this row's import identity to an expense already in
+  /// the books. It is never imported again from the file, edited or not.
+  bool _alreadyImported(Map<String, dynamic> document) {
+    return _issues.any(
+      (issue) =>
+          issue['document_id'] == document['id'] &&
+          issue['code'] == 'duplicate_expense',
+    );
+  }
+
   ({String problem, String fix}) _leftOutExplanation(
     Map<String, dynamic> document,
   ) {
@@ -1540,10 +1614,8 @@ class _ImportScreenState extends State<ImportScreen> {
       );
     }
     return (
-      problem:
-          'This expense was already saved from this file, so this row was left out.',
-      fix:
-          'Change the invoice, date, category, payee, or amount if this is a different expense, then import this row.',
+      problem: 'This expense was already saved from this file, so this row was left out.',
+      fix: 'Open the existing expense to correct it. A separate expense that is not in this file is entered on the Expenses screen.',
     );
   }
 
@@ -1564,16 +1636,22 @@ class _ImportScreenState extends State<ImportScreen> {
     if (sessionId == null || documentId == null) {
       return;
     }
+    if (_alreadyImported(document)) {
+      setState(() {
+        _error = 'This source row is already in the books. It is not imported again, even if it is edited.';
+      });
+      return;
+    }
     final Map<String, String> fields;
     try {
       fields = {
         'document_key': _leftOutField(document, 'document_key').text.trim(),
         'document_date': _leftOutField(document, 'document_date').text.trim(),
-        'expense_category':
-            _leftOutField(document, 'expense_category').text.trim(),
-        'file_total': plainAmount(
-          _leftOutField(document, 'file_total').text,
-        ),
+        'expense_category': _leftOutField(
+          document,
+          'expense_category',
+        ).text.trim(),
+        'file_total': plainAmount(_leftOutField(document, 'file_total').text),
         'party_name': _leftOutField(document, 'party_name').text.trim(),
       };
     } on MoneyException catch (error) {
@@ -1592,8 +1670,7 @@ class _ImportScreenState extends State<ImportScreen> {
     }
     if (!changed && amount > 0) {
       setState(() {
-        _error =
-            'This expense is already saved. Change the invoice, date, category, payee, or amount before importing it again.';
+        _error = 'This expense is already saved. Change the invoice, date, category, payee, or amount before importing it again.';
       });
       return;
     }
@@ -1623,6 +1700,10 @@ class _ImportScreenState extends State<ImportScreen> {
     final ready = <Map<String, dynamic>>[];
     final stillOut = <String>[];
     for (final document in _leftOutDocuments()) {
+      if (_alreadyImported(document)) {
+        // The server refuses it whatever is changed; it is not offered.
+        continue;
+      }
       final Map<String, String> fields;
       try {
         fields = _leftOutValues(document);
@@ -1642,7 +1723,9 @@ class _ImportScreenState extends State<ImportScreen> {
         (entry) => entry.value != _documentField(document, entry.key).trim(),
       );
       if (!changed && amount > 0) {
-        stillOut.add('$label is already saved. Change it before importing it again.');
+        stillOut.add(
+          '$label is already saved. Change it before importing it again.',
+        );
         continue;
       }
       ready.add(document);
@@ -1671,7 +1754,7 @@ class _ImportScreenState extends State<ImportScreen> {
         widget.companyId,
         sessionId,
       );
-      return body!;
+      return body;
     });
     if (!mounted || _error != null) {
       return;
@@ -1691,11 +1774,11 @@ class _ImportScreenState extends State<ImportScreen> {
     return {
       'document_key': _leftOutField(document, 'document_key').text.trim(),
       'document_date': _leftOutField(document, 'document_date').text.trim(),
-      'expense_category':
-          _leftOutField(document, 'expense_category').text.trim(),
-      'file_total': plainAmount(
-        _leftOutField(document, 'file_total').text,
-      ),
+      'expense_category': _leftOutField(
+        document,
+        'expense_category',
+      ).text.trim(),
+      'file_total': plainAmount(_leftOutField(document, 'file_total').text),
       'party_name': _leftOutField(document, 'party_name').text.trim(),
     };
   }
@@ -1704,7 +1787,8 @@ class _ImportScreenState extends State<ImportScreen> {
     final rows = _leftOutDocuments();
     return ZoomSection(
       title: 'Not imported',
-      note: '${rows.length} ${rows.length == 1 ? 'row was' : 'rows were'} left out. Each one is listed with what to change. Correct it, then import that row or import every corrected row.',
+      note:
+          '${rows.length} ${rows.length == 1 ? 'row was' : 'rows were'} left out. Each one is listed with what to change. Correct it, then import that row or import every corrected row.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1755,34 +1839,36 @@ class _ImportScreenState extends State<ImportScreen> {
             ),
             Text(_leftOutExplanation(document).problem, style: ZoomType.muted),
             Text(_leftOutExplanation(document).fix),
-            TextField(
-              controller: _leftOutField(document, 'document_key'),
-              decoration: const InputDecoration(labelText: 'Invoice number'),
-            ),
-            TextField(
-              controller: _leftOutField(document, 'document_date'),
-              decoration: const InputDecoration(labelText: 'Date'),
-            ),
-            TextField(
-              controller: _leftOutField(document, 'expense_category'),
-              decoration: const InputDecoration(labelText: 'Category'),
-            ),
-            TextField(
-              controller: _leftOutField(document, 'party_name'),
-              decoration: const InputDecoration(labelText: 'Payee'),
-            ),
-            TextField(
-              controller: _leftOutField(document, 'file_total'),
-              inputFormatters: amountInputFormatters,
-              decoration: const InputDecoration(labelText: 'Amount'),
-            ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: ZoomQuietButton(
-                label: 'Import this row',
-                onPressed: _busy ? null : () => _importLeftOut(document),
+            if (!_alreadyImported(document)) ...[
+              TextField(
+                controller: _leftOutField(document, 'document_key'),
+                decoration: const InputDecoration(labelText: 'Invoice number'),
               ),
-            ),
+              TextField(
+                controller: _leftOutField(document, 'document_date'),
+                decoration: const InputDecoration(labelText: 'Date'),
+              ),
+              TextField(
+                controller: _leftOutField(document, 'expense_category'),
+                decoration: const InputDecoration(labelText: 'Category'),
+              ),
+              TextField(
+                controller: _leftOutField(document, 'party_name'),
+                decoration: const InputDecoration(labelText: 'Payee'),
+              ),
+              TextField(
+                controller: _leftOutField(document, 'file_total'),
+                inputFormatters: amountInputFormatters,
+                decoration: const InputDecoration(labelText: 'Amount'),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ZoomQuietButton(
+                  label: 'Import this row',
+                  onPressed: _busy ? null : () => _importLeftOut(document),
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -1804,19 +1890,27 @@ class _ImportScreenState extends State<ImportScreen> {
   Widget _issueCard() {
     return ZoomSection(
       title: 'Corrections',
-      note: '${_issues.length} ${_issues.length == 1 ? 'problem' : 'problems'}. Each one is listed with what to change. A formula that looks like a command is shown as text.',
+      note:
+          '${_issues.length} ${_issues.length == 1 ? 'problem' : 'problems'}. Each one is listed with what to change. A formula that looks like a command is shown as text.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ZoomTable(
             key: const Key('import-issues'),
-            headers: const ['Row', 'Field', 'Original', 'Problem', 'How to fix it'],
+            headers: const [
+              'Row',
+              'Field',
+              'Original',
+              'Problem',
+              'How to fix it',
+            ],
             fitWidth: true,
             columnFlex: const [1, 1, 1.2, 2.2, 2.2],
             rows: [
               for (final issue in _issues)
                 [
-                  '${issue['sheet_name'] ?? ''} ${issue['source_row'] ?? ''}'.trim(),
+                  '${issue['sheet_name'] ?? ''} ${issue['source_row'] ?? ''}'
+                      .trim(),
                   '${issue['field']}',
                   '${issue['original_value']}',
                   '${issue['message']}',
@@ -1999,7 +2093,8 @@ class _ImportScreenState extends State<ImportScreen> {
     var totalAmount = 0.0;
     for (final row in shown) {
       totalCount += int.tryParse('${row['count']}') ?? 0;
-      totalAmount += double.tryParse('${row['amount']}'.replaceAll(',', '')) ?? 0;
+      totalAmount +=
+          double.tryParse('${row['amount']}'.replaceAll(',', '')) ?? 0;
     }
     return [
       const SizedBox(height: ZoomSpace.field),
@@ -2086,12 +2181,9 @@ class _ImportScreenState extends State<ImportScreen> {
         style: ZoomType.muted,
       ),
       DropdownButtonFormField<String>(
-        key: ValueKey(
-          'import-category-$label-${_categoryChoice[label]}',
-        ),
-        initialValue: choices.any(
-          (choice) => '${choice['id']}' == _categoryChoice[label],
-        )
+        key: ValueKey('import-category-$label-${_categoryChoice[label]}'),
+        initialValue:
+            choices.any((choice) => '${choice['id']}' == _categoryChoice[label])
             ? _categoryChoice[label]
             : null,
         isExpanded: true,
@@ -2134,47 +2226,29 @@ class _ImportScreenState extends State<ImportScreen> {
 
   String _intro(String? type) {
     return switch (type) {
-      'customer_invoices' =>
-        'Add invoices from Excel, CSV, a digital PDF, a scan, a photo, or Word. Text is read on this computer. They are saved as drafts after you check them. This does not post a journal by itself.',
-      'supplier_bills' =>
-        'Upload one or more supplier bills. Digital PDF, scanned PDF, JPG, PNG, XLSX, and CSV are read on this computer. A scan or image uses local OCR, then the approved local AI fallback when it is available. Word is read only when it contains text. Other formats are not claimed. A statement, quotation, or proforma is not saved as a bill. Uploading does not post a journal. A different file name does not make an existing bill new.',
-      'staff_records' =>
-        'Add staff from Excel, CSV, or a file whose text can be read. A row needs a name. This does not create a login and it does not post a journal.',
-      'assets' =>
-        'Add assets from Excel or CSV. A row needs a name or an asset reference. This does not post a journal.',
-      'company_documents' =>
-        'Add documents from Excel, CSV, or a file whose text can be read. A row needs a reference. Uploading does not confirm the document.',
-      'customers' =>
-        'Add customers from Excel or CSV. A row needs a name and a billing address. This does not post a journal.',
-      'suppliers' =>
-        'Add suppliers from Excel or CSV. A row needs a name and a billing address. This does not post a journal.',
-      'expenses' =>
-        'Add expenses from Excel, CSV, or a file whose text can be read. Check the rows before they are saved. This does not post a journal by itself.',
-      'customer_receipts' =>
-        'Add receipts from Excel or CSV. A receipt is not a draft. Importing the checked rows posts them through the normal receipt function.',
-      'supplier_payments' =>
-        'Add supplier payments from Excel or CSV. A payment is not a draft. Importing the checked rows posts them through the normal payment function.',
-      'party_openings' =>
-        'Add party opening balances from Excel or CSV. Importing the checked rows posts them. This is not an account-level opening.',
-      'detected_documents' =>
-        'Drop invoices and bills together. Each document is proposed as Sales or Purchases from the issuer and recipient. A file that does not name them stays for review. Nothing is posted until you accept the rows.',
-      projectAllocationImportType =>
-        'Match a spreadsheet or PDF to invoices, bills, and expenses that already exist, then confirm which amounts belong to the project. This does not create an invoice, bill, expense, party, or journal.',
-      _ =>
-        'Add records from an Excel or CSV file. Nothing is saved until you check the rows and confirm.',
+      'customer_invoices' => 'Add invoices from Excel, CSV, a digital PDF, a scan, a photo, or Word. Text is read on this computer. They are saved as drafts after you check them. This does not post a journal by itself.',
+      'supplier_bills' => 'Upload one or more supplier bills. Digital PDF, scanned PDF, JPG, PNG, XLSX, and CSV are read on this computer. A scan or image uses local OCR, then the approved local AI fallback when it is available. Word is read only when it contains text. Other formats are not claimed. A statement, quotation, or proforma is not saved as a bill. Uploading does not post a journal. A different file name does not make an existing bill new.',
+      'staff_records' => 'Add staff from Excel, CSV, or a file whose text can be read. A row needs a name. This does not create a login and it does not post a journal.',
+      'assets' => 'Add assets from Excel or CSV. A row needs a name or an asset reference. This does not post a journal.',
+      'company_documents' => 'Add documents from Excel, CSV, or a file whose text can be read. A row needs a reference. Uploading does not confirm the document.',
+      'customers' => 'Add customers from Excel or CSV. A row needs a name and a billing address. This does not post a journal.',
+      'suppliers' => 'Add suppliers from Excel or CSV. A row needs a name and a billing address. This does not post a journal.',
+      'expenses' => 'Add expenses from Excel, CSV, or a file whose text can be read. Check the rows before they are saved. This does not post a journal by itself.',
+      'customer_receipts' => 'Add receipts from Excel or CSV. A receipt is not a draft. Importing the checked rows posts them through the normal receipt function.',
+      'supplier_payments' => 'Add supplier payments from Excel or CSV. A payment is not a draft. Importing the checked rows posts them through the normal payment function.',
+      'party_openings' => 'Add party opening balances from Excel or CSV. Importing the checked rows posts them. This is not an account-level opening.',
+      'detected_documents' => 'Drop invoices and bills together. Each document is proposed as Sales or Purchases from the issuer and recipient. A file that does not name them stays for review. Nothing is posted until you accept the rows.',
+      projectAllocationImportType => 'Match a spreadsheet or PDF to invoices, bills, and expenses that already exist, then confirm which amounts belong to the project. This does not create an invoice, bill, expense, party, or journal.',
+      _ => 'Add records from an Excel or CSV file. Nothing is saved until you check the rows and confirm.',
     };
   }
 
   String _startNote(String? type) {
     return switch (type) {
-      'customer_invoices' =>
-        'Use the sales spreadsheet. The next step asks which column is the invoice number, the customer, the date, and the amount.',
-      'supplier_bills' =>
-        'One file may contain several bills, and one bill may cover several pages. Match the supplier, the original bill number, the dates, and the amounts. Accounts and tax codes come only from approved mappings.',
-      'detected_documents' =>
-        'Sales and purchase files can be dropped together. The review shows one row per document.',
-      projectAllocationImportType =>
-        'Choose the project. Its customer is shown. Then choose the file of existing document references.',
+      'customer_invoices' => 'Use the sales spreadsheet. The next step asks which column is the invoice number, the customer, the date, and the amount.',
+      'supplier_bills' => 'One file may contain several bills, and one bill may cover several pages. Match the supplier, the original bill number, the dates, and the amounts. Accounts and tax codes come only from approved mappings.',
+      'detected_documents' => 'Sales and purchase files can be dropped together. The review shows one row per document.',
+      projectAllocationImportType => 'Choose the project. Its customer is shown. Then choose the file of existing document references.',
       _ => 'Choose the file type, then choose the spreadsheet.',
     };
   }
@@ -2408,7 +2482,7 @@ class _ImportScreenState extends State<ImportScreen> {
 
   List<_ReviewSource> get _reviewSources {
     final bodies = <Map<String, dynamic>>[
-      if (_body != null) _body!,
+      ?_body,
       if ((_session['import_type'] ?? _type) == 'detected_documents') ..._batch,
     ];
     final sources = <_ReviewSource>[];
@@ -2433,12 +2507,14 @@ class _ImportScreenState extends State<ImportScreen> {
   List<List<String>> _tableRows(String type, Map<String, dynamic>? file) {
     if (type == 'expenses') {
       return [
-        for (final document in _documents) ..._expenseReviewRows(document, _issues),
+        for (final document in _documents)
+          ..._expenseReviewRows(document, _issues),
       ];
     }
     if (type != 'detected_documents') {
       return [
-        for (final document in _documents) _reviewRow(document, type, file, _issues),
+        for (final document in _documents)
+          _reviewRow(document, type, file, _issues),
       ];
     }
     return [
@@ -2491,7 +2567,10 @@ class _ImportScreenState extends State<ImportScreen> {
         } else {
           _batch = [
             for (final item in _batch)
-              if ('${(item['session'] as Map?)?['id']}' == sessionId) body else item,
+              if ('${(item['session'] as Map?)?['id']}' == sessionId)
+                body
+              else
+                item,
           ];
         }
       });
@@ -2552,7 +2631,9 @@ class _ImportScreenState extends State<ImportScreen> {
           reviewsAccepted: _reviews && _acceptsOpenReviews,
         );
         last = body;
-        saved += _maps(body['outcomes']).where((outcome) => outcome['undone'] != true).length;
+        saved += _maps(body['outcomes'])
+            .where((outcome) => outcome['undone'] != true)
+            .length;
       }
     } on LedgerException catch (error) {
       if (mounted) {
@@ -2568,7 +2649,9 @@ class _ImportScreenState extends State<ImportScreen> {
       return;
     }
     final expenseMessage = '${(last ?? _body)?['message'] ?? ''}'.trim();
-    final expense = (_session['import_type'] ?? _type) == 'expenses' && expenseMessage.isNotEmpty;
+    final expense =
+        (_session['import_type'] ?? _type) == 'expenses' &&
+        expenseMessage.isNotEmpty;
     setState(() {
       _busy = false;
       _body = last ?? _body;
@@ -2638,9 +2721,12 @@ class _ImportScreenState extends State<ImportScreen> {
         _result(document, issues),
       ];
     }
-    final calculated = (document['calculated'] as Map?)?.cast<String, dynamic>() ?? {};
-    final payload = (document['payload'] as Map?)?.cast<String, dynamic>() ?? {};
-    final destination = switch (calculated['destination'] ?? payload['destination']) {
+    final calculated =
+        (document['calculated'] as Map?)?.cast<String, dynamic>() ?? {};
+    final payload =
+        (document['payload'] as Map?)?.cast<String, dynamic>() ?? {};
+    final destination = switch (calculated['destination'] ??
+        payload['destination']) {
       'customer_invoices' => 'Sales',
       'supplier_bills' => 'Purchases',
       _ => 'Review',
@@ -2655,7 +2741,9 @@ class _ImportScreenState extends State<ImportScreen> {
       _documentField(document, 'pages'),
       destination,
       '${calculated['destination_company_name'] ?? payload['destination_company_name'] ?? ''}',
-      _party(document).isEmpty ? '${calculated['party'] ?? ''}' : _party(document),
+      _party(document).isEmpty
+          ? '${calculated['party'] ?? ''}'
+          : _party(document),
       '${calculated['vertical_evidence'] ?? payload['vertical_evidence'] ?? _documentField(document, 'vertical')}',
       _amount(document),
       issue.isEmpty ? _result(document, issues) : issue,
@@ -2758,37 +2846,50 @@ class _ImportScreenState extends State<ImportScreen> {
     if (stated.isNotEmpty) {
       return stated;
     }
-    final price = num.tryParse(_lineField(line, 'unit_price'));
-    if (price == null) {
+    // Exact fils with the server's line rule: tax rounded on the line. A
+    // floating-point preview showed amounts such as 0.30000000000000004.
+    try {
+      final (negative, price) = _signedFils(_lineField(line, 'unit_price'));
+      final quantityText = _lineField(line, 'quantity');
+      final quantity = parseQuantity(quantityText.isEmpty ? '1' : quantityText);
+      final taxText = _lineField(line, 'tax_amount');
+      final percentText = _lineField(
+        line,
+        'tax_percent',
+      ).replaceAll('%', '').trim();
+      final priced = priceSalesLine(
+        quantity: quantity,
+        unitPrice: price,
+        discountKind: 'amount',
+        discountValue: BigInt.zero,
+        taxRate: taxText.isNotEmpty || percentText.isEmpty
+            ? BigInt.zero
+            : parseTaxRate(percentText),
+      );
+      var total = negative ? -priced.total : priced.total;
+      if (taxText.isNotEmpty) {
+        final (taxNegative, tax) = _signedFils(taxText);
+        total += taxNegative ? -tax : tax;
+      }
+      return formatBhd(total);
+    } on MoneyException {
+      return '';
+    } on FormatException {
       return '';
     }
-    final quantityText = _lineField(line, 'quantity');
-    final quantity = quantityText.isEmpty ? 1 : num.tryParse(quantityText);
-    if (quantity == null) {
-      return '';
-    }
-    final net = quantity * price;
-    final taxText = _lineField(line, 'tax_amount');
-    final taxAmount = num.tryParse(taxText);
-    if (taxText.isNotEmpty && taxAmount != null) {
-      return _plainAmount(net + taxAmount);
-    }
-    final percent =
-        num.tryParse(_lineField(line, 'tax_percent').replaceAll('%', '')) ?? 0;
-    return _plainAmount(net + (net * percent / 100));
   }
 
-  String _plainAmount(num value) {
-    var text = value.toString();
-    if (text.contains('.')) {
-      text = text
-          .replaceFirst(RegExp(r'0+$'), '')
-          .replaceFirst(RegExp(r'\.$'), '');
-    }
-    return text;
+  /// A file amount may be negative, for example a refund row.
+  (bool, BigInt) _signedFils(String text) {
+    final trimmed = text.trim();
+    final negative = trimmed.startsWith('-');
+    return (negative, parseBhd(negative ? trimmed.substring(1) : trimmed));
   }
 
-  String _result(Map<String, dynamic> document, List<Map<String, dynamic>> issues) {
+  String _result(
+    Map<String, dynamic> document,
+    List<Map<String, dynamic>> issues,
+  ) {
     final id = document['id'];
     final mine = issues.where((issue) => issue['document_id'] == id);
     for (final issue in mine) {
@@ -2852,10 +2953,12 @@ class _ImportScreenState extends State<ImportScreen> {
               key: ValueKey(
                 'import-category-${label['label']}-${_categoryChoice['${label['label']}']}',
               ),
-              initialValue: choices.any(
-                (choice) =>
-                    '${choice['id']}' == _categoryChoice['${label['label']}'],
-              )
+              initialValue:
+                  choices.any(
+                    (choice) =>
+                        '${choice['id']}' ==
+                        _categoryChoice['${label['label']}'],
+                  )
                   ? _categoryChoice['${label['label']}']
                   : null,
               isExpanded: true,
@@ -2882,7 +2985,8 @@ class _ImportScreenState extends State<ImportScreen> {
               children: [
                 ZoomQuietButton(
                   label: 'Merge with this category',
-                  onPressed: _busy ||
+                  onPressed:
+                      _busy ||
                           (_categoryChoice['${label['label']}'] ?? '').isEmpty
                       ? null
                       : () => _decideCategory('${label['label']}', 'existing'),
@@ -2907,8 +3011,7 @@ class _ImportScreenState extends State<ImportScreen> {
                 controller: _newCategoryName('${label['label']}'),
                 decoration: const InputDecoration(
                   labelText: 'New category name',
-                  helperText:
-                      'Approving creates the category once. A later import uses it.',
+                  helperText: 'Approving creates the category once. A later import uses it.',
                 ),
               ),
           ],
@@ -2994,6 +3097,125 @@ class _ImportScreenState extends State<ImportScreen> {
     ];
   }
 
+  /// Rows that may already be in the books. They are held, not skipped. Each
+  /// one is decided here: the same expense is left out, a different expense
+  /// is imported.
+  List<Widget> _duplicateReviewSection() {
+    final held = <(Map<String, dynamic>, Map<String, dynamic>)>[];
+    for (final issue in _issues) {
+      if (issue['code'] != 'possible_duplicate_expense' ||
+          issue['severity'] != 'review') {
+        continue;
+      }
+      for (final document in _documents) {
+        if (document['id'] == issue['document_id'] &&
+            document['action'] != 'skip' &&
+            document['status'] != 'committed') {
+          held.add((document, issue));
+        }
+      }
+    }
+    if (held.isEmpty) {
+      return const [];
+    }
+    const shown = 50;
+    return [
+      Text('Possible duplicates · ${held.length} held'),
+      const Text(
+        'The date and amount match an expense already in the books, but that does not prove it is the same expense. These rows were not imported.',
+        style: ZoomType.muted,
+      ),
+      for (final (document, issue) in held.take(shown))
+        ..._duplicateReview(document, issue),
+      if (held.length > shown)
+        Text(
+          '${held.length - shown} more rows are held the same way. Decide these first, then preview again.',
+          style: ZoomType.muted,
+        ),
+      const SizedBox(height: ZoomSpace.field),
+    ];
+  }
+
+  List<Widget> _duplicateReview(
+    Map<String, dynamic> document,
+    Map<String, dynamic> issue,
+  ) {
+    // The same five facts on both sides, so staff can tell two similar
+    // expenses apart: supplier, date, supplier reference, amount, and which
+    // record it is.
+    String facts(List<(String, String)> parts) => parts
+        .map(
+          (part) =>
+              '${part.$1} ${part.$2.trim().isEmpty ? 'none' : part.$2.trim()}',
+        )
+        .join(' · ');
+    final reference = _documentField(document, 'document_key');
+    final total = _documentField(document, 'file_total');
+    final row = facts([
+      ('Supplier', _documentField(document, 'party_name')),
+      ('Date', _documentField(document, 'document_date')),
+      (
+        'Reference',
+        reference.isEmpty ? '${document['source_key']}' : reference,
+      ),
+      ('Category', _documentField(document, 'expense_category')),
+      ('Amount', total.isEmpty ? '' : '${_groupedMoney(total)} BHD'),
+    ]);
+    String kept(Map<String, dynamic> existing) {
+      final number = '${existing['number'] ?? ''}';
+      final details = facts([
+        ('Supplier', '${existing['party'] ?? ''}'),
+        ('Date', '${existing['date'] ?? ''}'),
+        ('Reference', '${existing['reference'] ?? ''}'),
+        ('Category', '${existing['category'] ?? ''}'),
+        ('Amount', '${_groupedMoney('${existing['total'] ?? ''}')} BHD'),
+      ]);
+      return 'In the books: ${number.isEmpty ? 'unnumbered' : number} '
+          '(${existing['state']}) · $details · record ${existing['id']}';
+    }
+
+    return [
+      const SizedBox(height: ZoomSpace.chip),
+      Text('This row: $row'),
+      for (final existing in _maps(issue['duplicates']))
+        Text(kept(existing), style: ZoomType.muted),
+      Wrap(
+        spacing: ZoomSpace.button,
+        children: [
+          ZoomQuietButton(
+            key: Key('import-duplicate-same-${document['id']}'),
+            label: 'Same expense, leave out',
+            onPressed: _busy ? null : () => _setAction(document, 'skip'),
+          ),
+          ZoomQuietButton(
+            key: Key('import-duplicate-different-${document['id']}'),
+            label: 'Different expense, import',
+            onPressed: _busy ? null : () => _importDifferentExpense(document),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  Future<void> _importDifferentExpense(Map<String, dynamic> document) async {
+    final sessionId = _session['id'] as String?;
+    final documentId = document['id'] as String?;
+    if (sessionId == null || documentId == null) {
+      return;
+    }
+    await _run(() async {
+      await widget.api.updateDocument(
+        widget.token,
+        widget.companyId,
+        sessionId,
+        documentId,
+        action: 'create',
+        flags: const {'create_despite_match': true},
+      );
+      return widget.api.validate(widget.token, widget.companyId, sessionId);
+    });
+  }
+
   List<Widget> _totalReview(Map<String, dynamic> issue) {
     final figures = _totalFigures(issue);
     final lines = _affectedLines(issue);
@@ -3034,9 +3256,9 @@ class _ImportScreenState extends State<ImportScreen> {
   List<String> _affectedLines(Map<String, dynamic> issue) {
     final named = issue['affected_lines'];
     if (named is List) {
-      final lines = [
-        for (final line in named) '$line'.trim(),
-      ].where((line) => line.isNotEmpty).toList();
+      final lines = [for (final line in named) '$line'.trim()]
+          .where((line) => line.isNotEmpty)
+          .toList();
       if (lines.isNotEmpty) {
         return lines;
       }
@@ -3102,7 +3324,8 @@ class _ImportScreenState extends State<ImportScreen> {
         continue;
       }
       final code = '${issue['code']}';
-      final partyIssue = code == 'party_link' ||
+      final partyIssue =
+          code == 'party_link' ||
           code == 'party_ambiguous' ||
           code == 'party' ||
           code == 'party_fragment' ||
@@ -3110,6 +3333,7 @@ class _ImportScreenState extends State<ImportScreen> {
           code == 'owning_cr_conflict' ||
           code == 'payee_missing' ||
           code == 'wrapped_party' ||
+          code == 'owning_cr_required' ||
           issue['fragment'] == true ||
           issue['candidates'] is List;
       if (!partyIssue) {
@@ -3134,6 +3358,9 @@ class _ImportScreenState extends State<ImportScreen> {
       if (code == 'payee_missing') {
         group.absent = true;
       }
+      if (code == 'owning_cr_required') {
+        group.ownerMissing = true;
+      }
       final sourceLine = '${issue['source_line'] ?? ''}'.trim();
       final wrapNote = '${issue['wrap_note'] ?? ''}'.trim();
       if (sourceLine.isNotEmpty &&
@@ -3154,7 +3381,9 @@ class _ImportScreenState extends State<ImportScreen> {
           continue;
         }
         final id = '${candidate['id'] ?? candidate['name'] ?? ''}';
-        if (group.candidates.any((item) => '${item['id'] ?? item['name']}' == id)) {
+        if (group.candidates.any(
+          (item) => '${item['id'] ?? item['name']}' == id,
+        )) {
           continue;
         }
         group.candidates.add(candidate);
@@ -3185,18 +3414,24 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   List<Widget> _partyGroup(_PartyGroup group) {
-    final role = group.field == 'customer_attribution' ? 'customer' : 'supplier';
+    final role = group.field == 'customer_attribution'
+        ? 'customer'
+        : 'supplier';
     final visible = group.candidates
         .where((candidate) => candidate['inaccessible'] != true)
         .toList();
     return [
       const SizedBox(height: ZoomSpace.field),
       Text(group.source),
-      for (final line in group.evidence)
-        Text(line, style: ZoomType.muted),
+      for (final line in group.evidence) Text(line, style: ZoomType.muted),
       if (group.fragment)
         const Text(
           'This name stays in review. A new party is not offered.',
+          style: ZoomType.muted,
+        )
+      else if (group.ownerMissing)
+        const Text(
+          'This party is a customer with no owning Zoom CR. Set the owning CR in Contacts, then preview again. A second party is not offered.',
           style: ZoomType.muted,
         )
       else if (visible.length == 1) ...[
@@ -3257,9 +3492,15 @@ class _ImportScreenState extends State<ImportScreen> {
     final role = '${candidate['role'] ?? ''}'.trim();
     final cr = '${candidate['cr'] ?? ''}'.trim();
     final address = '${candidate['address'] ?? ''}'.trim();
+    final current = '${candidate['current_role'] ?? ''}'.trim();
     return [
       Text('${candidate['name'] ?? ''}'),
-      if (role.isNotEmpty) Text(role),
+      if (current.isNotEmpty)
+        Text(
+          'Now a $current. Choosing it adds the $role role and keeps the $current role.',
+        )
+      else if (role.isNotEmpty)
+        Text(role),
       if (cr.isNotEmpty) Text(cr),
       if (address.isNotEmpty) Text(address),
     ];
@@ -3358,7 +3599,11 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Future<void> _command(
-    Future<Map<String, dynamic>> Function(String token, String companyId, String sessionId)
+    Future<Map<String, dynamic>> Function(
+      String token,
+      String companyId,
+      String sessionId,
+    )
     action,
   ) async {
     final sessionId = _session['id'] as String?;
@@ -3386,7 +3631,8 @@ class _ImportScreenState extends State<ImportScreen> {
           _busy = false;
           _error = null;
         });
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(saved)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(saved)));
       }
     } on LedgerException catch (error) {
       if (mounted) {
@@ -3479,6 +3725,7 @@ class _PartyGroup {
   var fragment = false;
   var inaccessible = false;
   var absent = false;
+  var ownerMissing = false;
 }
 
 List<Map<String, dynamic>> _maps(Object? value) {

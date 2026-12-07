@@ -1258,15 +1258,40 @@ pub async fn update_organization(
     input: OrganizationInput<'_>,
     active: bool,
 ) -> Result<Organization, PartyWriteError> {
+    let mut tx = pool.begin().await.map_err(ledger::database)?;
+    let organization = update_organization_in(
+        &mut tx,
+        company_id,
+        scope,
+        actor,
+        organization_id,
+        input,
+        active,
+    )
+    .await?;
+    tx.commit().await.map_err(ledger::database)?;
+    Ok(organization)
+}
+
+/// The same update, inside the caller's transaction: the change is kept only
+/// if the caller commits. The Contacts rules apply unchanged.
+pub(crate) async fn update_organization_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    scope: &Scope,
+    actor: Uuid,
+    organization_id: Uuid,
+    input: OrganizationInput<'_>,
+    active: bool,
+) -> Result<Organization, PartyWriteError> {
     let vertical_id = input.vertical_id;
     let requested_code = input.vertical_code.clone();
     let requested_registration = input.owning_registration_id;
     let source_system = input.source_system;
     let external_id = input.external_id;
     let prepared = prepare_organization(input)?;
-    let mut tx = pool.begin().await.map_err(ledger::database)?;
     if let Err(blocked) = crate::contacts::guard_update(
-        &mut tx,
+        tx,
         scope,
         organization_id,
         crate::contacts::NewClient {
@@ -1289,7 +1314,7 @@ pub async fn update_organization(
     let current = sqlx::query_as::<_, OrganizationRow>(LOCK_ORGANIZATION)
         .bind(organization_id)
         .bind(company_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(ledger::database)?;
     let Some(current) = current else {
@@ -1327,21 +1352,20 @@ pub async fn update_organization(
         .bind(&shipping.country)
         .bind(&shipping.postal_code)
         .bind(credit_limit)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(ledger::database)?;
     let Some(row) = row else {
         return Err(LedgerError::NotFound.into());
     };
     audit(
-        &mut tx,
+        tx,
         "organization_updated",
         actor,
         company_id,
         &prepared.name,
     )
     .await?;
-    tx.commit().await.map_err(ledger::database)?;
     Ok(organization_from_row(row))
 }
 

@@ -1496,10 +1496,7 @@ class _JobEditDialogState extends State<JobEditDialog> {
         ),
         items: [
           for (final account in _incomeAccounts)
-            DropdownMenuItem(
-              value: account.id,
-              child: Text('${account.code} · ${account.name}'),
-            ),
+            DropdownMenuItem(value: account.id, child: Text(account.name)),
         ],
         onChanged: (value) => setState(() => _incomeAccountId = value),
       ),

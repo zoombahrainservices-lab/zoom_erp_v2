@@ -215,7 +215,7 @@ pub async fn list_proformas(
          FROM sales_proformas
          WHERE company_id = $1
            AND ($2::uuid[] IS NULL OR vertical_id = ANY($2::uuid[]) OR ($3::boolean AND vertical_id IS NULL))
-         ORDER BY created_at DESC, id DESC
+         ORDER BY proforma_date DESC, created_at DESC, id DESC
          LIMIT 200",
     )
     .bind(company_id)
@@ -369,7 +369,7 @@ pub async fn list_orders(
          FROM sales_orders
          WHERE company_id = $1
            AND ($2::uuid[] IS NULL OR vertical_id = ANY($2::uuid[]) OR ($3::boolean AND vertical_id IS NULL))
-         ORDER BY created_at DESC, id DESC
+         ORDER BY order_date DESC, created_at DESC, id DESC
          LIMIT 200",
     )
     .bind(company_id)
@@ -687,7 +687,7 @@ pub async fn list_deliveries(
          FROM sales_delivery_notes
          WHERE company_id = $1
            AND ($2::uuid[] IS NULL OR vertical_id = ANY($2::uuid[]) OR ($3::boolean AND vertical_id IS NULL))
-         ORDER BY created_at DESC, id DESC
+         ORDER BY delivery_date DESC, created_at DESC, id DESC
          LIMIT 200",
     )
     .bind(company_id)
@@ -1004,7 +1004,7 @@ pub async fn list_asset_sales(pool: &PgPool, company_id: Uuid) -> Result<Value, 
          FROM asset_sale_drafts s
          JOIN assets a ON a.id = s.asset_id AND a.company_id = s.company_id
          WHERE s.company_id = $1
-         ORDER BY s.created_at DESC
+         ORDER BY s.sale_date DESC, s.created_at DESC
          LIMIT 200",
     )
     .bind(company_id)
@@ -1096,7 +1096,7 @@ pub async fn list_other_income(
          FROM other_income_receipts
          WHERE company_id = $1 AND journal_id IS NOT NULL
            AND ($2::uuid[] IS NULL OR vertical_id = ANY($2::uuid[]) OR ($3::boolean AND vertical_id IS NULL))
-         ORDER BY created_at DESC
+         ORDER BY receipt_date DESC, created_at DESC
          LIMIT 200",
     )
     .bind(company_id)

@@ -66,7 +66,6 @@ String invoiceVatTitle({
 }) {
   if (key.isNotEmpty) {
     return switch (key) {
-      'standard_5' => 'VAT 5%',
       'standard' => 'VAT 10%',
       'zero_rated' => 'Zero-rated',
       'exempt' => 'Exempt',
@@ -74,10 +73,6 @@ String invoiceVatTitle({
     };
   }
   if (treatment == 'standard') {
-    final numeric = double.tryParse(rate.trim());
-    if (numeric != null && numeric > 0 && numeric < 7.5) {
-      return 'VAT 5%';
-    }
     return 'VAT 10%';
   }
   if (treatment == 'zero_rated') {
@@ -94,7 +89,7 @@ String invoiceVatTitle({
 }
 
 String invoiceVatCell(String title, String amount) {
-  if (title == 'VAT 5%' || title == 'VAT 10%') {
+  if (title == 'VAT 10%') {
     final money = amount.trim().isEmpty ? '0.000' : amount.trim();
     return '$title  $money';
   }

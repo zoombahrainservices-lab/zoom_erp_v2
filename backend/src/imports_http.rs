@@ -311,7 +311,7 @@ async fn upload_file(
         return Err(ImportError::new(
             422,
             "empty_file",
-            "Choose a file. A program is not accepted.",
+            "The file is empty. Choose the exported file again.",
         ));
     }
     Ok(Json(

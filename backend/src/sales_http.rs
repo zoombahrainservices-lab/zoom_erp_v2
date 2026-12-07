@@ -95,7 +95,7 @@ pub fn routes() -> Router<ApiState> {
             "/companies/{company_id}/invoices/{invoice_id}/record-payment",
             post(record_invoice_payment),
         )
-            .route(
+        .route(
             "/companies/{company_id}/invoices/{invoice_id}/pdf",
             get(invoice_pdf),
         )
@@ -209,6 +209,7 @@ async fn update_tax_code(
             tax_code_id,
             &body.name,
             body.active,
+            body.input_account_id,
         )
         .await?,
     ))
@@ -635,11 +636,9 @@ async fn invoices_pdfs_zip(
         return Err(export_too_large());
     }
     if page.invoices.is_empty() {
-        return Err(LedgerError::Validation(
-            "no_invoices",
-            "There are no invoices to download.",
-        )
-        .into());
+        return Err(
+            LedgerError::Validation("no_invoices", "There are no invoices to download.").into(),
+        );
     }
 
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -650,11 +649,7 @@ async fn invoices_pdfs_zip(
         let document = sales::invoice(&state.pool, company_id, row.id).await?;
         scope.require_visible(document.vertical_id)?;
         let pdf = sales::invoice_pdf(&document);
-        let name = unique_invoice_pdf_name(
-            row.document_number.as_deref(),
-            row.id,
-            &mut used_names,
-        );
+        let name = unique_invoice_pdf_name(row.document_number.as_deref(), row.id, &mut used_names);
         archive
             .start_file(&name, options)
             .map_err(|_| HttpError::Unavailable)?;
@@ -1310,6 +1305,10 @@ struct TaxCodeInput {
 struct TaxCodeUpdate {
     name: String,
     active: bool,
+    /// Adds the missing input VAT account to a standard code. An account that
+    /// is already set is not replaced.
+    #[serde(default)]
+    input_account_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]

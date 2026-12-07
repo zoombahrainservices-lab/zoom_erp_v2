@@ -8,9 +8,258 @@ import 'package:zoom_accounting/books_screen.dart';
 import 'package:zoom_accounting/business_results_screen.dart';
 import 'package:zoom_accounting/date_fields.dart';
 import 'package:zoom_accounting/ledger_api.dart';
+import 'package:zoom_accounting/list_report_pdf.dart';
 import 'package:zoom_accounting/report_excel.dart';
 
 void main() {
+  testWidgets('profit report distinguishes unmapped VAT from posted zero', (
+    tester,
+  ) async {
+    String? input;
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'net_profit': '60.000',
+          'vat_summary': {
+            'output_vat': '10.000',
+            'recoverable_input_vat': input,
+            'net_movement': input == null ? null : '10.000',
+          },
+        }),
+        200,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BooksScreen(
+              api: LedgerApi(
+                client: client,
+                baseUri: Uri.parse('http://localhost'),
+              ),
+              token: 'test',
+              companyId: 'company-a',
+              companyName: 'Test',
+              initialReport: 'Profit and loss',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField).at(0), '01/01/2026');
+    await tester.enterText(find.byType(TextField).at(1), '31/10/2026');
+    final run = find.byKey(const Key('books-run'));
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('VAT for the period (not income or expense)'),
+      findsOneWidget,
+    );
+    expect(find.text('Net VAT movement for the period'), findsOneWidget);
+    expect(find.text('10.000'), findsOneWidget);
+    expect(find.text('Unavailable'), findsNWidgets(2));
+    final warning = find.text('Unavailable — VAT account mapping incomplete');
+    expect(warning, findsOneWidget);
+
+    input = '0.000';
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    expect(find.text('0.000'), findsOneWidget);
+    expect(find.text('10.000'), findsNWidgets(2));
+  });
+
+  testWidgets('profit report shows what makes up each total beside the '
+      'previous period, grouping thousands', (tester) async {
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'from': '2026-01-01',
+          'to': '2026-12-31',
+          'compare_from': '2025-01-01',
+          'compare_to': '2025-12-31',
+          'revenue': '176291.600',
+          'cost_of_sales': '0.000',
+          'gross_profit': '176291.600',
+          'gross_margin': null,
+          'operating_expenses': '12125.507',
+          'operating_profit': '164166.093',
+          'other_income': '0.000',
+          'other_expenses': '1650.000',
+          'finance_costs': '0.000',
+          'income_tax': '0.000',
+          'net_profit': '162516.093',
+          'total_income': '176291.600',
+          'total_expenses': '13775.507',
+          'net_margin': '92.19',
+          'comparative_net_profit': '1900.000',
+          'comparative': {
+            'revenue': '1900.000',
+            'cost_of_sales': '0.000',
+            'gross_profit': '1900.000',
+            'gross_margin': null,
+            'operating_expenses': '0.000',
+            'operating_profit': '1900.000',
+            'other_income': '0.000',
+            'other_expenses': '0.000',
+            'finance_costs': '0.000',
+            'income_tax': '0.000',
+            'net_profit': '1900.000',
+            'net_margin': '100.00',
+          },
+          'breakdown': [
+            {
+              'section': 'revenue',
+              'label': 'Zoom Real Estate',
+              'amount': '176291.600',
+              'comparative': '1900.000',
+            },
+            {
+              'section': 'operating_expense',
+              'label': 'EDAMAH',
+              'amount': '10000.000',
+              'comparative': '0.000',
+            },
+            {
+              'section': 'operating_expense',
+              'label': 'GOSI',
+              'amount': '2125.507',
+              'comparative': '0.000',
+            },
+            {
+              'section': 'other_expense',
+              'label': 'Bank fees',
+              'amount': '1650.000',
+              'comparative': '0.000',
+            },
+          ],
+          'vat_summary': {
+            'output_vat': '17629.160',
+            'recoverable_input_vat': '0.000',
+            'net_movement': '17629.160',
+          },
+          'gross_totals': {
+            'sales_incl_vat': '196120.760',
+            'credit_notes_incl_vat': '2200.000',
+            'net_sales_incl_vat': '193920.760',
+            'purchases_incl_vat': '13775.507',
+            'vat_settled': '925.180',
+          },
+          'lines': [
+            {
+              'code': '4000',
+              'name': 'Sales Revenue',
+              'category': 'revenue',
+              'amount': '176291.600',
+            },
+            {
+              'code': '6000',
+              'name': 'Operating Expenses',
+              'category': 'operating_expense',
+              'amount': '12125.507',
+            },
+            {
+              'code': '7100',
+              'name': 'Other Expenses',
+              'category': 'other_expense',
+              'amount': '1650.000',
+            },
+          ],
+          'notices': ['No direct costs are posted in these dates.'],
+        }),
+        200,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BooksScreen(
+              api: LedgerApi(
+                client: client,
+                baseUri: Uri.parse('http://localhost'),
+              ),
+              token: 'test',
+              companyId: 'company-a',
+              companyName: 'Test',
+              initialReport: 'Profit and loss',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField).at(0), '01/01/2026');
+    await tester.enterText(find.byType(TextField).at(1), '31/12/2026');
+    final run = find.byKey(const Key('books-run'));
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    // A calendar year is headed by the year, beside the previous one; the
+    // table under the statement is headed by the year too.
+    expect(find.text('2026'), findsNWidgets(2));
+    expect(find.text('2025'), findsOneWidget);
+    // It opens with what makes up each total: revenue by business line,
+    // expenses by category, each with its total.
+    expect(find.text('      Zoom Real Estate'), findsOneWidget);
+    expect(find.text('Total revenue'), findsOneWidget);
+    // The line, the revenue total and gross profit share one figure.
+    expect(find.text('176,291.600'), findsNWidgets(3));
+    expect(find.text('      EDAMAH'), findsOneWidget);
+    expect(find.text('10,000.000'), findsOneWidget);
+    expect(find.text('      GOSI'), findsOneWidget);
+    expect(find.text('Total operating expenses'), findsOneWidget);
+    expect(find.text('12,125.507'), findsOneWidget);
+    expect(find.text('      Bank fees'), findsOneWidget);
+    expect(find.text('Total other expenses'), findsOneWidget);
+    expect(find.text('1,650.000'), findsNWidgets(2));
+    expect(find.text('162,516.093'), findsOneWidget);
+    // The previous period's figures sit in their own column.
+    expect(find.text('1,900.000'), findsNWidgets(5));
+    // Net profit is the statement's last row; margins and VAT follow in a
+    // separate table that is not part of profit.
+    expect(
+      find.text('Totals including VAT and margins (not part of profit)'),
+      findsOneWidget,
+    );
+    expect(
+      tester.getTopLeft(find.byKey(const Key('books-totals'))).dy,
+      lessThan(tester.getTopLeft(find.text('Sales including VAT')).dy),
+    );
+    expect(find.text('196,120.760'), findsOneWidget);
+    expect(find.text('2,200.000'), findsOneWidget);
+    expect(find.text('193,920.760'), findsOneWidget);
+    expect(find.text('13,775.507'), findsOneWidget);
+    expect(find.text('925.180'), findsOneWidget);
+    expect(find.text('92.19%'), findsOneWidget);
+    // No gross margin without direct costs; the server's notice says why.
+    expect(find.text('—'), findsOneWidget);
+    expect(
+      find.text('No direct costs are posted in these dates.'),
+      findsOneWidget,
+    );
+    expect(find.text('Direct costs (cost of sales)'), findsOneWidget);
+    // Nothing posted in either period: no section.
+    expect(find.text('Finance costs'), findsNothing);
+    expect(find.text('Income tax'), findsNothing);
+    expect(find.text('Other income'), findsNothing);
+    expect(find.text('17,629.160'), findsNWidgets(2));
+    expect(find.text('176291.600'), findsNothing);
+    expect(find.textContaining('6000'), findsNothing);
+
+    // The summary view keeps the totals only.
+    final detail = find.byKey(const Key('books-profit-detail'));
+    await tester.ensureVisible(detail);
+    await tester.tap(detail);
+    await tester.pumpAndSettle();
+    expect(find.text('      EDAMAH'), findsNothing);
+    expect(find.text('Total operating expenses'), findsNothing);
+    expect(find.text('12,125.507'), findsOneWidget);
+    expect(find.text('Other expenses'), findsOneWidget);
+    expect(find.text('176,291.600'), findsNWidgets(2));
+  });
+
   testWidgets('a failed books request does not show an empty total', (
     tester,
   ) async {
@@ -219,17 +468,14 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(AlertDialog),
-        matching: find.textContaining('1100 Receivable'),
+        matching: find.textContaining('Receivable'),
       ),
       findsOneWidget,
     );
   });
 
   test('a report range rejects a missing or reversed date', () {
-    expect(
-      validateReportRange('', ''),
-      'Enter a start date and an end date.',
-    );
+    expect(validateReportRange('', ''), 'Enter a start date and an end date.');
     expect(
       validateReportRange('2026-02-02', '2026-02-01'),
       'The start date cannot be after the end date.',
@@ -276,7 +522,7 @@ void main() {
         [
           '2026-11-03',
           '1  Sales invoice INV-1',
-          '4000 Sales Revenue',
+          'Sales Revenue',
           '0.000',
           '1111.000',
         ],
@@ -284,7 +530,7 @@ void main() {
       amountFrom: 3,
     );
     final text = String.fromCharCodes(bytes);
-    expect(text, contains('4000 Sales Revenue'));
+    expect(text, contains('Sales Revenue'));
     expect(text, contains('1111.000'));
     expect(text, contains('FF065274'));
     expect(String.fromCharCodes(bytes.take(2)), 'PK');
@@ -341,5 +587,42 @@ void main() {
     expect(text, contains('ZGC-REA-BIL-2026-000001'));
     expect(text, contains('name="Aging"'));
     expect(text, contains('FF065274'));
+  });
+
+  test('a report pdf prints a further table under the statement', () async {
+    final plain = await buildListReportPdf(
+      title: 'Profit and loss',
+      companyName: 'Test',
+      details: const [],
+      headers: const ['Item', '2026'],
+      rows: const [
+        ['Net profit', '1,012.824'],
+      ],
+      amountFrom: 1,
+    );
+    final withNotes = await buildListReportPdf(
+      title: 'Profit and loss',
+      companyName: 'Test',
+      details: const [],
+      headers: const ['Item', '2026'],
+      rows: const [
+        ['Net profit', '1,012.824'],
+      ],
+      amountFrom: 1,
+      sections: const [
+        ListReportSection(
+          title: 'Totals including VAT and margins (not part of profit)',
+          headers: ['Item', '2026'],
+          rows: [
+            ['Net sales including VAT', '284,091.538'],
+            ['Unavailable — VAT account mapping incomplete', ''],
+          ],
+          amountFrom: 1,
+          boldRows: {0},
+        ),
+      ],
+    );
+    expect(String.fromCharCodes(withNotes.take(5)), '%PDF-');
+    expect(withNotes.length, greaterThan(plain.length));
   });
 }

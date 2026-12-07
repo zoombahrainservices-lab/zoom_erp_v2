@@ -67,14 +67,13 @@ impl TaxCodeRow {
 #[derive(sqlx::FromRow)]
 pub(super) struct QuotationSummaryRow {
     pub(super) id: Uuid,
-    quotation_date: String,
+    pub(super) quotation_date: String,
     document_number: Option<String>,
     state: String,
     customer_name: String,
     total: String,
     operation_reference: String,
     reference: String,
-    pub(super) created_at: String,
 }
 
 impl QuotationSummaryRow {
@@ -233,7 +232,7 @@ impl InvoiceListRow {
 #[derive(sqlx::FromRow)]
 pub(super) struct ReceiptSummaryRow {
     pub(super) id: Uuid,
-    receipt_date: String,
+    pub(super) receipt_date: String,
     document_number: String,
     state: String,
     customer_name: String,
@@ -243,7 +242,6 @@ pub(super) struct ReceiptSummaryRow {
     reference: String,
     description: String,
     cash_account_name: String,
-    pub(super) created_at: String,
 }
 
 impl ReceiptSummaryRow {
@@ -1119,7 +1117,7 @@ pub(super) fn clean_code(input: &str) -> Result<String, LedgerError> {
     }
 }
 
-pub(super) fn clean_unit(input: &str) -> Result<String, LedgerError> {
+pub(crate) fn clean_unit(input: &str) -> Result<String, LedgerError> {
     let mut value = input.trim().to_ascii_lowercase();
     if matches!(
         value.as_str(),
@@ -1164,13 +1162,10 @@ pub(super) fn canonical_rate(
     match treatment {
         "standard" => {
             let formatted = format_places(parsed, 3);
-            if output_account_id.is_none()
-                || (formatted != sales_math::BAHRAIN_STANDARD_VAT_RATE
-                    && formatted != sales_math::BAHRAIN_REDUCED_VAT_RATE)
-            {
+            if output_account_id.is_none() || formatted != sales_math::BAHRAIN_STANDARD_VAT_RATE {
                 return Err(LedgerError::Validation(
                     "tax_rate",
-                    "Standard VAT is 5 percent or 10 percent and needs an output VAT liability account.",
+                    "The current Bahrain standard VAT rate is 10 percent and needs an output VAT liability account.",
                 ));
             }
             Ok(formatted)
@@ -1690,13 +1685,24 @@ pub(super) fn settlement(
 
 #[cfg(test)]
 mod unit_tests {
-    use super::clean_unit;
+    use super::{canonical_rate, clean_unit};
+    use uuid::Uuid;
 
     #[test]
     fn nos_is_stored_as_pieces() {
         assert_eq!(clean_unit("Nos").unwrap(), "pcs");
         assert_eq!(clean_unit("Sqm").unwrap(), "sqm");
         assert_eq!(clean_unit("").unwrap(), "");
+    }
+
+    #[test]
+    fn standard_vat_is_ten_percent_only() {
+        let account = Some(Uuid::nil());
+        assert_eq!(canonical_rate("standard", "10", account).unwrap(), "10.000");
+        assert!(canonical_rate("standard", "5", account).is_err());
+        assert!(canonical_rate("standard", "5.000", account).is_err());
+        assert!(canonical_rate("standard", "10", None).is_err());
+        assert_eq!(canonical_rate("zero_rated", "0", None).unwrap(), "0.000");
     }
 }
 

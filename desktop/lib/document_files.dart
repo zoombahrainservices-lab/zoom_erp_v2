@@ -8,8 +8,10 @@ import 'invoice_word.dart';
 import 'ledger_api.dart';
 import 'local_files.dart';
 import 'logo_png.dart';
+import 'money.dart';
 import 'party_form.dart';
 import 'logistics_invoice_pdf.dart';
+import 'payment_receipt_pdf.dart';
 import 'quotation_pdf.dart';
 import 'sales_api.dart';
 import 'tax_invoice_docx.dart';
@@ -40,13 +42,20 @@ Future<SavedDocumentFile> customerDocumentFile({
     throw const FormatException('A supplier bill is downloaded as a PDF.');
   }
   final safeNumber = number.trim().isEmpty ? 'document' : number.trim();
+  final document = await sales.document(token, companyId, collection, id);
   if (!word && collection == 'receipts') {
+    final vertical = _vertical(document, companyName);
+    final legacy = await legacyMarkImages(vertical);
     return SavedDocumentFile(
       name: sanitizeDownloadName('$safeNumber.pdf'),
-      bytes: await sales.pdf(token, companyId, collection, id),
+      bytes: await buildPaymentReceiptPdf(
+        paymentReceiptPrint(document, vertical),
+        logoPng: await companyLogoPng(ledger, token, companyId),
+        stampPng: legacy.stamp,
+        signaturePng: legacy.signature,
+      ),
     );
   }
-  final document = await sales.document(token, companyId, collection, id);
   final bytes = word
       ? await _word(collection, document, companyName, token, companyId, ledger)
       : await _pdf(collection, document, companyName, token, companyId, ledger);
@@ -321,76 +330,123 @@ Future<Uint8List> markedDocumentPdf({
   final vertical = _vertical(document, companyName);
   final legal = _text(document['company_legal_name']);
   final logo = await companyLogoPng(ledger, token, companyId);
-  final receipt = kind == 'receipts';
+  if (kind == 'receipts') {
+    return buildPaymentReceiptPdf(
+      paymentReceiptPrint(document, vertical),
+      logoPng: logo,
+      stampPng: stampPng,
+      signaturePng: signaturePng,
+    );
+  }
   final supplier = kind == 'supplier-corrections';
   final credit = _text(document['kind']) == 'credit';
   final print = TaxInvoicePrint(
-    number: receipt
-        ? invoiceDisplayNumber(
-            document['document_number'] as String?,
-            vertical.code,
-          )
-        : _text(document['document_number'], empty: '-'),
-    date: writtenDate(
-      _text(receipt ? document['receipt_date'] : document['correction_date']),
-    ),
+    number: _text(document['document_number'], empty: '-'),
+    date: writtenDate(_text(document['correction_date'])),
     accountId: 'ZGC-${vertical.code}',
     sellerName: legal.isEmpty ? vertical.name : legal,
-    clientName: _text(
-      receipt ? document['customer_name'] : document['party_name'],
-    ),
+    clientName: _text(document['party_name']),
     address: _text(document['customer_address']),
     contact: '',
     reference: _text(document['reference']),
     customerVat: _text(document['customer_tax_identifier']),
-    description: receipt
-        ? _text(document['description'])
-        : [
-            _text(document['meaning']),
-            _text(document['description']),
-          ].where((part) => part.isNotEmpty).join(' '),
-    lines: receipt
-        ? _receiptLines(document)
-        : [
-            for (final line in _maps(document['lines']))
-              InvoiceWordLine(
-                item: _text(
-                  line['description'],
-                  empty: 'Line ${line['line_number']}',
-                ),
-                quantity: _text(line['basis']) == 'quantity'
-                    ? _text(line['quantity'], empty: '-')
-                    : '-',
-                price: _text(line['net_amount'], empty: '0.000'),
-                vat: _text(line['tax_amount'], empty: '0.000'),
-                amount: _text(line['line_total'], empty: '0.000'),
-              ),
-          ],
-    subtotal: _text(
-      receipt ? document['amount'] : document['net_total'],
-      empty: '0.000',
-    ),
-    vat: receipt ? '0.000' : _text(document['tax_total'], empty: '0.000'),
-    total: _text(
-      receipt ? document['amount'] : document['total'],
-      empty: '0.000',
-    ),
+    description: [
+      _text(document['meaning']),
+      _text(document['description']),
+    ].where((part) => part.isNotEmpty).join(' '),
+    lines: [
+      for (final line in _maps(document['lines']))
+        InvoiceWordLine(
+          item: _text(
+            line['description'],
+            empty: 'Line ${line['line_number']}',
+          ),
+          quantity: _text(line['basis']) == 'quantity'
+              ? _text(line['quantity'], empty: '-')
+              : '-',
+          price: _text(line['net_amount'], empty: '0.000'),
+          vat: _text(line['tax_amount'], empty: '0.000'),
+          amount: _text(line['line_total'], empty: '0.000'),
+        ),
+    ],
+    subtotal: _text(document['net_total'], empty: '0.000'),
+    vat: _text(document['tax_total'], empty: '0.000'),
+    total: _text(document['total'], empty: '0.000'),
   );
   return buildTaxInvoicePdf(
     print,
     logoPng: logo,
     stampPng: stampPng,
     signaturePng: signaturePng,
-    heading: receipt
-        ? 'RECEIPT'
-        : credit
+    heading: credit
         ? (supplier ? 'SUPPLIER CREDIT NOTE' : 'CREDIT NOTE')
         : (supplier ? 'SUPPLIER DEBIT NOTE' : 'DEBIT NOTE'),
     partyLabel: supplier ? 'Supplier' : 'Customer',
     vatLabel: supplier ? 'Supplier VAT No:' : 'Customer VAT No:',
-    descriptionLabel: receipt ? 'Note:' : 'Reason:',
+    descriptionLabel: 'Reason:',
     showBank: false,
   );
+}
+
+/// The payment receipt for a customer receipt document from the API.
+PaymentReceiptPrint paymentReceiptPrint(
+  Map<String, dynamic> document,
+  Vertical vertical,
+) {
+  final legal = _text(document['company_legal_name']);
+  final unapplied = _text(document['unallocated_amount']);
+  final lines = <PaymentReceiptLine>[
+    // A released allocation no longer pays that invoice.
+    for (final allocation in _maps(document['allocations']))
+      if (_text(allocation['release_date']).isEmpty)
+        PaymentReceiptLine(
+          item:
+              'Invoice ${_text(allocation['invoice_number'], empty: 'without a number')}',
+          // A foreign-currency settlement prints the BHD cash it applied.
+          amount: _text(
+            allocation['cash_amount'],
+            empty: _text(allocation['amount'], empty: '0.000'),
+          ),
+        ),
+    if (_positiveBhd(unapplied) && _maps(document['allocations']).isNotEmpty)
+      PaymentReceiptLine(
+        item: 'Not yet applied to an invoice',
+        amount: unapplied,
+      ),
+  ];
+  return PaymentReceiptPrint(
+    number: invoiceDisplayNumber(
+      document['document_number'] as String?,
+      vertical.code,
+    ),
+    date: writtenDate(_text(document['receipt_date'])),
+    accountId: 'ZGC-${vertical.code}',
+    companyName: legal.isEmpty ? vertical.name : legal,
+    // Invoices print this seller VAT number when the company has none stored.
+    companyTrn: _text(document['company_tax_identifier'], empty: zoomSellerVat),
+    customerName: invoiceCustomerHeading(_text(document['customer_name'])),
+    customerAddress: _text(document['customer_address']),
+    customerVat: _text(document['customer_tax_identifier']),
+    lines: lines,
+    reference: _text(document['reference']),
+    description: _text(document['description']),
+    // Cash received in BHD. It differs from the carrying amount only when the
+    // receipt settled a foreign-currency invoice.
+    amount: _text(
+      document['bhd_paid'],
+      empty: _text(document['amount'], empty: '0.000'),
+    ),
+    reversed: _text(document['state']) == 'reversed',
+  );
+}
+
+/// Whether the server's BHD text is above zero. Unreadable text is not.
+bool _positiveBhd(String text) {
+  try {
+    return parseBhd(text) > BigInt.zero;
+  } on MoneyException {
+    return false;
+  }
 }
 
 List<InvoiceWordLine> _receiptLines(Map<String, dynamic> document) {

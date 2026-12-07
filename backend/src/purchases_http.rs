@@ -334,6 +334,9 @@ async fn create_expense_category(
 ) -> Result<Json<purchases::ExpenseCategory>, HttpError> {
     authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    if body.default_account_id.is_some() {
+        authorize(&state, &account, company_id, "manage_accounting").await?;
+    }
     Ok(Json(
         purchases::create_expense_category(
             &state.pool,
@@ -349,8 +352,16 @@ async fn create_expense_category(
 struct ExpenseCategoryUpdate {
     name: String,
     active: bool,
-    #[serde(default)]
-    default_account_id: Option<Uuid>,
+    /// Absent keeps the account, null clears it, an id sets it.
+    #[serde(default, deserialize_with = "present")]
+    default_account_id: Option<Option<Uuid>>,
+}
+
+fn present<'de, D>(value: D) -> Result<Option<Option<Uuid>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Uuid>::deserialize(value).map(Some)
 }
 
 async fn update_expense_category(
@@ -361,6 +372,14 @@ async fn update_expense_category(
 ) -> Result<Json<purchases::ExpenseCategory>, HttpError> {
     authorize(&state, &account, company_id, "write_journals").await?;
     let Json(body) = body.map_err(|_| HttpError::InvalidRequest)?;
+    // The account decides where the category's expenses post in the profit and
+    // loss, so changing it is an accounting-settings change.
+    if let Some(wanted) = body.default_account_id
+        && purchases::expense_category_account(&state.pool, company_id, category_id).await?
+            != wanted
+    {
+        authorize(&state, &account, company_id, "manage_accounting").await?;
+    }
     Ok(Json(
         purchases::update_expense_category(
             &state.pool,
@@ -814,7 +833,8 @@ struct LineBody {
     discount_kind: String,
     discount_value: String,
     tax_code_id: Uuid,
-    account_id: Uuid,
+    #[serde(default)]
+    account_id: Option<Uuid>,
     classification: String,
     recoverable: bool,
 }

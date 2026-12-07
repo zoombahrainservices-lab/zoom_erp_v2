@@ -60,7 +60,6 @@ import 'ui/zoom_record_form.dart';
 
 const _vatOptions = <(String, String)>[
   ('out_of_scope', 'No VAT'),
-  ('standard_5', 'VAT 5%'),
   ('standard', 'VAT 10%'),
   ('zero_rated', 'Zero-rated'),
   ('exempt', 'Exempt'),
@@ -172,7 +171,6 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   final List<_LineDraft> _lines = [_LineDraft()];
   List<Map<String, dynamic>> _customers = const [];
   String? _copiedFromId;
-  Map<String, dynamic>? _paymentReceipt;
   Map<String, dynamic>? _paymentInvoice;
   List<LedgerAccount> _accounts = const [];
   Map<String, String> _bankLabels = const {};
@@ -1185,7 +1183,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
 
   static const _listAreas = {'quotations', 'invoices', 'receipts'};
 
-  ListState get _memory => ListMemoryScope.of(context).of('sales-$_area');
+  ListState get _memory =>
+      ListMemoryScope.of(context)
+          .of('sales-$_area', newestFirst: _area == 'invoices' ? 'date' : null);
 
   List<(String, String)> get _stateOptions => switch (_area) {
     'quotations' => const [
@@ -1387,8 +1387,13 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     return 'From ${from.isEmpty ? '…' : from} to ${to.isEmpty ? '…' : to}';
   }
 
-  (String title, String fileStem, List<String> headers, int amountFrom,
-      List<List<String>> Function(List<Map<String, dynamic>>) buildRows)
+  (
+    String title,
+    String fileStem,
+    List<String> headers,
+    int amountFrom,
+    List<List<String>> Function(List<Map<String, dynamic>>) buildRows,
+  )
   _listReportSpec() {
     return switch (_area) {
       'receipts' => (
@@ -1665,7 +1670,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       }
       setState(() {
         _busy = false;
-        _notice = '$saved';
+        _notice = saved;
       });
       return;
     } on LedgerException catch (error) {
@@ -2060,12 +2065,8 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   }
 
   String? _idForVat(String treatment) {
-    final stored = treatment == 'standard_5' ? 'standard' : treatment;
     for (final code in _taxCodes) {
-      if (code['treatment'] != stored || code['active'] == false) {
-        continue;
-      }
-      if (treatment == 'standard_5' && !_rateIs(code['rate'], 5)) {
+      if (code['treatment'] != treatment || code['active'] == false) {
         continue;
       }
       if (treatment == 'standard' && !_rateIs(code['rate'], 10)) {
@@ -2086,16 +2087,37 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
 
   Future<void> _attachVatCodes() async {
     for (final line in _lines) {
+      // A saved line keeps its own tax code while its VAT choice still
+      // matches it, so two zero-rated codes are not merged into the first.
+      if (_codeFitsVat(line.taxCodeId, line.vat)) {
+        continue;
+      }
       line.taxCodeId = _idForVat(line.vat) ?? await _createVat(line.vat);
     }
   }
 
+  bool _codeFitsVat(String? id, String treatment) {
+    if (id == null) {
+      return false;
+    }
+    for (final code in _taxCodes) {
+      if (code['id'] != id) {
+        continue;
+      }
+      return code['treatment'] == treatment &&
+          code['active'] != false &&
+          (treatment != 'standard' || _rateIs(code['rate'], 10));
+    }
+    return false;
+  }
+
   Future<String> _createVat(String treatment) async {
-    final stored = treatment == 'standard_5' ? 'standard' : treatment;
-    final output = stored == 'standard' ? await _outputVatAccount() : null;
+    final output = treatment == 'standard' ? await _outputVatAccount() : null;
+    // Without an input VAT account no purchase on this code can recover VAT,
+    // and the VAT would be added to expense cost.
+    final input = treatment == 'standard' ? await _inputVatAccount() : null;
     final (code, name, rate) = switch (treatment) {
       'standard' => ('VAT10', 'VAT 10%', '10.000'),
-      'standard_5' => ('VAT5', 'VAT 5%', '5.000'),
       'zero_rated' => ('ZERO', 'Zero-rated', '0.000'),
       'exempt' => ('EXEMPT', 'Exempt', '0.000'),
       _ => ('NOTAX', 'No VAT', '0.000'),
@@ -2107,9 +2129,10 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         {
           'code': code,
           'name': name,
-          'treatment': stored,
+          'treatment': treatment,
           'rate': rate,
           'output_account_id': output,
+          'input_account_id': input,
         },
       );
       final id = created['id'] as String?;
@@ -2136,15 +2159,25 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
 
   String _vatRate(String vat) => switch (vat) {
     'standard' => '10.000',
-    'standard_5' => '5.000',
     _ => '0.000',
   };
 
-  Future<String> _outputVatAccount() async {
+  Future<String> _outputVatAccount() =>
+      _vatAccount(code: '2100', name: 'Output VAT', type: 'liability');
+
+  Future<String> _inputVatAccount() =>
+      _vatAccount(code: '1300', name: 'Input VAT', type: 'asset');
+
+  /// Finds the VAT account by code or name, or adds it to the chart.
+  Future<String> _vatAccount({
+    required String code,
+    required String name,
+    required String type,
+  }) async {
     for (final account in _accounts) {
-      final name = account.name.toLowerCase();
-      if (account.accountType == 'liability' &&
-          (account.code == '2100' || name.contains('output vat'))) {
+      if (account.accountType == type &&
+          (account.code == code ||
+              account.name.toLowerCase().contains(name.toLowerCase()))) {
         return account.id;
       }
     }
@@ -2152,10 +2185,10 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       await widget.ledger.createAccount(
         widget.token,
         widget.companyId,
-        code: '2100',
-        name: 'Output VAT',
-        accountType: 'liability',
-        reportingCategory: 'liability',
+        code: code,
+        name: name,
+        accountType: type,
+        reportingCategory: type,
       );
     } on LedgerException catch (error) {
       if (!error.message.toLowerCase().contains('already exists')) {
@@ -2171,14 +2204,14 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     }
     LedgerAccount? match;
     for (final account in accounts) {
-      if (account.code == '2100' && account.accountType == 'liability') {
+      if (account.code == code && account.accountType == type) {
         match = account;
         break;
       }
     }
     if (match == null) {
-      throw const LedgerException(
-        'Add a liability account named Output VAT before using VAT.',
+      throw LedgerException(
+        'Add an $type account named $name before using VAT.',
       );
     }
     _accounts = accounts.where((account) => account.active).toList();
@@ -3245,8 +3278,8 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
     _restartList();
   }
 
-  /// Null until a date heading is clicked. Until then the list stays in the
-  /// order rows were added, newest first.
+  /// Invoices open sorted by invoice date, newest first. Null only when no
+  /// date column is chosen; the server then lists the newest added first.
   String? _invoiceDateSortParam() {
     final column = _memory.sort;
     if (column == null) {
@@ -3889,7 +3922,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
             _projectHint = 'Choose a project for this customer';
           }
         } else {
-          filledCustomer = _adoptLoadedProject(job!);
+          filledCustomer = _adoptLoadedProject(job);
         }
       });
       if (filledCustomer != null) {
@@ -4859,9 +4892,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
       ],
     );
     final vatAmount = _lineVat(line);
-    final showVat =
-        (line.vat == 'standard' || line.vat == 'standard_5') &&
-        vatAmount != '0.000';
+    final showVat = line.vat == 'standard' && vatAmount != '0.000';
     final vat = DropdownButtonFormField<String>(
       key: ValueKey('vat-$index-${line.vat}'),
       initialValue: line.vat,
@@ -6303,21 +6334,20 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
           label: 'WhatsApp / Share',
           onPressed: _busy ? null : () => _shareDocument(document),
         ),
-      if (_paymentReceipt != null && _area == 'invoices') ...[
+      if (_area == 'invoices' && _postedReceipts(document).isNotEmpty) ...[
         ZoomOutlineButton(
-          label: 'Receipt PDF',
+          key: const Key('sales-receipt-download'),
+          label: 'Download receipt',
           onPressed: _busy
               ? null
-              : () => _printServerPdf(
-                  'receipts',
-                  '${_paymentReceipt!['id']}',
-                  '${_paymentReceipt!['document_number'] ?? 'receipt'}.pdf',
-                  print: false,
-                ),
+              : () => _invoiceReceipt(document, share: false),
         ),
         ZoomOutlineButton(
-          label: 'Share receipt',
-          onPressed: _busy ? null : _shareReceipt,
+          key: const Key('sales-receipt-share'),
+          label: 'WhatsApp / Share receipt',
+          onPressed: _busy
+              ? null
+              : () => _invoiceReceipt(document, share: true),
         ),
       ],
       if (_area == 'invoices' && state == 'issued')
@@ -6973,9 +7003,7 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
           : groupAmount(savedDiscount);
       line.taxCodeId = row['tax_code_id'] as String?;
       final treatment = row['tax_treatment'] as String?;
-      if (treatment == 'standard' && _rateIs(row['tax_rate'], 5)) {
-        line.vat = 'standard_5';
-      } else if (_vatOptions.any((option) => option.$1 == treatment)) {
+      if (_vatOptions.any((option) => option.$1 == treatment)) {
         line.vat = treatment!;
       }
       line.revenueAccountId = row['revenue_account_id'] as String?;
@@ -7042,32 +7070,107 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
         if (_area == 'quotations') {
           return _quotationPdf(_savedQuotation(document));
         }
-        return Uint8List.fromList(
-          await widget.sales.pdf(
-            widget.token,
-            widget.companyId,
-            _area,
-            '${document['id']}',
-          ),
+        // A receipt shares the same payment receipt as its print and PDF.
+        return markedDocumentPdf(
+          kind: 'receipts',
+          document: document,
+          companyName: widget.companyName,
+          ledger: widget.ledger,
+          token: widget.token,
+          companyId: widget.companyId,
+          stampPng: _receiptMarks.stampBytes,
+          signaturePng: _receiptMarks.signatureBytes,
         );
       },
     );
   }
 
-  Future<void> _shareReceipt() async {
-    final receipt = _paymentReceipt;
-    final id = '${receipt?['id'] ?? ''}'.trim();
-    if (id.isEmpty) {
-      return;
-    }
-    final number = '${receipt?['document_number'] ?? 'receipt'}'.trim();
-    await _sharePdf(
-      filename: '${number.isEmpty ? 'receipt' : number}.pdf',
-      message: 'Please find receipt ${number.isEmpty ? '' : number} attached.',
-      bytes: () async => Uint8List.fromList(
-        await widget.sales.pdf(widget.token, widget.companyId, 'receipts', id),
-      ),
+  /// Posted receipts that pay this invoice. Reversed receipts are left out.
+  List<Map<String, dynamic>> _postedReceipts(Map<String, dynamic> invoice) => [
+    for (final row in _rows(invoice['linked_receipts']))
+      if ('${row['state'] ?? ''}' == 'posted') row,
+  ];
+
+  /// Downloads or shares the payment receipt of a paid or partly paid
+  /// invoice. With more than one payment the user picks the receipt.
+  Future<void> _invoiceReceipt(
+    Map<String, dynamic> invoice, {
+    required bool share,
+  }) async {
+    final receipts = _postedReceipts(invoice);
+    final numbers = {
+      for (final row in receipts)
+        '${row['id']}': '${row['document_number'] ?? ''}'.trim(),
+    };
+    await _chooseLinked(
+      share ? 'Share which receipt?' : 'Download which receipt?',
+      [
+        for (final row in receipts)
+          (
+            '${row['id']}',
+            '${row['document_number']} · ${_day(row['document_date'])} · BHD ${displayBhd(parseBhd('${row['amount']}'))}',
+          ),
+      ],
+      (id) {
+        final number = numbers[id] ?? '';
+        final filename = '${number.isEmpty ? 'receipt' : number}.pdf';
+        if (share) {
+          _sharePdf(
+            filename: filename,
+            recipient: invoiceCustomerHeading(
+              '${invoice['customer_name'] ?? ''}',
+            ),
+            message:
+                'Please find payment receipt ${number.isEmpty ? '' : '$number '}attached.',
+            bytes: () => _receiptPdf(id, number),
+          );
+        } else {
+          _downloadReceipt(id, number, filename);
+        }
+      },
     );
+  }
+
+  Future<Uint8List> _receiptPdf(String id, String number) async {
+    final file = await customerDocumentFile(
+      sales: widget.sales,
+      token: widget.token,
+      companyId: widget.companyId,
+      companyName: widget.companyName,
+      collection: 'receipts',
+      id: id,
+      number: number,
+      word: false,
+      ledger: widget.ledger,
+    );
+    return Uint8List.fromList(file.bytes);
+  }
+
+  Future<void> _downloadReceipt(
+    String id,
+    String number,
+    String filename,
+  ) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final bytes = await _receiptPdf(id, number);
+      if (!mounted) {
+        return;
+      }
+      setState(() => _busy = false);
+      await _writeDownload(filename, bytes);
+    } on LedgerException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
   }
 
   Future<void> _openDocument(Map<String, dynamic> row) async {
@@ -7401,9 +7504,9 @@ class _SalesScreenState extends State<SalesScreen> with RefreshOnChange {
   String _cashLabel(LedgerAccount account) {
     final bank = _bankLabels[account.id];
     if (bank == null) {
-      return '${account.code} ${account.name}';
+      return account.name;
     }
-    return '$bank — ${account.code} ${account.name}';
+    return '$bank — ${account.name}';
   }
 }
 

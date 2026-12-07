@@ -5,6 +5,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'date_fields.dart';
 import 'jobs_api.dart';
 import 'ledger_api.dart';
+import 'list_report_pdf.dart';
 import 'local_files.dart';
 import 'party_search_field.dart';
 import 'report_chart.dart';
@@ -319,6 +320,40 @@ class _TransactionsReportScreenState extends State<TransactionsReportScreen>
     }
   }
 
+  Future<void> _exportPdf() async {
+    setState(() {
+      _working = true;
+      _notice = null;
+      _error = null;
+    });
+    final page = await _fullReport();
+    if (page != null && mounted) {
+      final rows = JobsApi.rows(page['rows']);
+      final totals = page['totals'] is Map ? page['totals'] as Map : const {};
+      final body = [for (final row in rows) _cells(row), _totalCells(totals)];
+      final path = await saveToDownloads(
+        'transaction-register-${page['from']}-${page['to']}.pdf',
+        await buildListReportPdf(
+          title: 'Transaction register',
+          companyName: widget.companyName,
+          details: [
+            '${page['from']} to ${page['to']}',
+            if ('${page['scope'] ?? ''}'.isNotEmpty) '${page['scope']}',
+          ],
+          headers: _headers,
+          rows: body,
+          amountFrom: 8,
+        ),
+      );
+      if (mounted) {
+        setState(() => _notice = 'Saved to $path');
+      }
+    }
+    if (mounted) {
+      setState(() => _working = false);
+    }
+  }
+
   Future<void> _print() async {
     setState(() {
       _working = true;
@@ -428,6 +463,11 @@ class _TransactionsReportScreenState extends State<TransactionsReportScreen>
               key: const Key('transactions-export'),
               label: 'Export to Excel',
               onPressed: _working ? null : _export,
+            ),
+            ZoomActionItem(
+              key: const Key('transactions-export-pdf'),
+              label: 'Download PDF',
+              onPressed: _working ? null : _exportPdf,
             ),
             ZoomActionItem(
               key: const Key('transactions-print'),
@@ -617,7 +657,7 @@ class _TransactionsReportScreenState extends State<TransactionsReportScreen>
                     DropdownMenuItem<String?>(
                       value: account.id,
                       child: Text(
-                        '${account.code} ${account.name}',
+                        account.name,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),

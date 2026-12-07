@@ -713,6 +713,7 @@ class _AccountingWorkspaceState extends State<AccountingWorkspace> {
           ledger: _ledger,
           token: widget.token,
           companyId: company.id,
+          companyName: company.name,
           scopeKey: widget.scope?.key ?? 'company',
           onSignedOut: widget.onSignOut,
         );

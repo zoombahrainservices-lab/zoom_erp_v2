@@ -529,13 +529,13 @@ void main() {
     );
     expect(
       _field(tester, 'allocation-file-amount-conflict'),
-      contains('1600.000'),
+      contains('1,600.000'),
     );
     expect(
       _field(tester, 'allocation-zoom-date-conflict'),
       contains('2026-11-10'),
     );
-    expect(_field(tester, 'allocation-total-conflict'), contains('1500.000'));
+    expect(_field(tester, 'allocation-total-conflict'), contains('1,500.000'));
     expect(
       find.textContaining('will not switch to a different document'),
       findsOneWidget,

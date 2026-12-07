@@ -1960,19 +1960,6 @@ async fn add_customer_attribution(
             "Choose the customer this cost or income is for.",
         ));
     };
-    let customer = sqlx::query_scalar::<_, bool>(
-        "SELECT is_customer FROM organizations WHERE id = $1 AND company_id = $2 AND active",
-    )
-    .bind(organization_id)
-    .bind(company_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    if customer != Some(true) {
-        return Err(ApiError::validation(
-            "customer",
-            "Customer attribution is optional and is not the payee. Choose an active customer in this company.",
-        ));
-    }
     add_share(
         &state,
         &account,
@@ -1993,6 +1980,23 @@ async fn add_share(
     organization_id: Option<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let scope = authorize(state, account, company_id, "write_journals").await?;
+    // The customer is checked only after membership and permission, so a
+    // caller outside this company cannot learn which organizations it has.
+    if let Some(organization_id) = organization_id {
+        let customer = sqlx::query_scalar::<_, bool>(
+            "SELECT is_customer FROM organizations WHERE id = $1 AND company_id = $2 AND active",
+        )
+        .bind(organization_id)
+        .bind(company_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        if customer != Some(true) {
+            return Err(ApiError::validation(
+                "customer",
+                "Customer attribution is optional and is not the payee. Choose an active customer in this company.",
+            ));
+        }
+    }
     let share = percent(&body.percent)?;
     let note = {
         let text = body.note.trim();

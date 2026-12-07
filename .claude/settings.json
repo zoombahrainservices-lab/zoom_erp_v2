@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "defaultMode": "bypassPermissions",
+    "deny": [
+      "Read(//**/.env)",
+      "Read(//**/.env.*)",
+      "Read(//**/*.env)",
+      "Read(//**/backups/**)",
+      "Read(//**/*.dump)",
+      "Read(//**/*.pem)",
+      "Read(//**/*.key)",
+      "Read(//**/*.pfx)",
+      "Read(//**/*.p12)",
+      "Read(//**/pgpass.conf)",
+      "Read(~/.ssh/**)",
+      "Read(~/.cloudflared/**)",
+      "Read(~/AppData/Local/ZoomAccounting/**)",
+      "Read(~/AppData/Local/zoom-erp*/**)",
+      "Read(//**/tmp/*attachments*/**)",
+
+      "Edit(//**/backend/target/**)",
+      "Edit(//**/desktop/build/**)",
+
+      "Bash(cat *.env*)",
+      "Bash(head *.env*)",
+      "Bash(tail *.env*)",
+      "Bash(cp *.env*)",
+      "Bash(*cargo* clean*)",
+      "Bash(*flutter* clean*)",
+      "Bash(*docker*down* -v*)",
+      "Bash(*docker*down*--volumes*)",
+      "Bash(*docker* volume rm*)",
+      "Bash(*docker* volume prune*)",
+      "Bash(*docker* system prune*)",
+      "Bash(*docker*compose* config*)",
+
+      "PowerShell(Get-Content *.env*)",
+      "PowerShell(Get-Content *backups*)",
+      "PowerShell(Get-Content *.dump*)",
+      "PowerShell(Select-String *.env*)",
+      "PowerShell(Copy-Item *.env*)",
+      "PowerShell(Copy-Item *backups*)",
+      "PowerShell(*cargo* clean*)",
+      "PowerShell(*flutter* clean*)",
+      "PowerShell(*docker*down* -v*)",
+      "PowerShell(*docker*down*--volumes*)",
+      "PowerShell(*docker* volume rm*)",
+      "PowerShell(*docker* volume prune*)",
+      "PowerShell(*docker* system prune*)",
+      "PowerShell(*docker*compose* config*)"
+    ]
+  }
+}

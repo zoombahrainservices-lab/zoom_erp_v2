@@ -1304,7 +1304,7 @@ class _AssetDialogState extends State<_AssetDialog> {
         picked = await widget.pickFiles!();
       } else if (widget.pickFile != null) {
         final one = await widget.pickFile!();
-        picked = [if (one != null) one];
+        picked = [?one];
       } else {
         picked = await pickVehicleDocuments();
       }

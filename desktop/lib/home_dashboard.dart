@@ -4,8 +4,11 @@ import 'banking_api.dart';
 import 'date_fields.dart';
 import 'ledger_api.dart';
 import 'ledger_page.dart';
+import 'list_report_pdf.dart';
+import 'local_files.dart';
 import 'money.dart';
 import 'monthly_reminders.dart';
+import 'report_excel.dart';
 import 'sales_api.dart';
 import 'shell/zoom_nav.dart';
 import 'ui/list_memory.dart';
@@ -481,7 +484,8 @@ class _HomeDashboardState extends State<HomeDashboard> with RefreshOnChange {
     final calendar = calendarReminderTone(row, DateTime.now());
     final review = row['payment_due_state'] == 'needs_review';
     final outstanding = '${row['outstanding_amount'] ?? ''}'.trim();
-    final rentBalance = row['kind'] == 'rent' &&
+    final rentBalance =
+        row['kind'] == 'rent' &&
             row['reminder_role'] == 'payment' &&
             outstanding.isNotEmpty
         ? ' · Outstanding BHD $outstanding'
@@ -777,17 +781,23 @@ class _HomeDashboardState extends State<HomeDashboard> with RefreshOnChange {
             : Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  SizedBox(
-                    width: 220,
-                    child: AccountingDateField(
-                      controller: _from,
-                      label: 'From',
+                  // The date fields narrow on a tablet-width window so Apply
+                  // stays on screen.
+                  Flexible(
+                    child: SizedBox(
+                      width: 220,
+                      child: AccountingDateField(
+                        controller: _from,
+                        label: 'From',
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
-                  SizedBox(
-                    width: 220,
-                    child: AccountingDateField(controller: _to, label: 'To'),
+                  Flexible(
+                    child: SizedBox(
+                      width: 220,
+                      child: AccountingDateField(controller: _to, label: 'To'),
+                    ),
                   ),
                   const SizedBox(width: ZoomSpace.button),
                   Padding(
@@ -894,6 +904,7 @@ class _HomeDashboardState extends State<HomeDashboard> with RefreshOnChange {
             ledger: widget.ledger,
             token: widget.token,
             companyId: widget.companyId,
+            companyName: widget.companyName,
             scopeKey:
                 '${widget.sales.scope.query}|${widget.sales.scope.verticalId}',
             onSignedOut: widget.onSignedOut,
@@ -984,6 +995,7 @@ class DayBookPanel extends StatefulWidget {
     required this.token,
     required this.companyId,
     required this.onSignedOut,
+    this.companyName = '',
     this.scopeKey = '',
     this.limit,
     this.onOpenFull,
@@ -993,6 +1005,7 @@ class DayBookPanel extends StatefulWidget {
   final LedgerApi ledger;
   final String token;
   final String companyId;
+  final String companyName;
   final VoidCallback onSignedOut;
 
   /// Changes when the business vertical changes, so the book loads again.
@@ -1010,6 +1023,7 @@ class _DayBookPanelState extends State<DayBookPanel> with RefreshOnChange {
   var _bookPeriod = 'Today';
   var _bookBusy = false;
   String? _bookError;
+  String? _bookNotice;
   String _bookFrom = '';
   String _bookTo = '';
   final _bookStart = TextEditingController();
@@ -1271,6 +1285,19 @@ class _DayBookPanelState extends State<DayBookPanel> with RefreshOnChange {
   }
 
   List<String> _bookRow(Map<String, dynamic> journal) {
+    final totals = _journalTotals(journal);
+    final party = '${journal['party_name'] ?? ''}'.trim();
+    return [
+      '${journal['accounting_date'] ?? ''}',
+      '${journal['posted_number'] ?? ''}',
+      party.isEmpty ? '—' : party,
+      '${journal['description'] ?? ''}',
+      formatBhd(totals.debit),
+      formatBhd(totals.credit),
+    ];
+  }
+
+  ({BigInt debit, BigInt credit}) _journalTotals(Map<String, dynamic> journal) {
     var debit = BigInt.zero;
     var credit = BigInt.zero;
     final lines = journal['lines'];
@@ -1283,15 +1310,108 @@ class _DayBookPanelState extends State<DayBookPanel> with RefreshOnChange {
         credit += _tryMoney('${line['credit'] ?? '0'}');
       }
     }
-    final party = '${journal['party_name'] ?? ''}'.trim();
-    return [
-      '${journal['accounting_date'] ?? ''}',
-      '${journal['posted_number'] ?? ''}',
-      party.isEmpty ? '—' : party,
-      '${journal['description'] ?? ''}',
+    return (debit: debit, credit: credit);
+  }
+
+  static const _bookHeaders = [
+    'Date',
+    'Journal',
+    'Party',
+    'Description',
+    'Debit',
+    'Credit',
+  ];
+
+  List<List<String>> _bookExportRows() {
+    final journals = _visibleJournals().toList();
+    var debit = BigInt.zero;
+    var credit = BigInt.zero;
+    final table = <List<String>>[];
+    for (final journal in journals) {
+      final totals = _journalTotals(journal);
+      debit += totals.debit;
+      credit += totals.credit;
+      table.add(_bookRow(journal));
+    }
+    table.add([
+      '',
+      '',
+      '',
+      'Total of ${journals.length}',
       formatBhd(debit),
       formatBhd(credit),
-    ];
+    ]);
+    return table;
+  }
+
+  Future<void> _downloadBook({required bool reportPdf}) async {
+    if (_bookBusy) {
+      return;
+    }
+    final journals = _visibleJournals().toList();
+    if (journals.isEmpty) {
+      setState(() => _bookError = 'There are no day book entries to download.');
+      return;
+    }
+    setState(() {
+      _bookBusy = true;
+      _bookError = null;
+    });
+    try {
+      final table = _bookExportRows();
+      final from = _bookFrom.isEmpty ? 'start' : _bookFrom;
+      final to = _bookTo.isEmpty ? 'end' : _bookTo;
+      final details = [
+        '$from  to  $to',
+        if (_income.isNotEmpty) 'Income ${_bhd(_income)}',
+        if (_outcome.isNotEmpty) 'Outcome ${_bhd(_outcome)}',
+        if (_net.isNotEmpty) 'Net ${_bhd(_net)}',
+      ];
+      final saved = reportPdf
+          ? await saveToDownloads(
+              'day-book-$from-to-$to.pdf',
+              await buildListReportPdf(
+                title: 'Day book',
+                companyName: widget.companyName,
+                details: details,
+                headers: _bookHeaders,
+                rows: table,
+                amountFrom: 4,
+              ),
+            )
+          : await saveToDownloads(
+              'day-book-$from-to-$to.xlsx',
+              buildReportXlsx(
+                sheetName: 'Day book',
+                title: 'Day book',
+                details: [
+                  if (widget.companyName.isNotEmpty) widget.companyName,
+                  ...details,
+                ],
+                headers: _bookHeaders,
+                rows: table,
+                amountFrom: 4,
+                boldRows: {table.length - 1},
+              ),
+            );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _bookBusy = false;
+        _bookError = null;
+        _bookNotice = saved;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _bookBusy = false;
+        _bookNotice = null;
+        _bookError = 'The day book download could not be saved.';
+      });
+    }
   }
 
   BigInt _tryMoney(String amount) {
@@ -1362,13 +1482,31 @@ class _DayBookPanelState extends State<DayBookPanel> with RefreshOnChange {
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
             FilledButton(
               key: const Key('day-book-apply'),
-              onPressed: _applyBookDates,
+              onPressed: _bookBusy ? null : _applyBookDates,
               child: const Text('Apply'),
             ),
-            OutlinedButton(onPressed: _loadBook, child: const Text('Refresh')),
+            OutlinedButton(
+              onPressed: _bookBusy ? null : _loadBook,
+              child: const Text('Refresh'),
+            ),
+            OutlinedButton(
+              key: const Key('day-book-excel'),
+              onPressed: _bookBusy
+                  ? null
+                  : () => _downloadBook(reportPdf: false),
+              child: const Text('Download Excel'),
+            ),
+            OutlinedButton(
+              key: const Key('day-book-pdf'),
+              onPressed: _bookBusy
+                  ? null
+                  : () => _downloadBook(reportPdf: true),
+              child: const Text('Download PDF'),
+            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -1379,6 +1517,10 @@ class _DayBookPanelState extends State<DayBookPanel> with RefreshOnChange {
         if (_bookBusy) ...[
           const SizedBox(height: 8),
           const LinearProgressIndicator(),
+        ],
+        if (_bookNotice != null) ...[
+          const SizedBox(height: 8),
+          ZoomNotice(_bookNotice!, tone: ZoomTone.success),
         ],
         if (_bookError != null) LedgerErrorText(_bookError),
         const SizedBox(height: 12),
@@ -1433,6 +1575,9 @@ class _DayBookPanelState extends State<DayBookPanel> with RefreshOnChange {
     );
   }
 
+  // Retained for the full day-book view, which will expose the month/day
+  // drill-down again when that view is re-enabled.
+  // ignore: unused_element
   Widget _breakdown() {
     final months = _monthsInSpan();
     if (months.isEmpty) {

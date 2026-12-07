@@ -589,6 +589,12 @@ void main() {
     expect(find.text('Bahrain National Insurance'), findsWidgets);
     expect(find.text('policy.pdf'), findsOneWidget);
     expect(reads, 2);
+    // A policy alone does not identify the vehicle; Save needs the essentials.
+    await tester.enterText(_field('Fleet reference'), 'VH-9');
+    await tester.enterText(_field('Vehicle name'), 'Hilux');
+    await tester.enterText(_field('Plate number'), '654321');
+    await tester.enterText(_field('Chassis / VIN'), 'JTDBR32E720654321');
+    await tester.enterText(_field('Registered owner'), 'Zoom Transport');
     await _tap(tester, find.widgetWithText(FilledButton, 'Save'));
     expect(uploads, hasLength(1));
     expect(uploads.single, contains('filename="policy.pdf"'));
@@ -1005,6 +1011,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(_field('Fleet reference'), 'VH-9');
     await _tap(tester, find.byKey(const Key('vehicle-upload-documents')));
+    await tester.enterText(_field('Vehicle name'), 'Hilux');
+    await tester.enterText(_field('Chassis / VIN'), 'JTDBR32E720123456');
+    await tester.enterText(_field('Registered owner'), 'Zoom Transport');
     await _tap(tester, find.widgetWithText(FilledButton, 'Save'));
     expect(find.text('123456'), findsOneWidget);
     expect(assetPosts, 1);

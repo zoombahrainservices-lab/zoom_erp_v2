@@ -276,8 +276,7 @@ class _BankingScreenState extends State<BankingScreen> {
           _MoneyAccount(
             bankId: account['id'] as String,
             ledgerId: account['ledger_account_id'] as String,
-            label:
-                '${account['display_name']} · ${account['ledger_code']} ${account['ledger_name']}',
+            label: '${account['display_name']} · ${account['ledger_name']}',
           ),
       ];
       final linked = money.map((item) => item.ledgerId).toSet();
@@ -288,12 +287,7 @@ class _BankingScreenState extends State<BankingScreen> {
         final id = account['id'] as String;
         codes.add('${account['code']}');
         if (!linked.contains(id)) {
-          money.add(
-            _MoneyAccount(
-              ledgerId: id,
-              label: '${account['code']} ${account['name']}',
-            ),
-          );
+          money.add(_MoneyAccount(ledgerId: id, label: '${account['name']}'));
         }
       }
       try {

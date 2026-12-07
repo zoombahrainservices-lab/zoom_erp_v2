@@ -906,7 +906,16 @@ class ExpiryTag extends StatelessWidget {
         ZoomStatusTag(shown.label, tone: tone),
         if (when.isNotEmpty) ...[
           const SizedBox(width: 8),
-          Text(when, style: ZoomType.muted),
+          // Every caller that passes a date gives a bounded width, so the
+          // date can shorten in a narrow list column instead of overflowing.
+          Flexible(
+            child: Text(
+              when,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: ZoomType.muted,
+            ),
+          ),
         ],
       ],
     );
@@ -1489,6 +1498,7 @@ class DocumentEditor extends StatefulWidget {
     required this.staffId,
     required this.onClose,
     required this.onSaved,
+    super.key,
   });
 
   final Map<String, dynamic> document;

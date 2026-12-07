@@ -19,7 +19,17 @@ class ListState {
 class ListMemory {
   final _lists = <String, ListState>{};
 
-  ListState of(String list) => _lists.putIfAbsent(list, ListState.new);
+  /// [newestFirst] names the date column a list starts sorted by, newest
+  /// first. It applies only the first time the list opens; after that the
+  /// person's own choice is kept.
+  ListState of(String list, {String? newestFirst}) => _lists.putIfAbsent(
+    list,
+    () => newestFirst == null
+        ? ListState()
+        : (ListState()
+            ..sort = newestFirst
+            ..ascending = false),
+  );
 
   void clear() => _lists.clear();
 }

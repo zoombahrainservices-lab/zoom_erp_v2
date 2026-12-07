@@ -13,6 +13,7 @@ use crate::sales_pdf;
 
 #[path = "sales_ops.rs"]
 mod ops;
+pub(crate) use ops::clean_unit;
 use ops::*;
 pub use ops::{
     activity_csv, activity_page, aging_csv, aging_report, reconciliation, statement, statement_csv,
@@ -684,22 +685,52 @@ pub async fn update_tax_code(
     tax_code_id: Uuid,
     name: &str,
     active: bool,
+    input_account_id: Option<Uuid>,
 ) -> Result<TaxCode, LedgerError> {
     let name = required_text(name, 80, "tax_code")?;
     let mut tx = pool.begin().await.map_err(ledger::database)?;
-    let updated = sqlx::query(
-        "UPDATE tax_codes SET name = $3, active = $4 WHERE id = $1 AND company_id = $2",
+    // A standard code made without an input VAT account forces every purchase
+    // line to non-recoverable VAT. The missing account can be added once;
+    // posted lines keep the account they were posted with.
+    let current = sqlx::query_as::<_, (String, Option<Uuid>)>(
+        "SELECT treatment, input_account_id FROM tax_codes
+         WHERE id = $1 AND company_id = $2 FOR UPDATE",
+    )
+    .bind(tax_code_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ledger::database)?
+    .ok_or(LedgerError::NotFound)?;
+    let input_account_id = match (input_account_id, current.1) {
+        (None, existing) => existing,
+        (Some(wanted), Some(existing)) if wanted == existing => Some(existing),
+        (Some(_), Some(_)) => {
+            return Err(LedgerError::Validation(
+                "input_vat_account_set",
+                "This VAT code already has an input VAT account. It cannot be replaced.",
+            ));
+        }
+        (Some(wanted), None) if current.0 == "standard" => Some(wanted),
+        (Some(_), None) => {
+            return Err(LedgerError::Validation(
+                "tax_treatment",
+                "Only a standard-rated VAT code has an input VAT account.",
+            ));
+        }
+    };
+    sqlx::query(
+        "UPDATE tax_codes SET name = $3, active = $4, input_account_id = $5
+         WHERE id = $1 AND company_id = $2",
     )
     .bind(tax_code_id)
     .bind(company_id)
     .bind(name)
     .bind(active)
+    .bind(input_account_id)
     .execute(&mut *tx)
     .await
     .map_err(ledger::database)?;
-    if updated.rows_affected() == 0 {
-        return Err(LedgerError::NotFound);
-    }
     audit(
         &mut tx,
         "tax_code_saved",
@@ -726,7 +757,7 @@ pub async fn list_quotations(
     let rows = sqlx::query_as::<_, QuotationSummaryRow>(
         "SELECT q.id, q.quotation_date::text AS quotation_date, q.document_number, q.state,
                 CASE WHEN q.state = 'draft' OR q.customer_name = '' THEN o.name ELSE q.customer_name END AS customer_name,
-                q.total::text AS total, q.operation_reference, q.reference, q.created_at::text AS created_at
+                q.total::text AS total, q.operation_reference, q.reference
          FROM sales_quotations q
          INNER JOIN organizations o ON o.id = q.organization_id
          WHERE q.company_id = $1
@@ -734,10 +765,10 @@ pub async fn list_quotations(
            AND ($3::uuid IS NULL OR q.organization_id = $3)
            AND ($4::date IS NULL OR q.quotation_date >= $4::date)
            AND ($5::date IS NULL OR q.quotation_date <= $5::date)
-           AND ($6::timestamptz IS NULL OR (q.created_at, q.id) < ($6::timestamptz, $7::uuid))
+           AND ($6::date IS NULL OR (q.quotation_date, q.id) < ($6::date, $7::uuid))
            AND ($9::uuid[] IS NULL OR q.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND q.vertical_id IS NULL))
            AND ($11::text IS NULL OR concat_ws(' ', q.document_number, q.customer_name, o.name, q.reference, q.operation_reference) ILIKE $11)
-         ORDER BY q.created_at DESC, q.id DESC
+         ORDER BY q.quotation_date DESC, q.id DESC
          LIMIT $8",
     )
     .bind(company_id)
@@ -780,7 +811,7 @@ pub async fn list_quotations(
     let next_cursor = next_cursor(
         rows.len() as i64,
         limit,
-        rows.last().map(|row| (row.created_at.as_str(), row.id)),
+        rows.last().map(|row| (row.quotation_date.as_str(), row.id)),
     );
     Ok(QuotationPage {
         quotations: rows
@@ -1964,8 +1995,7 @@ pub async fn list_receipts(
         "SELECT r.id, r.receipt_date::text AS receipt_date, r.document_number, r.state,
                 r.customer_name, r.organization_id, r.amount::text AS amount,
                 COALESCE(customer_receipt_unapplied(r.id), 0)::text AS unallocated_amount,
-                r.reference, r.description, COALESCE(a.name, '') AS cash_account_name,
-                r.created_at::text AS created_at
+                r.reference, r.description, COALESCE(a.name, '') AS cash_account_name
          FROM customer_receipts r
          LEFT JOIN accounting_accounts a ON a.id = r.cash_account_id
          WHERE r.company_id = $1
@@ -1973,10 +2003,10 @@ pub async fn list_receipts(
            AND ($3::uuid IS NULL OR r.organization_id = $3)
            AND ($4::date IS NULL OR r.receipt_date >= $4::date)
            AND ($5::date IS NULL OR r.receipt_date <= $5::date)
-           AND ($6::timestamptz IS NULL OR (r.created_at, r.id) < ($6::timestamptz, $7::uuid))
+           AND ($6::date IS NULL OR (r.receipt_date, r.id) < ($6::date, $7::uuid))
            AND ($9::uuid[] IS NULL OR r.vertical_id = ANY($9::uuid[]) OR ($10::boolean AND r.vertical_id IS NULL))
            AND ($11::text IS NULL OR concat_ws(' ', r.document_number, r.customer_name, r.reference, r.description) ILIKE $11)
-         ORDER BY r.created_at DESC, r.id DESC
+         ORDER BY r.receipt_date DESC, r.id DESC
          LIMIT $8",
     )
     .bind(company_id)
@@ -2019,7 +2049,7 @@ pub async fn list_receipts(
     let next_cursor = next_cursor(
         rows.len() as i64,
         limit,
-        rows.last().map(|row| (row.created_at.as_str(), row.id)),
+        rows.last().map(|row| (row.receipt_date.as_str(), row.id)),
     );
     Ok(ReceiptPage {
         receipts: rows

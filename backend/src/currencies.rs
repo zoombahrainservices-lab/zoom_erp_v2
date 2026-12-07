@@ -608,17 +608,18 @@ pub fn convert_line(
         foreign_extended: extended,
         foreign_discount: discount,
         foreign_net,
-        foreign_tax: if rates.vat_rate == rates.accounting_rate {
-            round_minor(
-                foreign_net
-                    .checked_mul(tax_percent)
-                    .and_then(|value| value.checked_div(Decimal::from(100)))
-                    .ok_or("amount_invalid")?,
-                minor,
-            )
-        } else {
-            Decimal::ZERO
-        },
+        // The VAT charged in the document currency is the tax percent of the
+        // foreign net whichever rate converts it to BHD. Only the BHD VAT
+        // depends on the VAT rate. A zero here left the VAT out of the foreign
+        // amount owed, so settling the foreign total wrote the VAT off as an
+        // exchange difference.
+        foreign_tax: round_minor(
+            foreign_net
+                .checked_mul(tax_percent)
+                .and_then(|value| value.checked_div(Decimal::from(100)))
+                .ok_or("amount_invalid")?,
+            minor,
+        ),
         bhd_unit_price: to_bhd(foreign_unit_price, rates.accounting_rate)?,
         bhd_discount_value,
         amounts: LineAmounts {
@@ -876,5 +877,33 @@ mod tests {
         let accounting = to_bhd(net, Decimal::from_str("0.376000").unwrap()).unwrap();
         assert_eq!(format_foreign(accounting, 3), "37.600");
         assert_eq!(format_foreign(vat, 3), "3.761");
+    }
+
+    #[test]
+    fn a_separate_vat_rate_keeps_the_vat_in_the_foreign_amount_owed() {
+        let locked = lock_rates(&usd_input(), "2026-03-04").unwrap();
+        assert_ne!(locked.vat_rate, locked.accounting_rate);
+        let line = convert_line(
+            Decimal::ONE,
+            Decimal::from_str("100.00").unwrap(),
+            "percent",
+            Decimal::ZERO,
+            Decimal::from(10),
+            &locked,
+        )
+        .unwrap();
+        assert_eq!(format_foreign(line.foreign_net, 2), "100.00");
+        assert_eq!(format_foreign(line.foreign_tax, 2), "10.00");
+        assert_eq!(format_foreign(line.amounts.tax, 3), "3.761");
+        let zero_rated = convert_line(
+            Decimal::ONE,
+            Decimal::from_str("100.00").unwrap(),
+            "percent",
+            Decimal::ZERO,
+            Decimal::ZERO,
+            &locked,
+        )
+        .unwrap();
+        assert_eq!(format_foreign(zero_rated.foreign_tax, 2), "0.00");
     }
 }

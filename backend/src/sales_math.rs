@@ -7,9 +7,6 @@ use crate::money::{self, format_bhd};
 /// Bahrain standard VAT rate since 1 January 2022, from the NBR VAT FAQ.
 pub const BAHRAIN_STANDARD_VAT_RATE: &str = "10.000";
 
-/// Earlier Bahrain VAT rate, still accepted on a standard-rated tax code.
-pub const BAHRAIN_REDUCED_VAT_RATE: &str = "5.000";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineAmounts {
     pub extended: Decimal,

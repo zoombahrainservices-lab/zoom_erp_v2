@@ -1104,11 +1104,11 @@ fn transfer_listing_sql(kind: &str) -> &'static str {
         "one" => cached(&ONE, " WHERE t.company_id = $1 AND t.id = $2"),
         "transit" => cached(
             &TRANSIT,
-            " WHERE t.company_id = $1 AND t.state = 'in_transit' ORDER BY t.accounting_date, t.id",
+            " WHERE t.company_id = $1 AND t.state = 'in_transit' ORDER BY t.accounting_date DESC, t.id DESC",
         ),
         _ => cached(
             &ALL,
-            " WHERE t.company_id = $1 ORDER BY t.accounting_date, t.id",
+            " WHERE t.company_id = $1 ORDER BY t.accounting_date DESC, t.id DESC",
         ),
     }
 }
@@ -1820,7 +1820,7 @@ pub async fn list_cheques(pool: &PgPool, company_id: Uuid) -> Result<Vec<Cheque>
     let rows = sqlx::query_as::<_, ChequeRow>(
         "SELECT id, direction, cheque_number, bank_account_id, organization_id, amount::text,
                 issue_date::text, due_date::text, clearance_date::text, source_kind, source_id, status, notes
-         FROM cheques WHERE company_id = $1 ORDER BY issue_date NULLS LAST, cheque_number",
+         FROM cheques WHERE company_id = $1 ORDER BY issue_date DESC NULLS LAST, cheque_number DESC",
     )
     .bind(company_id)
     .fetch_all(pool)

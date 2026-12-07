@@ -201,12 +201,12 @@ void main() {
     await tester.pumpWidget(_screen(server));
     await tester.pumpAndSettle();
 
-    expect(server.requests, ['GET /invoice-rows?limit=50']);
+    expect(server.requests, ['GET /invoice-rows?limit=50&sort=invoice_date']);
     expect(find.text('INV-1'), findsOneWidget);
     expect(find.byKey(const Key('row-actions-inv-1')), findsOneWidget);
   });
 
-  testWidgets('clicking the invoice date sorts oldest or newest first', (
+  testWidgets('invoices open newest first; the date heading flips the order', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1600, 2400);
@@ -225,14 +225,10 @@ void main() {
     final server = _Server();
     await tester.pumpWidget(_screen(server));
     await tester.pumpAndSettle();
+    expect(server.requests, ['GET /invoice-rows?limit=50&sort=invoice_date']);
 
     await tester.tap(find.byKey(const Key('sort-date')));
     await tester.pumpAndSettle();
-    expect(
-      server.requests,
-      contains('GET /invoice-rows?limit=50&sort=invoice_date'),
-    );
-
     await tester.tap(find.byKey(const Key('sort-date')));
     await tester.pumpAndSettle();
     expect(
@@ -240,6 +236,7 @@ void main() {
       [
         'GET /invoice-rows?limit=50&sort=invoice_date',
         'GET /invoice-rows?limit=50&sort=invoice_date_asc',
+        'GET /invoice-rows?limit=50&sort=invoice_date',
       ],
     );
   });
@@ -254,7 +251,7 @@ void main() {
 
     expect(server.count((r) => r == 'GET /organizations'), 1);
     expect(
-      server.count((r) => r == 'GET /invoices?limit=50'),
+      server.count((r) => r == 'GET /invoices?limit=50&sort=invoice_date'),
       1,
     );
     expect(server.count((r) => r.contains('invoice-rows')), 0);
@@ -271,7 +268,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final slow = Completer<http.Response>();
-    server.held['limit=50&search=old'] = slow;
+    server.held['limit=50&search=old&sort=invoice_date'] = slow;
     await tester.enterText(find.byKey(const Key('search-input')), 'old');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
@@ -295,7 +292,7 @@ void main() {
     addTearDown(tester.view.reset);
     final server = _Server();
     final slow = Completer<http.Response>();
-    server.held['limit=50'] = slow;
+    server.held['limit=50&sort=invoice_date'] = slow;
     await tester.pumpWidget(_screen(server));
     await tester.pump();
     await tester.tap(find.byKey(const Key('control-refresh')));
@@ -309,7 +306,7 @@ void main() {
 
     printOnFailure(server.requests.join('\n'));
     expect(
-      server.count((r) => r == 'GET /invoice-rows?limit=50'),
+      server.count((r) => r == 'GET /invoice-rows?limit=50&sort=invoice_date'),
       1,
     );
     expect(find.text('INV-1'), findsOneWidget);
@@ -324,12 +321,12 @@ void main() {
     final server = _Server();
     final empty = Completer<http.Response>()
       ..complete(http.Response(jsonEncode(_page([])), 200));
-    server.held['limit=50'] = empty;
+    server.held['limit=50&sort=invoice_date'] = empty;
     await tester.pumpWidget(_screen(server));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('sales-empty')), findsOneWidget);
-    expect(server.requests, ['GET /invoice-rows?limit=50']);
+    expect(server.requests, ['GET /invoice-rows?limit=50&sort=invoice_date']);
   });
 
   testWidgets('a failed list shows Retry, and Retry loads the rows', (
@@ -343,7 +340,7 @@ void main() {
       ..complete(
         http.Response(jsonEncode({'error': 'database_unavailable'}), 503),
       );
-    server.held['limit=50'] = failed;
+    server.held['limit=50&sort=invoice_date'] = failed;
     await tester.pumpWidget(_screen(server));
     await tester.pumpAndSettle();
 
@@ -355,7 +352,7 @@ void main() {
 
     expect(find.text('INV-1'), findsOneWidget);
     expect(
-      server.count((r) => r == 'GET /invoice-rows?limit=50'),
+      server.count((r) => r == 'GET /invoice-rows?limit=50&sort=invoice_date'),
       2,
     );
   });
@@ -412,7 +409,7 @@ void main() {
   testWidgets('a response after the screen closes is dropped', (tester) async {
     final server = _Server();
     final slow = Completer<http.Response>();
-    server.held['limit=50'] = slow;
+    server.held['limit=50&sort=invoice_date'] = slow;
     await tester.pumpWidget(_screen(server));
     await tester.pump();
     await tester.pumpWidget(const SizedBox());

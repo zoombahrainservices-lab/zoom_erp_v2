@@ -42,6 +42,9 @@ fn unavailable() -> ImportError {
     ImportError::new(503, "database_unavailable", "The database is unavailable.")
 }
 
+/// Blocking issues that only the file read can see. Validation keeps them.
+const READING_ERRORS: [&str; 3] = ["conflicting_header", "leading_zero_lost", "not_a_bill"];
+
 fn not_found() -> ImportError {
     ImportError::new(404, "not_found", "That import was not found.")
 }
@@ -595,15 +598,36 @@ pub async fn apply_automatic_analysis(
             filled.account_code = code;
         }
     }
+    let mut tax_choices = Vec::new();
+    let mut tax_questions = Vec::new();
     for percent in &preview.tax_rates {
         if filled.tax_codes.iter().any(|(rate, _)| rate == percent) {
             continue;
         }
         if let Some(code) = tax_code_for_percent(pool, scope.company_id, percent).await? {
             assumed.push(format!(
-                "Tax {percent}% used {code} because that rate matches one tax code in this company."
+                "Tax {percent}% used {code} because it is the only active tax code with that rate in this company."
             ));
             filled.tax_codes.push((percent.clone(), code));
+            continue;
+        }
+        let codes = tax_codes_for_percent(pool, scope.company_id, percent).await?;
+        if codes.len() > 1 {
+            let listed = codes
+                .iter()
+                .map(|(code, name, _)| format!("{name} ({code})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            tax_questions.push(format!(
+                "Tax {percent}% matches more than one tax code: {listed}. Choose the one that applies to this file. Zoom did not pick one, and lines with {percent}% are not saved until a code is chosen."
+            ));
+            tax_choices.push(json!({
+                "percent": percent,
+                "codes": codes
+                    .iter()
+                    .map(|(code, name, treatment)| json!({"code": code, "name": name, "treatment": treatment}))
+                    .collect::<Vec<_>>()
+            }));
         }
     }
     let (mut documents, mut analysis) = if filled.account_code == choices.account_code
@@ -660,7 +684,42 @@ pub async fn apply_automatic_analysis(
         }
     }
     analysis.notes.extend(assumed);
-    let analysis_json = serde_json::to_value(&analysis).map_err(|_| unavailable())?;
+    analysis.questions.extend(tax_questions);
+    if session.import_type == "customer_invoices" {
+        let paid = documents
+            .iter()
+            .filter_map(|document| file_payment(&document.fields).map(|_| document))
+            .collect::<Vec<_>>();
+        let has_columns = documents.iter().any(|document| {
+            [
+                "amount_received",
+                "balance_due",
+                "payment_type",
+                "payment_status",
+            ]
+            .iter()
+            .any(|field| document.fields.contains_key(*field))
+        });
+        if has_columns {
+            let received = paid
+                .iter()
+                .filter_map(|document| {
+                    signed_money(&text_field(&document.fields, "amount_received"))
+                })
+                .filter(|amount| *amount > Decimal::ZERO)
+                .sum::<Decimal>();
+            analysis.notes.push(format!(
+                "This file has payment columns. This import saves invoices only: {} of {} invoices show a payment ({} received), and those payments are not recorded. Record the receipts separately with their real dates and accounts.",
+                paid.len(),
+                documents.len(),
+                format_money(received)
+            ));
+        }
+    }
+    let mut analysis_json = serde_json::to_value(&analysis).map_err(|_| unavailable())?;
+    if let Some(object) = analysis_json.as_object_mut() {
+        object.insert("tax_choices".to_owned(), Value::Array(tax_choices));
+    }
     let mapping_json = json!({
         "analysis": analysis_json,
         "date_order": analysis.date_order,
@@ -1155,25 +1214,20 @@ pub async fn update_document(
         .cloned()
         .unwrap_or_default();
     let party_source = party_decision_source(&existing, &flags);
+    let previous_total = existing
+        .get("file_total")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let mut merged = existing;
     for (key, value) in fields {
         merged.insert(key, value);
     }
-    if let Some(total) = merged.get("file_total").and_then(Value::as_str) {
-        if let Some(lines) = payload.get_mut("lines").and_then(Value::as_array_mut) {
-            if lines.len() == 1 {
-                if let Some(line) = lines[0].as_object_mut() {
-                    line.insert("unit_price".to_owned(), Value::String(total.to_owned()));
-                    if line
-                        .get("quantity")
-                        .and_then(Value::as_str)
-                        .is_none_or(|value| value.trim().is_empty())
-                    {
-                        line.insert("quantity".to_owned(), Value::String("1".to_owned()));
-                    }
-                }
-            }
-        }
+    if let Some(lines) = payload.get_mut("lines").and_then(Value::as_array_mut) {
+        follow_corrected_total(
+            lines,
+            previous_total.as_deref(),
+            merged.get("file_total").and_then(Value::as_str),
+        );
     }
     payload.insert("fields".to_owned(), Value::Object(merged));
     payload.insert("clears".to_owned(), json!(clears));
@@ -1247,6 +1301,46 @@ pub async fn update_document(
     }
     invalidate(pool, company_id, session_id).await?;
     session_body(pool, company_id, session_id).await
+}
+
+/// A row read from a totals-only sheet has one line made from the total:
+/// quantity 1, price equal to the total, no source amount or tax. When staff
+/// correct that total, the line follows it. Any other edit (choosing a party,
+/// a category, skip or create) leaves every line exactly as the file gave it.
+fn follow_corrected_total(lines: &mut [Value], previous: Option<&str>, current: Option<&str>) {
+    let (Some(previous), Some(current)) = (previous, current) else {
+        return;
+    };
+    if previous.trim() == current.trim() || lines.len() != 1 {
+        return;
+    }
+    let Some(line) = lines[0].as_object_mut() else {
+        return;
+    };
+    let quantity = text_field(line, "quantity");
+    let one = quantity.is_empty()
+        || Decimal::from_str_exact(&quantity).is_ok_and(|value| value == Decimal::ONE);
+    let price = text_field(line, "unit_price");
+    let same_price = price == previous.trim()
+        || matches!(
+            (
+                Decimal::from_str_exact(&price),
+                Decimal::from_str_exact(previous.trim())
+            ),
+            (Ok(left), Ok(right)) if left == right
+        );
+    let from_total = one
+        && same_price
+        && ["line_amount", "tax_amount", "tax_percent", "discount"]
+            .iter()
+            .all(|field| text_field(line, field).is_empty());
+    if !from_total {
+        return;
+    }
+    line.insert("unit_price".to_owned(), Value::String(current.to_owned()));
+    if quantity.is_empty() {
+        line.insert("quantity".to_owned(), Value::String("1".to_owned()));
+    }
 }
 
 fn party_decision_source(
@@ -1392,12 +1486,19 @@ pub async fn validate_session(
         if document.action == "skip" || document.status == "committed" {
             continue;
         }
+        // Errors found while the file was read and that validation cannot
+        // recompute (rows of one document that disagree, a lost leading zero,
+        // a statement read as a bill) stay until the file is read again.
+        // Every other issue is rebuilt below from the current document.
         sqlx::query(
-            "DELETE FROM import_issues WHERE company_id = $1 AND session_id = $2 AND document_id = $3",
+            "DELETE FROM import_issues
+             WHERE company_id = $1 AND session_id = $2 AND document_id = $3
+               AND NOT (severity = 'error' AND code = ANY($4::text[]))",
         )
         .bind(scope.company_id)
         .bind(session_id)
         .bind(document.id)
+        .bind(&READING_ERRORS[..])
         .execute(&mut *tx)
         .await
         .map_err(|_| unavailable())?;
@@ -1756,11 +1857,15 @@ pub async fn commit_session(
     let mut pending = 0u32;
     let mut already = 0u32;
     let mut processed = 0i64;
+    let mut failed = 0u32;
+    let mut left_out = 0u32;
+    let mut stopped = false;
     let keep_going =
         import_valid_only || crate::import_analyze::expense_books(&session.import_type);
     for document in documents {
         if cancel_requested(pool, scope.company_id, session_id).await? {
             mark_status(pool, scope.company_id, session_id, "interrupted").await?;
+            stopped = true;
             break;
         }
         if expense_import {
@@ -1830,6 +1935,7 @@ pub async fn commit_session(
                 .bind(document.id)
                 .execute(pool)
                 .await;
+            left_out += 1;
             processed += 1;
             let _ = set_progress(
                 pool,
@@ -1884,6 +1990,7 @@ pub async fn commit_session(
                     .map_err(|_| unavailable())?;
             }
             Err(error) => {
+                failed += 1;
                 let located = ImportError::new(
                     error.status,
                     error.code,
@@ -1893,7 +2000,7 @@ pub async fn commit_session(
                     pool,
                     scope.company_id,
                     session_id,
-                    document.id,
+                    &document,
                     &located.message,
                 )
                 .await?;
@@ -1937,11 +2044,51 @@ pub async fn commit_session(
             return Ok(body);
         }
     }
+    let outcome = json!({
+        "total": total,
+        "processed": processed,
+        "saved": saved,
+        "left_out": left_out,
+        "failed": failed,
+        "stopped": stopped
+    });
+    sqlx::query(
+        "UPDATE import_sessions
+         SET summary = jsonb_set(summary, '{commit}', $3::jsonb), updated_at = now()
+         WHERE company_id = $1 AND id = $2",
+    )
+    .bind(scope.company_id)
+    .bind(session_id)
+    .bind(outcome.to_string())
+    .execute(pool)
+    .await
+    .map_err(|_| unavailable())?;
+    if stopped {
+        // A stop is not a completed import. The session stays interrupted so
+        // Import again continues with the rows not yet saved.
+        audit(
+            pool,
+            actor,
+            scope.company_id,
+            "import_interrupted",
+            &format!(
+                "import {session_id} {} stopped after {processed} of {total}",
+                session.import_type
+            ),
+        )
+        .await?;
+        let mut body = session_body(pool, scope.company_id, session_id).await?;
+        body["message"] = json!(format!(
+            "The import was stopped after {processed} of {total} rows. {saved} saved, {failed} failed, {left_out} left out. Import again to continue. Rows already saved are not saved twice."
+        ));
+        return Ok(body);
+    }
     if saved == 0 {
         mark_status(pool, scope.company_id, session_id, "validated").await?;
         let detail = sqlx::query_scalar::<_, String>(
             "SELECT message FROM import_issues
              WHERE company_id = $1 AND session_id = $2 AND severity = 'error'
+             ORDER BY (code = 'save_failed') DESC, source_row NULLS LAST, message
              LIMIT 1",
         )
         .bind(scope.company_id)
@@ -1964,7 +2111,13 @@ pub async fn commit_session(
         &format!("import {session_id} {}", session.import_type),
     )
     .await?;
-    session_body(pool, scope.company_id, session_id).await
+    let mut body = session_body(pool, scope.company_id, session_id).await?;
+    if failed > 0 || left_out > 0 {
+        body["message"] = json!(format!(
+            "{saved} saved. {failed} failed when saved and {left_out} were left out; each is listed with its reason. Nothing else was changed."
+        ));
+    }
+    Ok(body)
 }
 
 pub async fn post_approved(
@@ -2014,7 +2167,7 @@ pub async fn post_approved(
                 pool,
                 scope.company_id,
                 session_id,
-                document.id,
+                &document,
                 &error.message,
             )
             .await?;
@@ -2424,6 +2577,35 @@ async fn check_business(
             .await?
         }
         "customer_invoices" | "supplier_bills" | "expenses" | "detected_documents" => {
+            if matches!(
+                session.import_type.as_str(),
+                "customer_invoices" | "supplier_bills"
+            ) {
+                let kind = text_field(fields, "document_kind");
+                if let Some((message, suggestion)) =
+                    import_parse::kind_issue(&session.import_type, &kind)
+                {
+                    issues.push(err_tuple(
+                        "error",
+                        "document_kind",
+                        &message,
+                        suggestion,
+                        "document_kind",
+                        &kind,
+                    ));
+                }
+                if session.vertical_id.is_none() && !session.group_context {
+                    // The same rule numbering applies when the draft is saved.
+                    issues.push(err_tuple(
+                        "error",
+                        "numbering_context_required",
+                        "Choose a company for this import. The document number comes from that company.",
+                        "Start the import again with a company chosen.",
+                        "vertical_id",
+                        "",
+                    ));
+                }
+            }
             let found = crate::import_filing::assess(
                 pool,
                 scope,
@@ -2847,6 +3029,35 @@ async fn check_lines(
                 &price_text,
             ));
         }
+        let invoice_or_bill = matches!(
+            session.import_type.as_str(),
+            "customer_invoices" | "supplier_bills"
+        );
+        if invoice_or_bill && price_text.trim_start().starts_with('-') {
+            // The draft would refuse it when saved. A negative line is a
+            // credit, which this import does not create.
+            issues.push(err_tuple(
+                "error",
+                "unit_price",
+                "A negative price is not saved by this import. Enter a non-negative amount such as 100.000.",
+                "A refund or credit is entered against the original document.",
+                "unit_price",
+                &price_text,
+            ));
+        }
+        if session.import_type == "customer_invoices" {
+            let unit = import_unit(&text_field(line, "unit"));
+            if sales::clean_unit(&unit).is_err() {
+                issues.push(err_tuple(
+                    "error",
+                    "unit",
+                    &format!("The unit {unit} is not a unit Zoom keeps. The invoice would be refused when saved."),
+                    "Use pcs, box, ltr, kg, g, m, sqm, cbm, hr, day, month, set, ctn, pack, roll, pair, trip, or ton, or leave the unit empty.",
+                    "unit",
+                    &unit,
+                ));
+            }
+        }
         if line
             .get("rounding_difference")
             .and_then(Value::as_str)
@@ -2926,11 +3137,15 @@ async fn check_lines(
                 .await?
                 .map(|(_, rate, _)| rate)
                 .unwrap_or(Decimal::ZERO);
+            // The same discount the draft will carry, so the preview total
+            // is the total that is saved.
+            let discount = Decimal::from_str_exact(text_field(line, "discount").trim())
+                .unwrap_or(Decimal::ZERO);
             if let Ok(priced) = price_line(
                 quantity,
                 Decimal::from_str_exact(&price.canonical).unwrap_or(Decimal::ZERO),
                 "amount",
-                Decimal::ZERO,
+                discount,
                 rate,
             ) {
                 amounts.push(priced);
@@ -2972,17 +3187,24 @@ async fn check_lines(
             let calculated = format_money(totals.total);
             *line_total = Some(calculated.clone());
             let file_total = text_field(fields, "file_total");
-            if session.import_type != "expenses"
-                && !file_total.is_empty()
-                && file_total != calculated
-            {
+            let differs = match (
+                Decimal::from_str_exact(file_total.trim()),
+                Decimal::from_str_exact(&calculated),
+            ) {
+                (Ok(stated), Ok(worked)) => stated != worked,
+                _ => file_total != calculated,
+            };
+            if session.import_type != "expenses" && !file_total.is_empty() && differs {
+                // Zoom prices each line to the fils and has no document
+                // round-off, so any difference is a real one. It blocks the
+                // document instead of riding on a bulk review acceptance.
                 issues.push(err_tuple(
-                    "review",
+                    "error",
                     "total_difference",
                     &format!(
-                        "The file total is {file_total} and the calculated total is {calculated}."
+                        "The file total is {file_total} and Zoom calculates {calculated} from the lines. The {noun} was not saved with a different amount."
                     ),
-                    "The line amounts are kept. The difference was not discarded.",
+                    "Correct the lines (price, quantity, discount, or tax code), or correct the file total on this document if the calculated amount is right.",
                     "file_total",
                     &file_total,
                 ));
@@ -3002,64 +3224,87 @@ async fn check_lines(
         )
         .await?;
     }
-    if !repeat_allowed(document) {
-        if session.import_type == "expenses" {
-            if let Some((kind, id)) =
-                prior_saved_expense(pool, scope.company_id, session.id, document).await?
-            {
-                issues.push(err_tuple(
-                    "review",
-                    "duplicate_expense",
-                    &format!(
-                        "This expense was already saved as {kind} {id}. This row was left out. The other expenses can still be saved."
-                    ),
-                    "Change the invoice, date, category, payee, or amount if this is a different expense, then import this row.",
-                    "file",
-                    "",
-                ));
-            }
-        } else if let Some((kind, id)) =
-            prior_committed_file(pool, scope.company_id, session.id).await?
-        {
+    if session.import_type == "expenses" {
+        // The import identity is checked whatever the row's flags or edits:
+        // "Different expense, import" answers only the approximate check below.
+        let mut conn = pool.acquire().await.map_err(|_| unavailable())?;
+        let prior = prior_saved_expense(&mut conn, scope.company_id, session.id, document).await?;
+        drop(conn);
+        if let Some((kind, id)) = prior {
             issues.push(err_tuple(
-                "error",
-                "duplicate_file",
+                "review",
+                "duplicate_expense",
                 &format!(
-                    "This file was already imported as {kind} {id}. A different file name does not create another record."
+                    "This source row was already imported as {kind} {id}. It is not imported again, even if it is edited. The other expenses can still be saved."
                 ),
-                "Skip it, or open the existing record. Nothing new was saved.",
+                "Open the existing expense to correct it. A separate expense that is not in this file is entered on the Expenses screen.",
                 "file",
                 "",
             ));
+        } else if !repeat_allowed(document) {
+            possible_duplicate_issue(
+                pool,
+                scope.company_id,
+                session.id,
+                fields,
+                line_total.as_deref(),
+                issues,
+                extras,
+            )
+            .await?;
         }
+    } else if !repeat_allowed(document)
+        && let Some((kind, id)) = prior_committed_file(pool, scope.company_id, session.id).await?
+    {
+        issues.push(err_tuple(
+            "error",
+            "duplicate_file",
+            &format!(
+                "This file was already imported as {kind} {id}. A different file name does not create another record."
+            ),
+            "Skip it, or open the existing record. Nothing new was saved.",
+            "file",
+            "",
+        ));
     }
     if session.import_type == "supplier_bills" || session.import_type == "customer_invoices" {
         let number = text_field(fields, "document_key");
         let party = text_field(fields, "party_name");
+        // The saved reference is the original number; it is compared as
+        // written, so leading zeros and letters are kept.
+        let mut numbers = vec![number.clone()];
+        let saved_number = original_number(fields);
+        if !saved_number.is_empty() && saved_number != number {
+            numbers.push(saved_number);
+        }
+        // The party this row will be saved against, by the same rules the
+        // save uses (remembered link, then exact name or alias). The text in
+        // the file is not the identity.
+        let resolved = resolved_party_id(pool, scope.company_id, session, document, fields).await?;
         if !number.is_empty() {
             let matches = if session.import_type == "supplier_bills" {
-                sqlx::query_as::<_, (Uuid, String)>(
-                    "SELECT b.id, o.name
+                sqlx::query_as::<_, (Uuid, Uuid, String)>(
+                    "SELECT b.id, b.organization_id, o.name
                      FROM supplier_bills b
                      JOIN organizations o ON o.id = b.organization_id
                      WHERE b.company_id = $1 AND b.state <> 'cancelled'
-                       AND b.supplier_document_number = $2",
+                       AND b.supplier_document_number = ANY($2::text[])",
                 )
                 .bind(scope.company_id)
-                .bind(&number)
+                .bind(&numbers)
                 .fetch_all(pool)
                 .await
                 .map_err(|_| unavailable())?
             } else {
-                sqlx::query_as::<_, (Uuid, String)>(
-                    "SELECT i.id, o.name
+                sqlx::query_as::<_, (Uuid, Uuid, String)>(
+                    "SELECT i.id, i.organization_id, o.name
                      FROM sales_invoices i
                      JOIN organizations o ON o.id = i.organization_id
                      WHERE i.company_id = $1 AND i.state <> 'cancelled'
-                       AND i.reference = $2",
+                       AND i.reference = ANY($2::text[])",
                 )
                 .bind(scope.company_id)
-                .bind(&number)
+                .bind(&numbers)
                 .fetch_all(pool)
                 .await
                 .map_err(|_| unavailable())?
@@ -3079,8 +3324,12 @@ async fn check_lines(
             } else {
                 "invoice"
             };
-            for (id, name) in matches {
-                if !party.is_empty() && name.eq_ignore_ascii_case(&party) {
+            for (id, organization_id, name) in matches {
+                let same_party = match resolved {
+                    Some(resolved) => resolved == organization_id,
+                    None => !party.is_empty() && name.eq_ignore_ascii_case(&party),
+                };
+                if same_party {
                     let severity = if repeat_allowed(document) {
                         "review"
                     } else {
@@ -3094,7 +3343,7 @@ async fn check_lines(
                         "document_key",
                         &number,
                     ));
-                } else if !name.eq_ignore_ascii_case(&party) {
+                } else {
                     issues.push(err_tuple(
                         "review",
                         shared_code,
@@ -3106,6 +3355,20 @@ async fn check_lines(
                 }
             }
         }
+    }
+    if session.import_type == "customer_invoices"
+        && let Some(payment) = file_payment(fields)
+    {
+        issues.push(err_tuple(
+            "review",
+            "payment_not_recorded",
+            &format!(
+                "The file shows {payment}. This import saves the invoice only, so the invoice stays unpaid in Zoom until the receipt is recorded."
+            ),
+            "Record the receipt from the customer's payment records with its real date and bank or cash account. The file has no payment date, so none was assumed.",
+            "amount_received",
+            &text_field(fields, "amount_received"),
+        ));
     }
     let raw_currency = text_field(fields, "currency");
     if !raw_currency.is_empty()
@@ -3355,6 +3618,10 @@ async fn note_expense_total(
         return Ok(());
     };
     let mut sourced = Vec::new();
+    // What the draft will actually hold for each line, from the line's
+    // quantity, price, discount and tax code, next to what the file printed.
+    let mut saved_total = Some(Decimal::ZERO);
+    let mut changed_lines = Vec::new();
     for line in lines {
         let Some(line) = line.as_object() else {
             continue;
@@ -3375,10 +3642,7 @@ async fn note_expense_total(
                 return Ok(());
             };
             sourced.push((label, amount));
-            continue;
-        }
-        if let Some(printed) = signed_money(&text_field(line, "line_amount")) {
-            sourced.push((label, printed));
+            saved_total = saved_total.map(|sum| sum + amount);
             continue;
         }
         let quantity_text = text_field(line, "quantity");
@@ -3387,38 +3651,84 @@ async fn note_expense_total(
         } else {
             match sales_math::parse_quantity(&quantity_text) {
                 Ok(quantity) => quantity,
-                Err(_) => return Ok(()),
+                Err(_) => {
+                    let Some(printed) = signed_money(&text_field(line, "line_amount")) else {
+                        return Ok(());
+                    };
+                    sourced.push((label, printed));
+                    saved_total = None;
+                    continue;
+                }
             }
         };
-        let Some(price) = signed_money(&text_field(line, "unit_price")) else {
-            return Ok(());
-        };
+        let price = signed_money(&text_field(line, "unit_price"));
         let discount = signed_money(&text_field(line, "discount")).unwrap_or(Decimal::ZERO);
-        let net = quantity * price - discount;
-        if let Some(tax) = signed_money(&text_field(line, "tax_amount")) {
-            sourced.push((label, net + tax));
-            continue;
-        }
         let rate = lookup_tax(pool, company_id, &text_field(line, "tax_code"))
             .await?
             .map(|(_, rate, _)| rate)
             .unwrap_or(Decimal::ZERO);
-        let Ok(priced) = price_line(quantity, price, "amount", discount, rate) else {
+        let saved = price.and_then(|price| {
+            price_line(quantity, price, "amount", discount, rate)
+                .ok()
+                .map(|priced| priced.total)
+        });
+        saved_total = match (saved_total, saved) {
+            (Some(sum), Some(amount)) => Some(sum + amount),
+            _ => None,
+        };
+        let printed = if let Some(printed) = signed_money(&text_field(line, "line_amount")) {
+            printed
+        } else if let (Some(price), Some(tax)) =
+            (price, signed_money(&text_field(line, "tax_amount")))
+        {
+            quantity * price - discount + tax
+        } else if let Some(amount) = saved {
+            amount
+        } else {
             return Ok(());
         };
-        sourced.push((label, priced.total));
+        // Only a line whose file states its own tax is held: then the file
+        // fixes the amount, and a different saved amount is an error, not a
+        // tax code chosen for the import.
+        let states_tax = !text_field(line, "tax_amount").is_empty()
+            || !text_field(line, "tax_percent").is_empty();
+        if let (true, Some(amount)) = (states_tax, saved)
+            && saved_line_differs(printed, amount, quantity, rate)
+        {
+            changed_lines.push(format!(
+                "{label}: the file shows {} and the draft would hold {}",
+                format_money(printed),
+                format_money(amount)
+            ));
+        }
+        sourced.push((label, printed));
     }
     if sourced.is_empty() {
         return Ok(());
     }
+    if !changed_lines.is_empty() {
+        let listed = changed_lines.join("; ");
+        issues.push(err_tuple(
+            "review",
+            "line_price_difference",
+            &format!(
+                "A line's quantity, price, and tax do not give the amount in the file. {listed}. The row was not saved."
+            ),
+            "Correct the quantity, unit price, or tax code on the line so it matches the source document.",
+            "unit_price",
+            &listed,
+        ));
+    }
     let total = sourced
         .iter()
         .fold(Decimal::ZERO, |sum, (_, amount)| sum + *amount);
-    let calculated = format_money(total);
+    // The preview shows the total the draft will be saved with.
+    let calculated = format_money(saved_total.unwrap_or(total));
     *line_total = Some(calculated.clone());
     if header == total {
         return Ok(());
     }
+    let calculated = format_money(total);
     let source = format_money(header);
     let difference = format_money((header - total).abs());
     let names = sourced
@@ -3446,6 +3756,16 @@ async fn note_expense_total(
         "affected_lines": sourced.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
     }));
     Ok(())
+}
+
+/// A three-decimal unit price can be off by half a fil per unit from the
+/// price the source used. More than that, plus one fil for the tax rounding,
+/// is not rounding: the draft would not hold the source amount.
+fn saved_line_differs(printed: Decimal, saved: Decimal, quantity: Decimal, rate: Decimal) -> bool {
+    let half_fil = Decimal::new(5, 4);
+    let allowed =
+        half_fil * quantity.abs() * (Decimal::ONE + rate / Decimal::from(100)) + Decimal::new(1, 3);
+    (printed - saved).abs() > allowed
 }
 
 struct NamedParty {
@@ -3522,6 +3842,169 @@ async fn named_parties(
         }
     }
     Ok(parties)
+}
+
+/// An existing customer can be the payee once it also has the supplier role.
+/// The Contacts rules need the client's owning Zoom CR for any change to a
+/// customer, so a customer without one cannot gain the role here.
+async fn supplier_role_blocked(
+    pool: &PgPool,
+    company_id: Uuid,
+    organization_id: Uuid,
+) -> Result<bool, ImportError> {
+    let row = sqlx::query_as::<_, (bool, bool, bool, bool)>(
+        "SELECT o.is_customer, o.is_supplier, o.owning_registration_id IS NULL,
+                EXISTS (SELECT 1 FROM company_registrations r WHERE r.company_id = o.company_id)
+         FROM organizations o
+         WHERE o.company_id = $1 AND o.id = $2",
+    )
+    .bind(company_id)
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(
+        row.is_some_and(|(customer, supplier, no_owner, registrations)| {
+            customer && !supplier && no_owner && registrations
+        }),
+    )
+}
+
+fn owning_cr_issue(
+    field: &str,
+    name: &str,
+    party: &str,
+    issues: &mut Vec<(String, String, String, String, String, String)>,
+    extras: &mut Vec<Value>,
+) {
+    issues.push(err_tuple(
+        "review",
+        "owning_cr_required",
+        &format!(
+            "{party} is an existing customer with no owning Zoom CR, so the supplier role cannot be added to it. This row was not saved and a second party was not created."
+        ),
+        "Set the owning Zoom CR on this client in Contacts, then preview again.",
+        field,
+        name,
+    ));
+    push_party_extra(
+        extras,
+        "owning_cr_required",
+        field,
+        name,
+        json!([]),
+        false,
+        json!({ "name": party }),
+    );
+}
+
+/// Adds the supplier role to an existing party through the same function as
+/// the Contacts screen, with the party's own owning CR. The customer role,
+/// addresses, credit limit and every other detail stay as they are. It runs in
+/// the expense's transaction: if the expense is not saved, neither is the role.
+async fn ensure_supplier_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
+    scope: &Scope,
+    actor: Uuid,
+    organization_id: Uuid,
+) -> Result<(), ImportError> {
+    // Locked until the expense commits or rolls back.
+    let row = sqlx::query_as::<_, (bool, Option<Uuid>)>(
+        "SELECT is_supplier, owning_registration_id FROM organizations
+         WHERE company_id = $1 AND id = $2
+         FOR UPDATE",
+    )
+    .bind(scope.company_id)
+    .bind(organization_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| unavailable())?;
+    let Some((is_supplier, owning)) = row else {
+        return Err(not_found());
+    };
+    if is_supplier {
+        return Ok(());
+    }
+    if crate::access::scope(pool, actor, scope.company_id, "manage_accounting")
+        .await
+        .is_err()
+    {
+        return Err(ImportError::new(
+            403,
+            "supplier_role",
+            "This payee is a customer. Adding the supplier role needs permission to manage contacts. The row was not saved.",
+        ));
+    }
+    let current = company_setup::organization(pool, scope.company_id, organization_id)
+        .await
+        .map_err(ledger_error)?;
+    let located = [
+        &current.billing.building,
+        &current.billing.street,
+        &current.billing.block,
+        &current.billing.city,
+    ]
+    .iter()
+    .any(|part| !part.trim().is_empty());
+    let billing = located.then(|| AddressDraft {
+        building: current.billing.building.clone(),
+        street: current.billing.street.clone(),
+        block: current.billing.block.clone(),
+        city: current.billing.city.clone(),
+        country: current.billing.country.clone(),
+        postal_code: current.billing.postal_code.clone(),
+    });
+    let input = OrganizationInput {
+        name: &current.name,
+        is_customer: current.is_customer,
+        is_supplier: true,
+        billing_address: &current.billing_address,
+        billing,
+        shipping_same_as_billing: None,
+        shipping: None,
+        tax_identifier: &current.tax_identifier,
+        phone: &current.phone,
+        email: &current.email,
+        website: &current.website,
+        social_media: &current.social_media,
+        credit_limit: None,
+        vertical_id: None,
+        group_context: true,
+        vertical_code: None,
+        idempotency_key: None,
+        duplicate_confirmed: true,
+        owning_registration_id: owning,
+        source_system: "",
+        external_id: "",
+    };
+    match company_setup::update_organization_in(
+        tx,
+        scope.company_id,
+        scope,
+        actor,
+        organization_id,
+        input,
+        current.active,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(company_setup::PartyWriteError::Ledger(error)) => Err(ledger_error(error)),
+        Err(company_setup::PartyWriteError::Blocked(blocked)) => Err(blocked_import(blocked)),
+    }
+}
+
+/// The role a candidate is chosen in. A customer-only match is offered as the
+/// supplier, with its current role kept alongside.
+fn supplier_candidate(party: &NamedParty, adds_supplier_role: bool) -> Value {
+    let mut candidate = candidate_json(party);
+    if adds_supplier_role && let Some(object) = candidate.as_object_mut() {
+        object.insert("current_role".to_owned(), json!(party.role));
+        object.insert("role".to_owned(), json!("supplier"));
+        object.insert("adds_role".to_owned(), json!("supplier"));
+    }
+    candidate
 }
 
 fn candidate_json(party: &NamedParty) -> Value {
@@ -3666,6 +4149,12 @@ async fn review_expense_field(
                     .await
                     .unwrap_or(false);
                 if visible {
+                    if role != "customer"
+                        && supplier_role_blocked(pool, scope.company_id, id).await?
+                    {
+                        owning_cr_issue(field, &name, &name, issues, extras);
+                        return Ok(());
+                    }
                     let source = link
                         .get("source_name")
                         .and_then(Value::as_str)
@@ -3726,6 +4215,12 @@ async fn review_expense_field(
                 .await
                 .unwrap_or(false);
             if visible {
+                if role != "customer"
+                    && supplier_role_blocked(pool, scope.company_id, hit.id).await?
+                {
+                    owning_cr_issue(field, &name, &name, issues, extras);
+                    return Ok(());
+                }
                 if wrap_open {
                     if let Some(object) = extras.last_mut().and_then(Value::as_object_mut) {
                         if object.get("code").and_then(Value::as_str) == Some("wrapped_party") {
@@ -3762,7 +4257,15 @@ async fn review_expense_field(
             return Ok(());
         }
     }
-    let found = named_parties(pool, scope.company_id, &name, role).await?;
+    let mut found = named_parties(pool, scope.company_id, &name, role).await?;
+    // A payee that is already in Contacts as a customer only is the same
+    // party. It is offered as the supplier, keeping its customer role, and a
+    // second party with the same name is not suggested.
+    let mut adds_supplier_role = false;
+    if role == "supplier" && found.is_empty() {
+        found = named_parties(pool, scope.company_id, &name, "customer").await?;
+        adds_supplier_role = !found.is_empty();
+    }
     let mut visible = Vec::new();
     let mut hidden = false;
     for party in found {
@@ -3834,22 +4337,36 @@ async fn review_expense_field(
             "party_ambiguous",
             field,
             &name,
-            Value::Array(visible.iter().map(candidate_json).collect()),
+            Value::Array(
+                visible
+                    .iter()
+                    .map(|party| supplier_candidate(party, adds_supplier_role))
+                    .collect(),
+            ),
             false,
             json!({}),
         );
         return Ok(());
     }
     if let Some(party) = visible.first() {
+        if adds_supplier_role && supplier_role_blocked(pool, scope.company_id, party.id).await? {
+            owning_cr_issue(field, &name, &party.name, issues, extras);
+            return Ok(());
+        }
         let cr = if party.cr.is_empty() {
             "not recorded".to_owned()
         } else {
             party.cr.clone()
         };
+        let role_note = if adds_supplier_role {
+            " Choosing it adds the supplier role and keeps its customer role."
+        } else {
+            ""
+        };
         issues.push(err_tuple(
             "review",
             "party_link",
-            &format!("This {noun} matches {}, role {}, owning CR {cr}, address {}. The name alone is not linked until you choose this party.", party.name, party.role, party.address),
+            &format!("This {noun} matches {}, role {}, owning CR {cr}, address {}. The name alone is not linked until you choose this party.{role_note}", party.name, party.role, party.address),
             "Choose this party for every matching row in this file, or skip the row.",
             field,
             &name,
@@ -3859,7 +4376,7 @@ async fn review_expense_field(
             "party_link",
             field,
             &name,
-            json!([candidate_json(party)]),
+            json!([supplier_candidate(party, adds_supplier_role)]),
             false,
             json!({}),
         );
@@ -4590,6 +5107,51 @@ async fn write_invoice(
     let organization_id =
         resolve_party(pool, scope, actor, session_token, session, document, true).await?;
     let original_number = original_number(&fields);
+    // The duplicate check is repeated here, under a lock on this customer and
+    // original number, so a stale preview, a second session, or two saves at
+    // once cannot create a second draft. A retry of this same row finds its
+    // own invoice through the idempotency key and is not refused.
+    let mut guard = pool.begin().await.map_err(|_| unavailable())?;
+    if document.action != "update"
+        && !original_number.trim().is_empty()
+        && !repeat_allowed(document)
+    {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "import_invoice:{}:{organization_id}:{original_number}",
+                scope.company_id
+            ))
+            .execute(&mut *guard)
+            .await
+            .map_err(|_| unavailable())?;
+        let existing = sqlx::query_scalar::<_, Uuid>(
+            "SELECT i.id FROM sales_invoices i
+             WHERE i.company_id = $1 AND i.organization_id = $2 AND i.reference = $3
+               AND i.state <> 'cancelled'
+               AND NOT EXISTS (
+                 SELECT 1 FROM sales_idempotency_keys k
+                 WHERE k.company_id = $1 AND k.action = 'create_invoice'
+                   AND k.idempotency_key = $4 AND k.document_id = i.id
+               )
+             LIMIT 1",
+        )
+        .bind(scope.company_id)
+        .bind(organization_id)
+        .bind(&original_number)
+        .bind(&document.idempotency_key)
+        .fetch_optional(&mut *guard)
+        .await
+        .map_err(|_| unavailable())?;
+        if let Some(existing) = existing {
+            return Err(ImportError::new(
+                409,
+                "duplicate_invoice",
+                format!(
+                    "This customer already has original invoice {original_number} ({existing}). It was not saved again."
+                ),
+            ));
+        }
+    }
     let input = DocumentInput {
         vertical_id: session.vertical_id,
         group_numbering: session.group_context,
@@ -4629,6 +5191,7 @@ async fn write_invoice(
             .await
             .map_err(ledger_error)?
     };
+    guard.commit().await.map_err(|_| unavailable())?;
     bind_document_identity(
         pool,
         scope.company_id,
@@ -5365,6 +5928,7 @@ async fn write_expense(
     } else {
         None
     };
+    let paid = settlement == "paid";
     let cash = if settlement == "paid" {
         match lookup_account_id(pool, scope.company_id, &text_field(&fields, "cash_account")).await
         {
@@ -5411,7 +5975,30 @@ async fn write_expense(
         }
         Err(error) => return Err(error),
     };
-    let expense = purchases::create_expense(
+    // One transaction holds the identity check, the payee's supplier role, the
+    // draft and the import outcome: a failure anywhere leaves the party with
+    // its original roles and no expense, and a second session saving the same
+    // source row waits here, then finds this one's expense.
+    let mut tx = pool.begin().await.map_err(|_| unavailable())?;
+    lock_expense_identity(&mut tx, scope.company_id, session.id, document).await?;
+    if let Some((kind, id)) =
+        prior_saved_expense(&mut tx, scope.company_id, session.id, document).await?
+    {
+        return Err(ImportError::new(
+            409,
+            "duplicate_expense",
+            format!(
+                "This source row was already imported as {kind} {id}. Nothing was saved again."
+            ),
+        ));
+    }
+    if paid && let Some(id) = organization_id {
+        // The expense screen pays a supplier. A chosen customer gains the
+        // role through the Contacts rules; it keeps its customer role.
+        ensure_supplier_role(&mut tx, pool, scope, actor, id).await?;
+    }
+    let expense = purchases::create_expense_in(
+        &mut tx,
         pool,
         scope.company_id,
         actor,
@@ -5436,8 +6023,8 @@ async fn write_expense(
     )
     .await
     .map_err(ledger_error)?;
-    remember(
-        pool,
+    remember_on(
+        &mut tx,
         session.company_id,
         session,
         document,
@@ -5448,7 +6035,7 @@ async fn write_expense(
     )
     .await?;
     bind_document_identity(
-        pool,
+        &mut *tx,
         scope.company_id,
         session,
         &fields,
@@ -5456,6 +6043,8 @@ async fn write_expense(
         expense.id,
     )
     .await?;
+    tx.commit().await.map_err(|_| unavailable())?;
+    purchases::after_expense_saved(pool, scope.company_id, expense.id).await;
     crate::business_results::apply_import_targets(
         pool,
         scope.company_id,
@@ -6041,6 +6630,72 @@ fn line_text(line: &Map<String, Value>, fields: &Map<String, Value>) -> String {
     "Sale".to_owned()
 }
 
+/// What a sales register says was already paid on this invoice, for the
+/// staff note. None when the file has no payment columns or shows nothing paid.
+fn file_payment(fields: &Map<String, Value>) -> Option<String> {
+    let received = text_field(fields, "amount_received");
+    let status = text_field(fields, "payment_status");
+    let kind = text_field(fields, "payment_type");
+    let amount = signed_money(received.trim());
+    let paid_status = {
+        let key = status.trim().to_ascii_lowercase();
+        key == "paid" || key.starts_with("partial")
+    };
+    if !amount.is_some_and(|value| value > Decimal::ZERO) && !paid_status {
+        return None;
+    }
+    let mut parts = Vec::new();
+    match amount {
+        Some(value) if value > Decimal::ZERO => {
+            parts.push(format!("{} received", format_money(value)))
+        }
+        _ => parts.push("a payment".to_owned()),
+    }
+    if !kind.trim().is_empty() {
+        parts.push(format!("by {}", kind.trim()));
+    }
+    if !status.trim().is_empty() {
+        parts.push(format!("(status {})", status.trim()));
+    }
+    Some(parts.join(" "))
+}
+
+/// The existing party a row resolves to, by the rules `resolve_party` uses
+/// when the draft is saved. None when the row creates a party or does not
+/// resolve to exactly one; that row is blocked by its party issue anyway.
+async fn resolved_party_id(
+    pool: &PgPool,
+    company_id: Uuid,
+    session: &Session,
+    document: &StoredDocument,
+    fields: &Map<String, Value>,
+) -> Result<Option<Uuid>, ImportError> {
+    if document.payload.get("create_party") == Some(&Value::Bool(true)) {
+        return Ok(None);
+    }
+    let external = text_field(fields, "party_external_id");
+    let name = text_field(fields, "party_name");
+    if external.trim().is_empty() && name.trim().is_empty() {
+        return Ok(None);
+    }
+    match find_party_id(pool, company_id, session, &external, &name).await {
+        Ok(id) => Ok(Some(id)),
+        Err(error) if error.status >= 500 => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Registers such as Vyapar print a dash when an item has no unit. A dash
+/// is the empty unit, not a unit name. Every other value is kept as written.
+fn import_unit(value: &str) -> String {
+    let trimmed = value.trim();
+    if matches!(trimmed, "-" | "--" | "–" | "—") {
+        String::new()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn zero_quantity(value: &str) -> bool {
     read_amount(value, '.', ',').ok().is_some_and(|read| {
         Decimal::from_str_exact(&read.canonical)
@@ -6126,7 +6781,7 @@ async fn invoice_lines(
         lines.push(LineInput {
             description: line_text(line, &fields),
             quantity: text_field(line, "quantity"),
-            unit: text_field(line, "unit"),
+            unit: import_unit(&text_field(line, "unit")),
             unit_price: text_field(line, "unit_price"),
             discount_kind: "amount".to_owned(),
             discount_value: {
@@ -6160,11 +6815,27 @@ async fn purchase_lines(
         let Some(line) = line.as_object() else {
             continue;
         };
-        let (tax_id, _, _) = lookup_tax(pool, company_id, &text_field(line, "tax_code"))
+        let (tax_id, rate, treatment) = lookup_tax(pool, company_id, &text_field(line, "tax_code"))
             .await?
             .ok_or_else(|| ImportError::new(422, "tax_code", "Choose an active tax code."))?;
         let account =
             lookup_account_id(pool, company_id, &text_field(line, "account_code")).await?;
+        // "Yes" and "TRUE" from a spreadsheet mean the same as "yes". A blank
+        // column follows a manual expense: standard-rated VAT on a code with an
+        // input VAT account is recoverable. Any other answer keeps it in cost.
+        let recoverable = match text_field(line, "recoverable")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "yes" | "true" => true,
+            "" => {
+                treatment == "standard"
+                    && rate > Decimal::ZERO
+                    && tax_has_input_account(pool, company_id, tax_id).await?
+            }
+            _ => false,
+        };
         let classification = {
             let value = text_field(line, "classification");
             if value.is_empty() {
@@ -6187,13 +6858,29 @@ async fn purchase_lines(
                 }
             },
             tax_code_id: tax_id,
-            account_id: account,
+            account_id: Some(account),
             classification,
-            recoverable: text_field(line, "recoverable") == "yes"
-                || text_field(line, "recoverable") == "true",
+            recoverable,
         });
     }
     Ok(lines)
+}
+
+async fn tax_has_input_account(
+    pool: &PgPool,
+    company_id: Uuid,
+    tax_id: Uuid,
+) -> Result<bool, ImportError> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT input_account_id IS NOT NULL FROM tax_codes
+         WHERE id = $1 AND company_id = $2",
+    )
+    .bind(tax_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map(|found| found.unwrap_or(false))
+    .map_err(|_| unavailable())
 }
 
 async fn listed_accounts(
@@ -6353,15 +7040,42 @@ async fn tax_code_for_percent(
     Ok(crate::import_analyze::choose_tax_code(percent, &codes))
 }
 
+/// Every active tax code with this rate, for staff to choose from when the
+/// rate alone does not decide the treatment.
+async fn tax_codes_for_percent(
+    pool: &PgPool,
+    company_id: Uuid,
+    percent: &str,
+) -> Result<Vec<(String, String, String)>, ImportError> {
+    let wanted = crate::import_analyze::normalize_percent(percent);
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT code, name, treatment, rate::text FROM tax_codes
+         WHERE company_id = $1 AND active ORDER BY code",
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            !wanted.is_empty() && crate::import_analyze::normalize_percent(&row.3) == wanted
+        })
+        .map(|row| (row.0, row.1, row.2))
+        .collect())
+}
+
 async fn default_account_code(
     pool: &PgPool,
     company_id: Uuid,
     import_type_id: &str,
 ) -> Result<Option<String>, ImportError> {
+    // Bills and expenses share one rule: a blank account is the company's only
+    // running-cost account, as on the purchase screens. A bill is not a direct
+    // cost just because it arrived in a bill file.
     let category = match import_type_id {
         "customer_invoices" => "revenue",
-        "supplier_bills" => "cost_of_sales",
-        "expenses" => "operating_expense",
+        "supplier_bills" | "expenses" => "operating_expense",
         _ => return Ok(None),
     };
     let codes = sqlx::query_scalar::<_, String>(
@@ -6516,8 +7230,8 @@ fn recover_removed(session: &Session) -> bool {
         .unwrap_or(false)
 }
 
-async fn bind_external(
-    pool: &PgPool,
+async fn bind_external<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     company_id: Uuid,
     session: &Session,
     record_type: &str,
@@ -6549,8 +7263,8 @@ async fn bind_external(
     Ok(())
 }
 
-async fn bind_document_identity(
-    pool: &PgPool,
+async fn bind_document_identity<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     company_id: Uuid,
     session: &Session,
     fields: &Map<String, Value>,
@@ -6621,6 +7335,33 @@ async fn remember(
     version: Option<i64>,
     action: &str,
 ) -> Result<(), ImportError> {
+    let mut conn = pool.acquire().await.map_err(|_| unavailable())?;
+    remember_on(
+        &mut conn,
+        company_id,
+        session,
+        document,
+        record_kind,
+        record_id,
+        version,
+        action,
+    )
+    .await
+}
+
+/// The outcome and the document's committed status, on the caller's
+/// connection or transaction.
+#[allow(clippy::too_many_arguments)]
+async fn remember_on(
+    conn: &mut sqlx::PgConnection,
+    company_id: Uuid,
+    session: &Session,
+    document: &StoredDocument,
+    record_kind: &str,
+    record_id: Uuid,
+    version: Option<i64>,
+    action: &str,
+) -> Result<(), ImportError> {
     sqlx::query(
         "INSERT INTO import_outcomes (company_id, session_id, document_id, action, record_kind, record_id, record_version)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -6633,14 +7374,14 @@ async fn remember(
     .bind(record_kind)
     .bind(record_id)
     .bind(version)
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     .map_err(|_| unavailable())?;
     sqlx::query("UPDATE import_documents SET status = 'committed', committed_kind = $2, committed_id = $3 WHERE id = $1")
         .bind(document.id)
         .bind(record_kind)
         .bind(record_id)
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|_| unavailable())?;
     Ok(())
@@ -6966,6 +7707,7 @@ async fn load_issues(
                     if let Some(object) = issue.as_object_mut() {
                         for key in [
                             "candidates",
+                            "duplicates",
                             "fragment",
                             "detail",
                             "source_total",
@@ -7119,22 +7861,33 @@ async fn record_issue(
     pool: &PgPool,
     company_id: Uuid,
     session_id: Uuid,
-    document_id: Uuid,
+    document: &StoredDocument,
     message: &str,
 ) -> Result<(), ImportError> {
+    // The failure is filed against the document's first source row, so staff
+    // see which row of the file was not saved.
+    let row = document
+        .payload
+        .get("source_rows")
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first())
+        .and_then(Value::as_i64)
+        .map(|row| row as i32);
     sqlx::query(
-        "INSERT INTO import_issues (company_id, session_id, document_id, severity, code, message)
-         VALUES ($1, $2, $3, 'error', 'save_failed', $4)",
+        "INSERT INTO import_issues (company_id, session_id, document_id, sheet_name, source_row, severity, code, message)
+         VALUES ($1, $2, $3, $4, $5, 'error', 'save_failed', $6)",
     )
     .bind(company_id)
     .bind(session_id)
-    .bind(document_id)
+    .bind(document.id)
+    .bind(truncate(document.payload.get("sheet_name").and_then(Value::as_str).unwrap_or(""), 120))
+    .bind(row)
     .bind(truncate(message, 500))
     .execute(pool)
     .await
     .map_err(|_| unavailable())?;
     sqlx::query("UPDATE import_documents SET status = 'conflict' WHERE id = $1")
-        .bind(document_id)
+        .bind(document.id)
         .execute(pool)
         .await
         .map_err(|_| unavailable())?;
@@ -7272,8 +8025,12 @@ fn expense_duplicate_decision(
     }
 }
 
+/// The import identity of an expense row: this source key in a file with the
+/// same checksum, or the supplier invoice number. A match means the row is
+/// already in the books. Unlike the approximate date-and-amount check, no flag
+/// or edit lets the row be saved again.
 async fn prior_saved_expense(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     company_id: Uuid,
     session_id: Uuid,
     document: &StoredDocument,
@@ -7281,13 +8038,13 @@ async fn prior_saved_expense(
     let fields = object(&document.payload, "fields");
     let number = original_number(&fields);
     let same_file =
-        saved_from_same_file(pool, company_id, session_id, &document.source_key).await?;
+        saved_from_same_file(conn, company_id, session_id, &document.source_key).await?;
     let invoice = if same_file.is_none()
         && !expense_identity_is_row_number(&document.source_key)
         && !number.trim().is_empty()
         && !expense_identity_is_row_number(number.trim())
     {
-        saved_expense_number(pool, company_id, number.trim()).await?
+        saved_expense_number(conn, company_id, number.trim()).await?
     } else {
         None
     };
@@ -7304,8 +8061,241 @@ async fn prior_saved_expense(
     }
 }
 
-async fn saved_from_same_file(
+/// Serialises saves of one import identity (this file's source key, and the
+/// supplier invoice number) until the transaction ends. A second session
+/// saving the same row waits, then sees the first one's expense and outcome.
+async fn lock_expense_identity(
+    conn: &mut sqlx::PgConnection,
+    company_id: Uuid,
+    session_id: Uuid,
+    document: &StoredDocument,
+) -> Result<(), ImportError> {
+    let checksum = sqlx::query_scalar::<_, String>(
+        "SELECT sha256 FROM import_files WHERE company_id = $1 AND session_id = $2",
+    )
+    .bind(company_id)
+    .bind(session_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|_| unavailable())?;
+    let number = original_number(&object(&document.payload, "fields"))
+        .trim()
+        .to_owned();
+    let mut keys = Vec::new();
+    if let Some(checksum) = checksum
+        && !document.source_key.is_empty()
+    {
+        keys.push(format!(
+            "import-expense-row:{company_id}:{checksum}:{}",
+            document.source_key
+        ));
+    }
+    if !number.is_empty() && !expense_identity_is_row_number(&number) {
+        keys.push(format!("import-expense-number:{company_id}:{number}"));
+    }
+    // Always the same order, so two sessions cannot wait on each other.
+    keys.sort();
+    for key in keys {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(key)
+            .execute(&mut *conn)
+            .await
+            .map_err(|_| unavailable())?;
+    }
+    Ok(())
+}
+
+/// An invoice number reduced to its letters and digits, for comparing a
+/// spreadsheet number with one an earlier import stored. A spreadsheet row
+/// number is not an invoice number.
+fn comparable_invoice_number(number: &str) -> String {
+    if expense_identity_is_row_number(number.trim()) {
+        return String::new();
+    }
+    number
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+/// Vyapar rounds a report total by up to half a dinar, so the same expense can
+/// be up to 0.500 apart between two exports.
+const POSSIBLE_DUPLICATE_GAP: &str = "0.500";
+
+/// A row with no shared identity (no invoice number, no saved key from this
+/// file) is compared with expenses already in the books that came from
+/// somewhere else, such as an earlier PDF import. The same date and an amount
+/// within 0.500 do not prove it is the same expense, so the row is neither
+/// skipped nor merged: it waits for a person to decide.
+async fn possible_duplicate_issue(
     pool: &PgPool,
+    company_id: Uuid,
+    session_id: Uuid,
+    fields: &Map<String, Value>,
+    calculated: Option<&str>,
+    issues: &mut Vec<(String, String, String, String, String, String)>,
+    extras: &mut Vec<Value>,
+) -> Result<(), ImportError> {
+    let date = text_field(fields, "document_date");
+    let amount = signed_money(&text_field(fields, "file_total"))
+        .or_else(|| calculated.and_then(signed_money));
+    let Some(amount) = amount else {
+        return Ok(());
+    };
+    if date.is_empty() {
+        return Ok(());
+    }
+    // Two clearly different supplier invoice numbers are two documents; see
+    // `invoice_numbers_may_match` for the rule.
+    let number = original_number(fields);
+    let candidates = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ),
+    >(
+        "SELECT e.id, COALESCE(e.document_number, ''), e.total::text, e.state,
+                COALESCE(o.name, e.payee_name, ''), COALESCE(c.name, ''),
+                e.expense_date::text, e.supplier_document_number, e.reference
+         FROM direct_expenses e
+         LEFT JOIN organizations o ON o.id = e.organization_id AND o.company_id = e.company_id
+         LEFT JOIN expense_categories c ON c.id = e.category_id
+         WHERE e.company_id = $1
+           AND e.state <> 'cancelled'
+           AND e.expense_date::text = $2
+           AND abs(e.total - $3::numeric) <= $5::numeric
+           AND NOT EXISTS (
+             SELECT 1
+             FROM import_outcomes outcome
+             JOIN import_files earlier
+               ON earlier.company_id = outcome.company_id AND earlier.session_id = outcome.session_id
+             JOIN import_files current
+               ON current.company_id = $1 AND current.session_id = $4 AND current.sha256 = earlier.sha256
+             WHERE outcome.company_id = $1 AND outcome.record_id = e.id AND outcome.undone_at IS NULL
+           )
+         ORDER BY abs(e.total - $3::numeric), e.created_at, e.id",
+    )
+    .bind(company_id)
+    .bind(&date)
+    .bind(amount.to_string())
+    .bind(session_id)
+    .bind(POSSIBLE_DUPLICATE_GAP)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| unavailable())?;
+    let rows = candidates
+        .into_iter()
+        .filter(|candidate| {
+            invoice_numbers_may_match(&number, &[candidate.7.as_str(), candidate.8.as_str()])
+        })
+        .take(5)
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // The supplier's reference as the earlier import kept it; a spreadsheet
+    // row number is not one.
+    let reference = |supplier: &str, reference: &str| {
+        [supplier, reference]
+            .into_iter()
+            .map(str::trim)
+            .find(|value| !value.is_empty() && !expense_identity_is_row_number(value))
+            .unwrap_or("")
+            .to_owned()
+    };
+    let listed = rows
+        .iter()
+        .map(
+            |(id, number, total, state, party, category, _, supplier, kept)| {
+                let label = if number.is_empty() {
+                    format!("{state} expense {id}")
+                } else {
+                    format!("{state} expense {number}")
+                };
+                let kept = reference(supplier, kept);
+                let who = [party.as_str(), category.as_str(), kept.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if who.is_empty() {
+                    format!("{label} for {total}")
+                } else {
+                    format!("{label} for {total} ({who})")
+                }
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("; ");
+    issues.push(err_tuple(
+        "review",
+        "possible_duplicate_expense",
+        &format!(
+            "This row may already be in the books: {listed}. The date and amount do not prove it is the same expense, so this row was held. Nothing was skipped or merged."
+        ),
+        "Leave it out if it is the same expense. Import it only if it is a different expense.",
+        "document_date",
+        &date,
+    ));
+    extras.push(json!({
+        "code": "possible_duplicate_expense",
+        "field": "document_date",
+        "original": date,
+        "duplicates": rows.iter().map(|(id, number, total, state, party, category, day, supplier, kept)| json!({
+            "id": id,
+            "number": number,
+            "total": total,
+            "state": state,
+            "party": party,
+            "category": category,
+            "date": day,
+            "reference": reference(supplier, kept),
+        })).collect::<Vec<_>>(),
+    }));
+    Ok(())
+}
+
+/// Whether a row's supplier invoice number can be the same document as an
+/// expense already in the books, for the approximate check only. Numbers are
+/// compared by their letters and digits, ignoring case, spaces and
+/// punctuation. They may match when they are equal, or when one ends with the
+/// other and the extra leading part has no digit: an earlier import kept
+/// "8356" for "INV 8356", or "HCAFMP7P-0010" for "INV NO=HCAFMP7P-0010".
+/// "INV 8356" and "PO 8356", or "8356" and "18356", are different documents.
+/// A row or an expense without a number (a spreadsheet row number is not one)
+/// may match anything.
+fn invoice_numbers_may_match(row: &str, kept: &[&str]) -> bool {
+    let row = comparable_invoice_number(row);
+    let kept = kept
+        .iter()
+        .map(|value| comparable_invoice_number(value))
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if row.is_empty() || kept.is_empty() {
+        return true;
+    }
+    kept.iter().any(|kept| {
+        let (long, short) = if kept.len() >= row.len() {
+            (kept.as_str(), row.as_str())
+        } else {
+            (row.as_str(), kept.as_str())
+        };
+        long.strip_suffix(short)
+            .is_some_and(|prefix| !prefix.chars().any(|character| character.is_ascii_digit()))
+    })
+}
+
+async fn saved_from_same_file(
+    conn: &mut sqlx::PgConnection,
     company_id: Uuid,
     session_id: Uuid,
     source_key: &str,
@@ -7340,13 +8330,13 @@ async fn saved_from_same_file(
     .bind(company_id)
     .bind(session_id)
     .bind(source_key)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|_| unavailable())
 }
 
 async fn saved_expense_number(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     company_id: Uuid,
     number: &str,
 ) -> Result<Option<(String, Uuid)>, ImportError> {
@@ -7363,7 +8353,7 @@ async fn saved_expense_number(
     )
     .bind(company_id)
     .bind(number)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|_| unavailable())
 }
@@ -7609,6 +8599,145 @@ mod party_name_tests {
                 "BRAIN O BRAIN W.L.L".to_owned(),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod expense_line_tests {
+    use super::{
+        comparable_invoice_number, follow_corrected_total, invoice_numbers_may_match,
+        saved_line_differs,
+    };
+    use rust_decimal::Decimal;
+    use serde_json::{Value, json};
+
+    fn palace_line() -> Value {
+        json!({
+            "line_description": "PALACE",
+            "quantity": "3.000",
+            "unit_price": "17.000",
+            "tax_code": "VAT10",
+            "tax_amount": "5.1",
+            "line_amount": "56.1",
+            "discount": "0.000"
+        })
+    }
+
+    /// The reported defect: choosing the supplier on PALACE 21632 turned
+    /// 3 x 17.000 into 3 x 56.100 = 185.130.
+    #[test]
+    fn choosing_a_party_leaves_the_source_line_alone() {
+        let mut lines = vec![palace_line()];
+        follow_corrected_total(&mut lines, Some("56.100"), Some("56.100"));
+        assert_eq!(lines, vec![palace_line()]);
+        follow_corrected_total(&mut lines, Some("56.100"), None);
+        assert_eq!(lines, vec![palace_line()]);
+    }
+
+    #[test]
+    fn a_corrected_total_does_not_rewrite_a_priced_line() {
+        let mut lines = vec![palace_line()];
+        follow_corrected_total(&mut lines, Some("56.100"), Some("60.000"));
+        assert_eq!(lines, vec![palace_line()]);
+        let mut two = vec![
+            json!({"quantity": "1", "unit_price": "2.000"}),
+            json!({"quantity": "1", "unit_price": "3.000"}),
+        ];
+        let before = two.clone();
+        follow_corrected_total(&mut two, Some("5.000"), Some("6.000"));
+        assert_eq!(two, before);
+    }
+
+    #[test]
+    fn a_line_made_from_the_total_follows_a_corrected_total() {
+        let mut lines = vec![json!({
+            "line_description": "Expense",
+            "quantity": "1",
+            "unit_price": "660.000",
+            "tax_code": "NOTAX"
+        })];
+        follow_corrected_total(&mut lines, Some("660"), Some("650.000"));
+        assert_eq!(lines[0]["unit_price"], "650.000");
+        assert_eq!(lines[0]["quantity"], "1");
+        let mut blank = vec![json!({"unit_price": "4.000"})];
+        follow_corrected_total(&mut blank, Some("4.000"), Some("5.000"));
+        assert_eq!(blank[0]["unit_price"], "5.000");
+        assert_eq!(blank[0]["quantity"], "1");
+    }
+
+    #[test]
+    fn invoice_numbers_compare_by_letters_and_digits_only() {
+        assert_eq!(comparable_invoice_number("INV 8356"), "inv8356");
+        assert_eq!(
+            comparable_invoice_number("INV NO=HCAFMP7P-0010"),
+            "invnohcafmp7p0010"
+        );
+        assert_eq!(comparable_invoice_number("NO=HCAFMP7P-"), "nohcafmp7p");
+        assert_eq!(comparable_invoice_number("row-22"), "");
+        assert_eq!(comparable_invoice_number("  "), "");
+    }
+
+    /// The possible-duplicate hold compares supplier references this way.
+    #[test]
+    fn a_reshaped_reference_may_match_and_the_same_digits_alone_do_not() {
+        // The same document kept in another shape: held for review.
+        assert!(invoice_numbers_may_match("INV 8356", &["8356", "8356"]));
+        assert!(invoice_numbers_may_match("8356", &["INV 8356", ""]));
+        assert!(invoice_numbers_may_match("INV-8356", &["inv 8356", ""]));
+        assert!(invoice_numbers_may_match(
+            "INV NO=HCAFMP7P-0010",
+            &["HCAFMP7P-0010", ""]
+        ));
+        // The same digits in two different references: not held.
+        assert!(!invoice_numbers_may_match(
+            "INV 8356",
+            &["PO 8356", "PO 8356"]
+        ));
+        assert!(!invoice_numbers_may_match("8356", &["18356", ""]));
+        assert!(!invoice_numbers_may_match("8356", &["83561", ""]));
+        assert!(!invoice_numbers_may_match("INV 8356", &["INV 9999", ""]));
+        // No number on either side: only the date and amount are left.
+        assert!(invoice_numbers_may_match("", &["INV 8356", ""]));
+        assert!(invoice_numbers_may_match("row-12", &["INV 8356", ""]));
+        assert!(invoice_numbers_may_match("INV 8356", &["row-7", "row-7"]));
+        assert!(invoice_numbers_may_match("INV 8356", &["", ""]));
+    }
+
+    #[test]
+    fn a_saved_line_that_is_not_the_source_amount_is_caught() {
+        let ten = Decimal::from(10);
+        let money = |text: &str| Decimal::from_str_exact(text).unwrap();
+        assert!(saved_line_differs(
+            money("56.1"),
+            money("185.130"),
+            money("3"),
+            ten
+        ));
+        assert!(saved_line_differs(
+            money("18.04"),
+            money("813.604"),
+            money("41"),
+            ten
+        ));
+        assert!(!saved_line_differs(
+            money("56.1"),
+            money("56.100"),
+            money("3"),
+            ten
+        ));
+        // Vyapar printed 3.690 for 3.355 + 10% VAT; the books round to 3.691.
+        assert!(!saved_line_differs(
+            money("3.690"),
+            money("3.691"),
+            Decimal::ONE,
+            ten
+        ));
+        assert!(!saved_line_differs(
+            money("17.6"),
+            money("17.600"),
+            money("320"),
+            ten
+        ));
     }
 }
 

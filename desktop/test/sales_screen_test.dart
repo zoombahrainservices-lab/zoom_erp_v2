@@ -226,7 +226,7 @@ void main() {
     expect(vat, findsOneWidget);
     await tester.tap(vat);
     await tester.pumpAndSettle();
-    expect(find.text('VAT 5%'), findsOneWidget);
+    expect(find.text('VAT 5%'), findsNothing);
     expect(find.text('VAT 10%'), findsOneWidget);
     expect(find.text('Unit'), findsWidgets);
     expect(find.text('Zero-rated'), findsOneWidget);
@@ -633,6 +633,8 @@ void main() {
       expect(find.byKey(const Key('tab-Journal items')), findsOneWidget);
       expect(find.byKey(const Key('tab-Other info')), findsOneWidget);
       expect(find.byKey(const Key('sales-register-payment')), findsOneWidget);
+      expect(find.byKey(const Key('sales-receipt-download')), findsNothing);
+      expect(find.byKey(const Key('sales-receipt-share')), findsNothing);
       expect(find.text('Reset to draft'), findsNothing);
 
       await tester.tap(find.byKey(const Key('tab-Other info')));
@@ -641,6 +643,136 @@ void main() {
       expect(find.text('Payment reference'), findsOneWidget);
     },
   );
+
+  testWidgets('a paid invoice offers its payment receipt', (tester) async {
+    Future<void> open(List<Map<String, Object?>> receipts) async {
+      final invoice = {
+        'id': 'inv-9',
+        'invoice_date': '2025-12-01',
+        'due_date': '2025-12-01',
+        'document_number': 'INV-9',
+        'state': 'issued',
+        'settlement': 'paid',
+        'overdue': false,
+        'customer_name': 'Random Solutions WLL',
+        'organization_id': 'org-1',
+        'total': '300.000',
+        'outstanding': '0.000',
+        'allocated_receipts': '300.000',
+        'applied_credits': '0.000',
+        'operation_reference': '',
+      };
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/invoices')) {
+          return http.Response(
+            jsonEncode({
+              'invoices': [invoice],
+              'total_count': 1,
+              'total_amount': '300.000',
+              'total_outstanding': '0.000',
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/invoices/inv-9')) {
+          return http.Response(
+            jsonEncode({
+              ...invoice,
+              'version': 2,
+              'reference': '',
+              'description': 'Rent',
+              'subtotal': '300.000',
+              'discount_total': '0.000',
+              'tax_total': '0.000',
+              'company_legal_name': 'Test Company A',
+              'lines': const [],
+              'linked_receipts': receipts,
+              'linked_corrections': const [],
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/receipts')) {
+          return http.Response(
+            jsonEncode({
+              'receipts': [],
+              'total_count': 0,
+              'total_amount': '0.000',
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/organizations')) {
+          return http.Response(jsonEncode({'organizations': []}), 200);
+        }
+        if (path.endsWith('/accounts')) {
+          return http.Response(jsonEncode({'accounts': []}), 200);
+        }
+        if (path.endsWith('/tax-codes')) {
+          return http.Response(jsonEncode({'tax_codes': []}), 200);
+        }
+        return http.Response('{}', 404);
+      });
+      final api = LedgerApi(
+        client: client,
+        baseUri: Uri.parse('http://127.0.0.1:8080'),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          key: UniqueKey(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SalesScreen(
+                ledger: api,
+                sales: SalesApi(client: client, baseUri: api.baseUri),
+                token: 'memory-token',
+                companyId: 'company-a',
+                companyName: 'Test Company A',
+                role: 'accountant',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('INV-9'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('record-form')), findsOneWidget);
+    }
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await open([
+      {
+        'id': 'receipt-9',
+        'document_type': 'receipt',
+        'document_number': 'RCP-9',
+        'document_date': '2026-12-07',
+        'amount': '300.000',
+        'state': 'posted',
+      },
+    ]);
+    expect(find.byKey(const Key('sales-receipt-download')), findsOneWidget);
+    expect(find.byKey(const Key('sales-receipt-share')), findsOneWidget);
+    expect(find.text('WhatsApp / Share receipt'), findsOneWidget);
+
+    // A reversed receipt no longer pays the invoice, so it is not offered.
+    await open([
+      {
+        'id': 'receipt-8',
+        'document_type': 'receipt',
+        'document_number': 'RCP-8',
+        'document_date': '2026-12-01',
+        'amount': '300.000',
+        'state': 'reversed',
+      },
+    ]);
+    expect(find.byKey(const Key('sales-receipt-download')), findsNothing);
+    expect(find.byKey(const Key('sales-receipt-share')), findsNothing);
+  });
 
   testWidgets('invoice row menu follows the clicked invoice', (tester) async {
     final fetched = <String>[];

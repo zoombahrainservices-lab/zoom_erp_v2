@@ -19,7 +19,7 @@ $protected = @(
     'template0',
     'template1'
 )
-$droppable = @('zoom_restore_drill', 'zoom_accounting_restore_verify')
+$droppable = @('zoom_restore_drill', 'zoom_accounting_restore_verify', 'zoom_recon_20261206', 'zoom_recon_20261206_imp', 'zoom_recon_20261206_fix', 'zoom_post_20261206', 'zoom_vatfix_20261207', 'zoom_qafix_20261207')
 if ($TargetDatabase -notmatch '^[a-z_][a-z0-9_]*$') {
     throw 'The restore database name is not valid.'
 }

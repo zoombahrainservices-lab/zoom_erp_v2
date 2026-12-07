@@ -647,10 +647,7 @@ class _AttachmentsPanelState extends State<AttachmentsPanel> {
       items: [
         const DropdownMenuItem(value: null, child: Text('Choose an account')),
         for (final account in accounts)
-          DropdownMenuItem(
-            value: account.id,
-            child: Text('${account.code} ${account.name}'),
-          ),
+          DropdownMenuItem(value: account.id, child: Text(account.name)),
       ],
       onChanged: (value) => setState(() => _cashAccountId = value),
     );

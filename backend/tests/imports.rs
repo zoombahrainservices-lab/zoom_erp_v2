@@ -1928,6 +1928,698 @@ async fn a_one_fil_review_stays_pending_while_another_expense_imports() {
     fixture.close().await;
 }
 
+/// PALACE 21632: choosing the supplier turned 3 x 17.000 + VAT (56.100) into
+/// 3 x 56.100 + VAT (185.130). The saved draft must keep every source line.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn choosing_the_supplier_keeps_each_source_line() {
+    let fixture = PartyImport::open("Test Expense Keep Lines", "expense.keep.lines").await;
+    let palace = fixture.supplier("Palace Enterprises").await;
+    let body = fixture
+        .preview(&[
+            expense_line(
+                "FIL-PALACE",
+                "Palace Enterprises",
+                "Tissue",
+                "3",
+                "17.000",
+                "0.000",
+                "5.100",
+                "56.100",
+                "56.100",
+                "",
+            ),
+            expense_line(
+                "FIL-TWO",
+                "Palace Enterprises",
+                "Cups",
+                "1",
+                "2.000",
+                "0.000",
+                "0.200",
+                "2.200",
+                "2.860",
+                "",
+            ),
+            expense_line(
+                "FIL-TWO",
+                "Palace Enterprises",
+                "Plates",
+                "1",
+                "0.600",
+                "0.000",
+                "0.060",
+                "0.660",
+                "2.860",
+                "",
+            ),
+        ])
+        .await;
+    fixture
+        .confirm_party(&body, "party_name", "Palace Enterprises", &palace, true)
+        .await;
+    let session = fixture.take_session();
+    let shown = ok(
+        &fixture.app,
+        "GET",
+        &format!("/companies/{}/imports/{session}", fixture.company),
+        &fixture.admin,
+        None,
+    )
+    .await;
+    fixture.store_session(session);
+    let palace_row = document_by_key(&shown, "FIL-PALACE");
+    assert_eq!(
+        palace_row["payload"]["lines"][0]["unit_price"], "17.000",
+        "{palace_row}"
+    );
+    assert_eq!(palace_row["calculated"]["total"], "56.100", "{palace_row}");
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    assert_eq!(
+        expense_lines(&fixture.pool, fixture.company, "FIL-PALACE").await,
+        vec![(
+            "3.000".to_owned(),
+            "17.000".to_owned(),
+            "5.100".to_owned(),
+            "56.100".to_owned()
+        )]
+    );
+    assert_eq!(
+        expense_lines(&fixture.pool, fixture.company, "FIL-TWO").await,
+        vec![
+            (
+                "1.000".to_owned(),
+                "2.000".to_owned(),
+                "0.200".to_owned(),
+                "2.200".to_owned()
+            ),
+            (
+                "1.000".to_owned(),
+                "0.600".to_owned(),
+                "0.060".to_owned(),
+                "0.660".to_owned()
+            ),
+        ]
+    );
+    let (party, _, payee) = expense_party(&fixture.pool, fixture.company, "FIL-PALACE").await;
+    assert_eq!(party, Some(Uuid::parse_str(&palace).unwrap()));
+    assert_eq!(payee, "Palace Enterprises");
+    fixture.close().await;
+}
+
+/// A row with no shared identity is held when an expense from another source
+/// has the same date and an amount within 0.500. It is not skipped or merged.
+/// Retrying the same file creates nothing new.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn a_possible_duplicate_is_held_and_a_retry_creates_nothing() {
+    let fixture = PartyImport::open("Test Expense Possible Duplicate", "expense.maybe.twice").await;
+    let batelco = fixture.supplier("Batelco").await;
+    let first = fixture
+        .preview(&[expense_line(
+            "FIL-PDF", "Batelco", "Line", "1", "4.000", "0.000", "", "4.000", "4.000", "",
+        )])
+        .await;
+    fixture
+        .confirm_party(&first, "party_name", "Batelco", &batelco, true)
+        .await;
+    assert_eq!(fixture.commit(false, false).await.0, StatusCode::OK);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 1);
+    // An older PDF import kept only its row number, not a supplier invoice
+    // number, so nothing but the date and amount ties it to the row below.
+    sqlx::query(
+        "UPDATE direct_expenses SET supplier_document_number = 'row-7', reference = 'row-7'
+         WHERE company_id = $1 AND supplier_document_number = 'FIL-PDF'",
+    )
+    .bind(fixture.company)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let rows = [
+        expense_line(
+            "FIL-EXCEL",
+            "Batelco",
+            "Line",
+            "1",
+            "4.300",
+            "0.000",
+            "",
+            "4.300",
+            "4.300",
+            "",
+        ),
+        expense_line(
+            "FIL-NEW", "Batelco", "Other", "1", "9.000", "0.000", "", "9.000", "9.000", "",
+        ),
+    ];
+    let second = fixture.preview(&rows).await;
+    let held = issue_named(&second, "possible_duplicate_expense");
+    assert_eq!(held["severity"], "review", "{held}");
+    let duplicates = held["duplicates"].as_array().unwrap();
+    assert_eq!(duplicates.len(), 1, "{held}");
+    assert_eq!(duplicates[0]["party"], "Batelco", "{held}");
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 2);
+    assert!(
+        expense_state(&fixture.pool, fixture.company, "FIL-EXCEL")
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        expense_state(&fixture.pool, fixture.company, "FIL-NEW").await,
+        Some("draft".to_owned())
+    );
+
+    // The same file again: the saved row is recognised, the held row stays held.
+    let retry = fixture.preview(&rows).await;
+    let _ = issue_named(&retry, "possible_duplicate_expense");
+    let again = fixture.commit(false, false).await;
+    assert_eq!(again.0, StatusCode::OK, "{}", again.1);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 2);
+
+    // A person decides it is a different expense: only then is it imported.
+    let session = fixture.take_session();
+    let document = document_by_key(&again.1, "FIL-EXCEL");
+    ok(
+        &fixture.app,
+        "POST",
+        &format!(
+            "/companies/{}/imports/{session}/documents/{}",
+            fixture.company,
+            document["id"].as_str().unwrap()
+        ),
+        &fixture.admin,
+        Some(&json!({"action": "create", "flags": {"create_despite_match": true}}).to_string()),
+    )
+    .await;
+    ok(
+        &fixture.app,
+        "POST",
+        &format!("/companies/{}/imports/{session}/validate", fixture.company),
+        &fixture.admin,
+        Some("{}"),
+    )
+    .await;
+    fixture.store_session(session);
+    assert_eq!(fixture.commit(false, false).await.0, StatusCode::OK);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 3);
+    assert_eq!(count(&fixture.pool, fixture.company, "journals").await, 0);
+    fixture.close().await;
+}
+
+/// An earlier import may keep an invoice number in another shape ("8356"
+/// for "INV 8356"): that row is still held. A clearly different invoice
+/// number on the same date and amount is another document and is imported.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn a_reshaped_invoice_number_is_held_and_a_different_one_is_not() {
+    let fixture =
+        PartyImport::open("Test Expense Reshaped Number", "expense.reshaped.number").await;
+    let batelco = fixture.supplier("Batelco").await;
+    let first = fixture
+        .preview(&[expense_line(
+            // Saved with the fixture's 10% VAT: 6.160.
+            "FIL-NUM", "Batelco", "Line", "1", "5.600", "0.000", "", "5.600", "5.600", "",
+        )])
+        .await;
+    fixture
+        .confirm_party(&first, "party_name", "Batelco", &batelco, true)
+        .await;
+    assert_eq!(fixture.commit(false, false).await.0, StatusCode::OK);
+    sqlx::query(
+        "UPDATE direct_expenses SET supplier_document_number = '8356', reference = '8356'
+         WHERE company_id = $1 AND supplier_document_number = 'FIL-NUM'",
+    )
+    .bind(fixture.company)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let rows = [
+        expense_line(
+            "INV 8356", "Batelco", "Line", "1", "6.000", "0.000", "", "6.000", "6.000", "",
+        ),
+        expense_line(
+            "INV 9999", "Batelco", "Line", "1", "6.200", "0.000", "", "6.200", "6.200", "",
+        ),
+        // The same digits with another digit in front: a different reference.
+        expense_line(
+            "18356", "Batelco", "Line", "1", "6.100", "0.000", "", "6.100", "6.100", "",
+        ),
+    ];
+    let second = fixture.preview(&rows).await;
+    let held = issue_named(&second, "possible_duplicate_expense");
+    assert_eq!(
+        held["document_id"],
+        document_by_key(&second, "INV 8356")["id"],
+        "{held}"
+    );
+    assert_eq!(
+        second["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["code"] == "possible_duplicate_expense")
+            .count(),
+        1,
+        "{}",
+        second["issues"]
+    );
+    let shown = &held["duplicates"][0];
+    assert_eq!(shown["reference"], "8356", "{held}");
+    assert_eq!(shown["party"], "Batelco", "{held}");
+    assert_eq!(shown["total"], "6.160", "{held}");
+    assert!(
+        shown["date"].as_str().is_some_and(|date| !date.is_empty()),
+        "{held}"
+    );
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 3);
+    assert!(
+        expense_state(&fixture.pool, fixture.company, "INV 8356")
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        expense_state(&fixture.pool, fixture.company, "INV 9999").await,
+        Some("draft".to_owned())
+    );
+    assert_eq!(
+        expense_state(&fixture.pool, fixture.company, "18356").await,
+        Some("draft".to_owned())
+    );
+
+    // "PO 9999" next to the saved "INV 9999", same date, same amount: two
+    // documents with the same digits. It is not held.
+    let third = fixture
+        .preview(&[expense_line(
+            "PO 9999", "Batelco", "Line", "1", "6.820", "0.000", "", "6.820", "6.820", "",
+        )])
+        .await;
+    assert!(
+        third["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["code"] != "possible_duplicate_expense"),
+        "{}",
+        third["issues"]
+    );
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    assert_eq!(
+        expense_state(&fixture.pool, fixture.company, "PO 9999").await,
+        Some("draft".to_owned())
+    );
+    assert_eq!(count(&fixture.pool, fixture.company, "journals").await, 0);
+    fixture.close().await;
+}
+
+/// The import identity (this source row of a file with the same checksum) is
+/// not a review the row can be waved through: editing the row, marking it a
+/// different expense, retrying, or a second session never saves it twice.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn an_imported_source_row_is_never_saved_twice() {
+    let fixture = PartyImport::open("Test Expense Saved Once", "expense.saved.once").await;
+    let batelco = fixture.supplier("Batelco").await;
+    let rows = [expense_line(
+        "FIL-ONCE", "Batelco", "Line", "1", "8.000", "0.000", "", "8.000", "8.000", "",
+    )];
+    let first = fixture.preview(&rows).await;
+    fixture
+        .confirm_party(&first, "party_name", "Batelco", &batelco, true)
+        .await;
+    assert_eq!(fixture.commit(false, false).await.0, StatusCode::OK);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 1);
+
+    // The same file in another session: held as already imported.
+    let again = fixture.preview(&rows).await;
+    let held = issue_named(&again, "duplicate_expense");
+    assert_eq!(held["severity"], "review", "{held}");
+    // Edit the amount and say it is a different expense, as the left-out
+    // card and the duplicate review both can.
+    let session = fixture.take_session();
+    let document = document_by_key(&again, "FIL-ONCE");
+    ok(
+        &fixture.app,
+        "POST",
+        &format!(
+            "/companies/{}/imports/{session}/documents/{}",
+            fixture.company,
+            document["id"].as_str().unwrap()
+        ),
+        &fixture.admin,
+        Some(
+            &json!({
+                "action": "create",
+                "fields": {"file_total": "9.000"},
+                "flags": {"create_despite_match": true}
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let checked = ok(
+        &fixture.app,
+        "POST",
+        &format!("/companies/{}/imports/{session}/validate", fixture.company),
+        &fixture.admin,
+        Some("{}"),
+    )
+    .await;
+    let _ = issue_named(&checked, "duplicate_expense");
+    assert!(
+        checked["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["code"] != "possible_duplicate_expense"),
+        "{}",
+        checked["issues"]
+    );
+    fixture.store_session(session);
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 1);
+    // Retrying the commit saves nothing either.
+    let _ = fixture.commit(false, false).await;
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 1);
+    assert_eq!(count(&fixture.pool, fixture.company, "journals").await, 0);
+    fixture.close().await;
+}
+
+/// Two sessions of one file saved at the same moment: the second waits for
+/// the first, then finds its expense. Each round is a new file.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn two_sessions_saving_one_file_together_save_it_once() {
+    let fixture = PartyImport::open("Test Expense Two Sessions", "expense.two.sessions").await;
+    let batelco = fixture.supplier("Batelco").await;
+    let files = [
+        [expense_line(
+            "FIL-RACE-1",
+            "Batelco",
+            "Line",
+            "1",
+            "11.000",
+            "0.000",
+            "",
+            "11.000",
+            "11.000",
+            "",
+        )],
+        [expense_line(
+            "FIL-RACE-2",
+            "Batelco",
+            "Line",
+            "1",
+            "12.000",
+            "0.000",
+            "",
+            "12.000",
+            "12.000",
+            "",
+        )],
+        [expense_line(
+            // Far from the other rounds' amounts, so only the row identity
+            // (a spreadsheet row number in a file with the same checksum) applies.
+            "row-3", "Batelco", "Line", "1", "23.000", "0.000", "", "23.000", "23.000", "",
+        )],
+    ];
+    for (round, rows) in files.iter().enumerate() {
+        let mut sessions = Vec::new();
+        for _ in 0..2 {
+            let body = fixture.preview(rows).await;
+            fixture
+                .confirm_party(&body, "party_name", "Batelco", &batelco, true)
+                .await;
+            sessions.push(fixture.take_session());
+        }
+        let (left, right) = tokio::join!(
+            commit(
+                &fixture.app,
+                &fixture.admin,
+                fixture.company,
+                &sessions[0],
+                false,
+                false
+            ),
+            commit(
+                &fixture.app,
+                &fixture.admin,
+                fixture.company,
+                &sessions[1],
+                false,
+                false
+            ),
+        );
+        assert!(
+            left.0 == StatusCode::OK || right.0 == StatusCode::OK,
+            "{} {}",
+            left.1,
+            right.1
+        );
+        assert_eq!(
+            expense_count(&fixture.pool, fixture.company).await,
+            round as i64 + 1,
+            "round {round}: {} {}",
+            left.1,
+            right.1
+        );
+        // Retrying both saves nothing more.
+        for session in &sessions {
+            let _ = commit(
+                &fixture.app,
+                &fixture.admin,
+                fixture.company,
+                session,
+                false,
+                false,
+            )
+            .await;
+        }
+        assert_eq!(
+            expense_count(&fixture.pool, fixture.company).await,
+            round as i64 + 1
+        );
+    }
+    assert_eq!(count(&fixture.pool, fixture.company, "journals").await, 0);
+    fixture.close().await;
+}
+
+/// The supplier role a chosen customer gains is part of saving the expense:
+/// when the expense fails after the party was chosen, the party keeps exactly
+/// its original roles. A retry then saves both.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn a_failed_expense_leaves_the_payee_roles_unchanged() {
+    let fixture = PartyImport::open("Test Expense Role Rollback", "expense.role.rollback").await;
+    let gulf = fixture.customer("Gulf Traders").await;
+    let gulf_id = Uuid::parse_str(&gulf).unwrap();
+    let rows = [expense_line(
+        "FIL-ROLLBACK",
+        "Gulf Traders",
+        "Paper",
+        "1",
+        "6.000",
+        "0.000",
+        "",
+        "6.000",
+        "6.000",
+        "",
+    )];
+    let body = fixture.preview(&rows).await;
+    fixture
+        .confirm_party(&body, "party_name", "Gulf Traders", &gulf, true)
+        .await;
+    // The database refuses this one draft, after the party was chosen and
+    // after its supplier role was written in the same transaction.
+    for statement in [
+        "CREATE OR REPLACE FUNCTION test_refuse_rollback_expense() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.supplier_document_number = 'FIL-ROLLBACK' THEN
+             RAISE EXCEPTION 'test refuses this expense';
+           END IF;
+           RETURN NEW;
+         END $$",
+        "DROP TRIGGER IF EXISTS test_refuse_rollback_expense ON direct_expenses",
+        "CREATE TRIGGER test_refuse_rollback_expense BEFORE INSERT ON direct_expenses
+         FOR EACH ROW EXECUTE FUNCTION test_refuse_rollback_expense()",
+    ] {
+        sqlx::query(statement).execute(&fixture.pool).await.unwrap();
+    }
+    let failed = fixture.commit(false, false).await;
+    for statement in [
+        "DROP TRIGGER IF EXISTS test_refuse_rollback_expense ON direct_expenses",
+        "DROP FUNCTION IF EXISTS test_refuse_rollback_expense()",
+    ] {
+        sqlx::query(statement).execute(&fixture.pool).await.unwrap();
+    }
+    assert!(
+        expense_state(&fixture.pool, fixture.company, "FIL-ROLLBACK")
+            .await
+            .is_none(),
+        "{}",
+        failed.1
+    );
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 0);
+    assert_eq!(party_roles(&fixture.pool, gulf_id).await, (true, false));
+
+    // The retry saves the expense and the role together.
+    let session = fixture.take_session();
+    ok(
+        &fixture.app,
+        "POST",
+        &format!("/companies/{}/imports/{session}/validate", fixture.company),
+        &fixture.admin,
+        Some("{}"),
+    )
+    .await;
+    fixture.store_session(session);
+    let retried = fixture.commit(false, false).await;
+    assert_eq!(retried.0, StatusCode::OK, "{}", retried.1);
+    assert_eq!(
+        expense_state(&fixture.pool, fixture.company, "FIL-ROLLBACK").await,
+        Some("draft".to_owned())
+    );
+    assert_eq!(
+        expense_party(&fixture.pool, fixture.company, "FIL-ROLLBACK")
+            .await
+            .0,
+        Some(gulf_id)
+    );
+    assert_eq!(party_roles(&fixture.pool, gulf_id).await, (true, true));
+    let _ = fixture.commit(false, false).await;
+    assert_eq!(expense_count(&fixture.pool, fixture.company).await, 1);
+    assert_eq!(count(&fixture.pool, fixture.company, "journals").await, 0);
+    fixture.close().await;
+}
+
+/// A payee that exists only as a customer is the same party. Choosing it adds
+/// the supplier role through the Contacts rules and keeps the customer role.
+/// Without an owning CR the row is held and the party is not changed.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn an_existing_customer_becomes_the_supplier_and_stays_a_customer() {
+    let fixture = PartyImport::open("Test Expense Customer Payee", "expense.customer.payee").await;
+    let gulf = fixture.customer("Gulf Traders").await;
+    let body = fixture
+        .preview(&[expense_line(
+            "FIL-GULF",
+            "Gulf Traders",
+            "Paper",
+            "1",
+            "6.000",
+            "0.000",
+            "",
+            "6.000",
+            "6.000",
+            "",
+        )])
+        .await;
+    let link = issue_named(&body, "party_link");
+    assert_eq!(link["candidates"][0]["id"], gulf.as_str(), "{link}");
+    assert_eq!(link["candidates"][0]["role"], "supplier", "{link}");
+    assert_eq!(link["candidates"][0]["current_role"], "customer", "{link}");
+    let parties_before = count(&fixture.pool, fixture.company, "organizations").await;
+    fixture
+        .confirm_party(&body, "party_name", "Gulf Traders", &gulf, true)
+        .await;
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    assert_eq!(
+        expense_party(&fixture.pool, fixture.company, "FIL-GULF")
+            .await
+            .0,
+        Some(Uuid::parse_str(&gulf).unwrap())
+    );
+    assert_eq!(
+        party_roles(&fixture.pool, Uuid::parse_str(&gulf).unwrap()).await,
+        (true, true)
+    );
+    assert_eq!(
+        count(&fixture.pool, fixture.company, "organizations").await,
+        parties_before
+    );
+
+    // With a Zoom CR in the company, a customer that has no owning CR cannot
+    // gain the role. The row says so and nothing is changed.
+    let orphan = fixture.customer("Harbour Stores").await;
+    sqlx::query(
+        "INSERT INTO company_registrations (company_id, cr_number, legal_name)
+         VALUES ($1, 'CRPAYEE1', 'Payee Test Registration')",
+    )
+    .bind(fixture.company)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let held = fixture
+        .preview(&[expense_line(
+            "FIL-HARBOUR",
+            "Harbour Stores",
+            "Rope",
+            "1",
+            "3.000",
+            "0.000",
+            "",
+            "3.000",
+            "3.000",
+            "",
+        )])
+        .await;
+    let issue = issue_named(&held, "owning_cr_required");
+    assert_eq!(issue["severity"], "review", "{issue}");
+    fixture
+        .confirm_party(&held, "party_name", "Harbour Stores", &orphan, true)
+        .await;
+    let committed = fixture.commit(false, false).await;
+    assert_eq!(committed.0, StatusCode::OK, "{}", committed.1);
+    let _ = issue_named(&committed.1, "owning_cr_required");
+    assert!(
+        expense_state(&fixture.pool, fixture.company, "FIL-HARBOUR")
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        party_roles(&fixture.pool, Uuid::parse_str(&orphan).unwrap()).await,
+        (true, false)
+    );
+    fixture.close().await;
+}
+
+async fn expense_lines(
+    pool: &PgPool,
+    company: Uuid,
+    number: &str,
+) -> Vec<(String, String, String, String)> {
+    sqlx::query_as(
+        "SELECT l.quantity::text, l.unit_price::text, l.tax_amount::text, l.line_total::text
+         FROM direct_expense_lines l
+         JOIN direct_expenses e ON e.id = l.expense_id
+         WHERE e.company_id = $1 AND e.supplier_document_number = $2 AND e.state <> 'cancelled'
+         ORDER BY l.line_number",
+    )
+    .bind(company)
+    .bind(number)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn party_roles(pool: &PgPool, organization: Uuid) -> (bool, bool) {
+    sqlx::query_as("SELECT is_customer, is_supplier FROM organizations WHERE id = $1")
+        .bind(organization)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires the migrated zoom_accounting_test database"]
 async fn preview_and_draft_expense_import_write_no_journals() {
@@ -4932,12 +5624,14 @@ SPLIT-9,Gulf Press,NEX,2026-03-19,Stage,1,15.000,STD10,5000,0,Events,Gulf Press,
     eprintln!(
         "OBSERVED split_posted advertising_cost={advertising_cost} events_cost={events_cost}"
     );
+    // The file has no recoverable column, so the 10% VAT on this tax invoice
+    // is recovered (STD10 has an input VAT account) and costs are net of VAT.
     assert_eq!(
-        advertising_cost, "11.000",
+        advertising_cost, "10.000",
         "advertising line was not in Business Results"
     );
     assert_eq!(
-        events_cost, "16.500",
+        events_cost, "15.000",
         "events line was not in Business Results"
     );
 
@@ -5542,4 +6236,270 @@ $bmp.Dispose()
     let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
     let (width, height) = image.dimensions();
     (width, height, image.into_raw())
+}
+
+/// QA 2026-12-07 (D1, D2, D5, D6, D7, D8, D9): a sales register keeps credit
+/// notes, unknown types, total mismatches, and conflicting dates out of the
+/// books, saves its Sale rows once, and never saves the same customer's
+/// invoice twice, whatever the customer is called in the file.
+#[tokio::test]
+#[ignore = "requires the migrated zoom_accounting_test database"]
+async fn sales_register_keeps_credit_notes_and_duplicates_out() {
+    let _permit = GATE.acquire().await.unwrap();
+    let runtime = test_config();
+    let migrator = migrator_pool();
+    reset(&migrator).await;
+    create_user(&migrator, "imp.user.register", ADMIN_PASSWORD, false)
+        .await
+        .unwrap();
+    create_company(&migrator, "Test Import Register")
+        .await
+        .unwrap();
+    for role in ["accountant", "company_administrator"] {
+        grant_membership(
+            &migrator,
+            "imp.user.register",
+            "Test Import Register",
+            role,
+            &VerticalGrant::All,
+        )
+        .await
+        .unwrap();
+    }
+    let directory = std::env::temp_dir().join(format!("zoom-import-{}", Uuid::new_v4()));
+    let (app, _state) = router(&runtime, &directory, 22 * 1024 * 1024, 2);
+    let admin = token(&app, "imp.user.register", ADMIN_PASSWORD).await;
+    let company = company_id(&migrator, "Test Import Register").await;
+    setup_books(&app, &admin, company, "Test Import Register", "220000098").await;
+    let tower = party(&app, &admin, company, "Gulf Tower Lettings", true, false).await;
+    let _other = party(&app, &admin, company, "Seef Media", true, false).await;
+    let header = "Invoice No,Type,Date,Customer,Item,Qty,Unit,Price,VAT code,Account,Discount,Currency,Total,Received,Balance,Payment Type,Status\n";
+    let register = format!(
+        "{header}\
+0042,Sale,15/03/2026,Gulf Tower Lettings,Office rent,1,-,100,STD10,4000,0,BHD,110,110,0,Cash,Paid\n\
+CN-1,Credit Note,16/03/2026,Gulf Tower Lettings,Refund,1,,50,STD10,4000,0,BHD,55,0,55,,Unpaid\n\
+EST-1,Estimate,17/03/2026,Gulf Tower Lettings,Quote,1,,10,STD10,4000,0,BHD,11,0,11,,Unpaid\n\
+T-1,Sale,18/03/2026,Gulf Tower Lettings,Inclusive price,1,,110,STD10,4000,0,BHD,110,0,110,,Unpaid\n\
+D-1,Sale,19/03/2026,Gulf Tower Lettings,Line A,1,,100,STD10,4000,0,BHD,220,0,220,,Unpaid\n\
+D-1,Sale,20/03/2026,Gulf Tower Lettings,Line B,1,,100,STD10,4000,0,BHD,220,0,220,,Unpaid\n\
+U-1,Sale,21/03/2026,Gulf Tower Lettings,Odd unit,1,bundle,100,STD10,4000,0,BHD,110,0,110,,Unpaid\n"
+    );
+    let (status, staged) = upload_new(
+        &app,
+        &admin,
+        company,
+        "customer_invoices",
+        None,
+        true,
+        "register.csv",
+        register.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{staged}");
+    let codes_for = |body: &Value, key: &str| -> Vec<String> {
+        let document = body["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["payload"]["fields"]["document_key"] == key)
+            .unwrap_or_else(|| panic!("no document {key}"))
+            .clone();
+        body["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["document_id"] == document["id"] && issue["severity"] == "error")
+            .map(|issue| issue["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Validation, not only the file read, holds each of these out.
+    assert!(
+        codes_for(&staged, "0042").is_empty(),
+        "{}",
+        staged["issues"]
+    );
+    assert!(codes_for(&staged, "CN-1").contains(&"document_kind".to_owned()));
+    assert!(codes_for(&staged, "EST-1").contains(&"document_kind".to_owned()));
+    assert!(codes_for(&staged, "T-1").contains(&"total_difference".to_owned()));
+    assert!(codes_for(&staged, "D-1").contains(&"conflicting_header".to_owned()));
+    assert!(codes_for(&staged, "U-1").contains(&"unit".to_owned()));
+    assert!(
+        issue_codes(&staged).contains(&"payment_not_recorded".to_owned()),
+        "a paid row was not flagged: {}",
+        staged["issues"]
+    );
+    let notes = staged["session"]["summary"]["analysis"]["notes"].to_string();
+    assert!(notes.contains("payment columns"), "{notes}");
+    let session = staged["session"]["id"].as_str().unwrap().to_owned();
+    // A strict import refuses while any row is blocked.
+    let (strict, _) = commit(&app, &admin, company, &session, false, true).await;
+    assert_eq!(strict, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&migrator, company, "sales_invoices").await, 0);
+    // Valid only with every review accepted still saves only the Sale row.
+    let (saved, body) = commit(&app, &admin, company, &session, true, true).await;
+    assert_eq!(saved, StatusCode::OK, "{body}");
+    assert_eq!(count(&migrator, company, "sales_invoices").await, 1);
+    assert_eq!(count(&migrator, company, "journals").await, 0);
+    assert_eq!(body["session"]["summary"]["commit"]["saved"], 1, "{body}");
+    assert_eq!(
+        body["session"]["summary"]["commit"]["left_out"], 5,
+        "{body}"
+    );
+    assert_eq!(body["session"]["summary"]["commit"]["stopped"], false);
+    let (invoice_id, reference, total, unit): (Uuid, String, String, String) = sqlx::query_as(
+        "SELECT i.id, i.reference, i.total::text, l.unit
+         FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
+         WHERE i.company_id = $1",
+    )
+    .bind(company)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(reference, "0042", "the leading zero was kept");
+    assert_eq!(total, "110.000");
+    assert_eq!(unit, "", "a dash is the empty unit");
+    // Issue it: receivable 110, revenue 100, output VAT 10. No credit note is
+    // anywhere in the books.
+    let draft = ok(
+        &app,
+        "GET",
+        &format!("/companies/{company}/invoices/{invoice_id}"),
+        &admin,
+        None,
+    )
+    .await;
+    ok(
+        &app,
+        "POST",
+        &format!("/companies/{company}/invoices/{invoice_id}/issue"),
+        &admin,
+        Some(
+            &json!({"version": draft["version"], "idempotency_key": "reg-issue-0042"}).to_string(),
+        ),
+    )
+    .await;
+    let posted: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT a.name, l.debit::text, l.credit::text
+         FROM journal_lines l
+         JOIN journals j ON j.id = l.journal_id
+         JOIN accounting_accounts a ON a.id = l.account_id
+         WHERE j.company_id = $1 ORDER BY a.name",
+    )
+    .bind(company)
+    .fetch_all(&migrator)
+    .await
+    .unwrap();
+    let amount = |name: &str| {
+        posted
+            .iter()
+            .find(|row| row.0 == name)
+            .map(|row| (row.1.clone(), row.2.clone()))
+            .unwrap_or_else(|| panic!("no {name} line in {posted:?}"))
+    };
+    let money = |text: &str| text.parse::<f64>().unwrap();
+    assert_eq!(money(&amount("Accounts receivable").0), 110.0);
+    assert_eq!(money(&amount("Sales").1), 100.0);
+    assert_eq!(money(&amount("Output VAT").1), 10.0);
+
+    // The same invoice again, with the customer written as an alias of the
+    // ERP name, in a renamed file: a duplicate, not a new invoice.
+    let alias = format!(
+        "{header}0042,Sale,15/03/2026,GTL (Gulf Tower Lettings),Office rent,1,-,100,STD10,4000,0,BHD,110,110,0,Cash,Paid\n"
+    );
+    let (_, again) = upload_new(
+        &app,
+        &admin,
+        company,
+        "customer_invoices",
+        None,
+        true,
+        "register (copy).csv",
+        alias.as_bytes(),
+    )
+    .await;
+    assert!(
+        codes_for(&again, "0042").contains(&"duplicate_invoice".to_owned()),
+        "alias duplicate was not blocked: {}",
+        again["issues"]
+    );
+    let again_session = again["session"]["id"].as_str().unwrap().to_owned();
+    let (refused, _) = commit(&app, &admin, company, &again_session, true, true).await;
+    assert_eq!(refused, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&migrator, company, "sales_invoices").await, 1);
+
+    // The same number for another customer is a separate invoice.
+    let shared = format!(
+        "{header}0042,Sale,22/03/2026,Seef Media,Banner,1,,100,STD10,4000,0,BHD,110,0,110,,Unpaid\n"
+    );
+    let (_, shared_body) = upload_new(
+        &app,
+        &admin,
+        company,
+        "customer_invoices",
+        None,
+        true,
+        "seef.csv",
+        shared.as_bytes(),
+    )
+    .await;
+    assert!(issue_codes(&shared_body).contains(&"shared_invoice_number".to_owned()));
+    assert!(
+        codes_for(&shared_body, "0042").is_empty(),
+        "{}",
+        shared_body["issues"]
+    );
+    let shared_session = shared_body["session"]["id"].as_str().unwrap().to_owned();
+    let (kept, _) = commit(&app, &admin, company, &shared_session, true, true).await;
+    assert_eq!(kept, StatusCode::OK);
+    assert_eq!(count(&migrator, company, "sales_invoices").await, 2);
+
+    // Two sessions previewed before either saved, saved at the same time:
+    // one draft. The second is refused at save, not at its stale preview.
+    let fresh = format!(
+        "{header}0043,Sale,23/03/2026,Gulf Tower Lettings,Office rent,1,,100,STD10,4000,0,BHD,110,0,110,,Unpaid\n"
+    );
+    let mut sessions = Vec::new();
+    for name in ["first.csv", "second.csv"] {
+        let (_, body) = upload_new(
+            &app,
+            &admin,
+            company,
+            "customer_invoices",
+            None,
+            true,
+            name,
+            fresh.as_bytes(),
+        )
+        .await;
+        assert!(codes_for(&body, "0043").is_empty(), "{}", body["issues"]);
+        sessions.push(body["session"]["id"].as_str().unwrap().to_owned());
+    }
+    let (first, second) = tokio::join!(
+        commit(&app, &admin, company, &sessions[0], true, true),
+        commit(&app, &admin, company, &sessions[1], true, true)
+    );
+    let saved_once = [first.0, second.0]
+        .iter()
+        .filter(|status| **status == StatusCode::OK)
+        .count();
+    assert_eq!(saved_once, 1, "first {} second {}", first.1, second.1);
+    let copies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sales_invoices
+         WHERE company_id = $1 AND reference = '0043' AND organization_id = $2::uuid",
+    )
+    .bind(company)
+    .bind(&tower)
+    .fetch_one(&migrator)
+    .await
+    .unwrap();
+    assert_eq!(copies, 1);
+    // A retry of the session that saved creates nothing more.
+    let winner = if first.0 == StatusCode::OK {
+        &sessions[0]
+    } else {
+        &sessions[1]
+    };
+    let _ = commit(&app, &admin, company, winner, true, true).await;
+    assert_eq!(count(&migrator, company, "sales_invoices").await, 3);
+    let _ = std::fs::remove_dir_all(&directory);
 }
